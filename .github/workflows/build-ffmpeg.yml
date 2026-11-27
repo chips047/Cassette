@@ -102,30 +102,31 @@ jobs:
         run: |
           cd ffmpeg
           ./configure \
-            ${{ matrix.static_flags }} \
-            ${{ matrix.extra_flags }} \
-            --disable-all \
-            --enable-ffmpeg \
-            --disable-autodetect \
-            --enable-avcodec \
-            --enable-avformat \
-            --enable-ffprobe \
-            --enable-avfilter \
-            --enable-swresample \
-            --enable-decoder=aac,ac3,mp3,pcm_s16le,flac,vorbis,opus \
-            --enable-demuxer=mov,matroska,mp3,wav,flac,ogg,opus \
-            --enable-encoder=libmp3lame,pcm_s16le,flac,libvorbis,libopus \
-            --enable-muxer=mp3,wav,flac,ogg,opus \
-            --enable-parser=aac,ac3,mpegaudio,flac,vorbis,opus \
-            --enable-protocol=file \
-            --enable-filter=aresample,atrim,asetpts,afade,dynaudnorm \
-            --enable-libmp3lame \
-            --enable-libvorbis \
-            --enable-libopus \
-            --enable-small \
-            --disable-debug \
-            --disable-iamf \
-            --disable-doc
+          ${{ matrix.static_flags }} \
+          ${{ matrix.extra_flags }} \
+          --disable-all \
+          --enable-ffmpeg \
+          --enable-ffprobe \
+          --disable-autodetect \
+          --enable-avcodec \
+          --enable-avformat \
+          --enable-avfilter \
+          --enable-swresample \
+          --enable-swscale \
+          --enable-decoder=aac,ac3,mp3,pcm_s16le,flac,vorbis,opus,h264,hevc,vp8,vp9,mjpeg,mpeg4 \
+          --enable-demuxer=mov,matroska,mp3,wav,flac,ogg,opus,avi,image2 \
+          --enable-encoder=libmp3lame,pcm_s16le,flac,libvorbis,libopus,rawvideo \
+          --enable-muxer=mp3,wav,flac,ogg,opus,rawvideo,image2,image2pipe \
+          --enable-parser=aac,ac3,mpegaudio,flac,vorbis,opus,h264,hevc,vp8,vp9,mjpeg,mpeg4video \
+          --enable-protocol=file,pipe \
+          --enable-filter=aresample,atrim,asetpts,afade,dynaudnorm,fps,scale \
+          --enable-libmp3lame \
+          --enable-libvorbis \
+          --enable-libopus \
+          --enable-small \
+          --disable-debug \
+          --disable-iamf \
+          --disable-doc
           make -j$(nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 4)
 
       - name: Build (Windows)
