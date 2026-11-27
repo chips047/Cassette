@@ -27,9 +27,9 @@ jobs:
             artifact_name: windows-x64
             static_flags: --pkg-config-flags="--static" --extra-ldflags="-static"
             extra_flags: ""
-            msys2_msystem: UCRT64
-            msys2_prefix: mingw-w64-ucrt-x86_64
-            asm_tools: mingw-w64-ucrt-x86_64-nasm
+            msys2_msystem: MINGW64
+            msys2_prefix: mingw-w64-x86_64
+            asm_tools: mingw-w64-x86_64-nasm
 
           - os: windows-11-arm
             artifact_name: windows-arm64
@@ -63,6 +63,7 @@ jobs:
         uses: msys2/setup-msys2@v2
         with:
           msystem: ${{ matrix.msys2_msystem }}
+          suppress-deprecation-warnings: msystem-mingw64
           update: true
           path-type: inherit
           install: >-
@@ -128,7 +129,7 @@ jobs:
             --enable-small \
             --disable-debug \
             --disable-iamf \
-            --disable-doc
+            --disable-doc || { tail -n 80 ffbuild/config.log; exit 1; }
           make -j$(nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 4)
 
       - name: Build (Windows)
@@ -139,6 +140,8 @@ jobs:
           ./configure \
             ${{ matrix.static_flags }} \
             ${{ matrix.extra_flags }} \
+            --extra-cflags="-I${MINGW_PREFIX}/include" \
+            --extra-ldflags="-L${MINGW_PREFIX}/lib" \
             --disable-all \
             --enable-ffmpeg \
             --enable-ffprobe \
@@ -161,7 +164,7 @@ jobs:
             --enable-libopus \
             --enable-small \
             --disable-debug \
-            --disable-doc
+            --disable-doc || { tail -n 80 ffbuild/config.log; exit 1; }
           make -j$(nproc)
 
       - name: Rename outputs to platform-suffixed names
