@@ -13,8 +13,9 @@ from PyQt6.QtGui import (
 from PyQt6.QtCore import (
     Qt,
     QEvent,
-    pyqtProperty,
-    pyqtSignal
+    QRectF,
+    pyqtSignal,
+    pyqtProperty
 )
 
 from PyQt6.QtWidgets import QLabel
@@ -30,94 +31,87 @@ from System.Interface.Animation import (
     LoomEngine
 )
 
-from System.Interface.Timing import Timer
+# Glitch Mixin
 
 class TextGlitchMixin:
     def init_glitch(self, text: str) -> None:
         self.glitch_original_text  = text
         self.glitch_solved_indices = set()
         self.glitch_characters     = string.ascii_uppercase
+        self.glitch_is_active      = False
 
-        self.glitch_duration_ms    = 1000
-        self.glitch_interval       = 24
-        self.glitch_total_ticks    = 1
-        self.glitch_current_tick   = 0
-
-        self.glitch_timer = Timer(
-            interval = self.glitch_interval,
-            callback = self.glitch_step,
-            parent   = self
+        self.glitch_progress_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "glitch_progress",
+            base_value = 1.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_glitch_progress_changed
         )
 
-    def start_glitch(
-            self,
-            duration_ms: int = 1000,
-            interval:    int = 24
-        ) -> None:
-
-        self.glitch_duration_ms  = duration_ms
-        self.glitch_interval     = interval
-        self.glitch_total_ticks  = max(1, round(duration_ms / interval))
-        self.glitch_current_tick = 0
-
+    def start_glitch(self, duration_ms: int = 1000) -> None:
+        self.glitch_is_active = True
         self.glitch_solved_indices.clear()
 
-        for index, char in enumerate(self.glitch_original_text):
-            if char in " `\n":
+        for index, character in enumerate(self.glitch_original_text):
+            if character in " `\n":
                 self.glitch_solved_indices.add(index)
 
-        self.glitch_timer.start(interval)
+        self.glitch_progress_handle.play_curve(
+            keyframes                  = [(0.0, 0.0), (1.0, 1.0)],
+            duration_ms                = max(1, duration_ms),
+            easing_function            = LoomEngine.Easing.linear,
+            multiply_duration_by_speed = False,
+            finished                   = self.finish_glitch
+        )
 
-    def glitch_step(self) -> None:
-        self.glitch_current_tick += 1
+    def on_glitch_progress_changed(self, progress: float) -> None:
+        if not self.glitch_is_active:
+            return
 
         glitchable_indices = [
-            i for i, char in enumerate(self.glitch_original_text)
-            if char not in " `\n"
+            index
+            for index, character in enumerate(self.glitch_original_text)
+            if character not in " `\n"
         ]
 
         total_glitchable = len(glitchable_indices)
 
-        progress = min(self.glitch_current_tick / self.glitch_total_ticks, 1.0)
-
         if total_glitchable == 0 or progress >= 1.0:
-            self.setText(self.glitch_original_text)
-            self.glitch_timer.stop()
-            
+            self.finish_glitch()
             return
 
-        expected_solved = round(total_glitchable * progress)
-
+        expected_solved      = round(total_glitchable * progress)
         non_glitchable_count = len(self.glitch_original_text) - total_glitchable
         current_solved       = len(self.glitch_solved_indices) - non_glitchable_count
-
-        needed = expected_solved - current_solved
+        needed               = expected_solved - current_solved
 
         if needed > 0:
             unsolved = list(set(glitchable_indices) - self.glitch_solved_indices)
-            
+
             if unsolved:
                 to_solve = random.sample(unsolved, min(needed, len(unsolved)))
                 self.glitch_solved_indices.update(to_solve)
 
-        new_text = []
-
-        for index, character in enumerate(self.glitch_original_text):
-            if index in self.glitch_solved_indices:
-                new_text.append(character)
-            
-            else:
-                new_text.append(random.choice(self.glitch_characters))
+        new_text = [
+            character if index in self.glitch_solved_indices else random.choice(self.glitch_characters)
+            for index, character in enumerate(self.glitch_original_text)
+        ]
 
         self.setText("".join(new_text))
+
+    def finish_glitch(self) -> None:
+        self.glitch_is_active = False
+        self.setText(self.glitch_original_text)
 
     def update_glitch_source_text(self, text: str) -> None:
         self.glitch_original_text = text
 
+# Transform Mixin
+
 class TransformAnimationMixin:
     def init_transform_animation(self) -> None:
         self.animation_alignment = None
-        
+
         self.scale_handle = LoomEngine.ui_engine.bind(
             owner      = self,
             name       = "scale",
@@ -138,13 +132,28 @@ class TransformAnimationMixin:
         self.animation_alignment = alignment
         self.update()
 
-    def set_scale(self, value: float, duration_ms: int = 200) -> None:
+    def set_scale(
+            self,
+            value:       float,
+            duration_ms: int = 200
+        ) -> None:
+
         self.scale_handle.set_target(value, duration_ms = duration_ms)
 
-    def set_rotation(self, value: float, duration_ms: int = 200) -> None:
+    def set_rotation(
+            self,
+            value:       float,
+            duration_ms: int = 200
+        ) -> None:
+
         self.rotation_handle.set_target(value, duration_ms = duration_ms)
 
-    def pulse_scale(self, peak_scale: float = 1.2, duration_ms: int = 100) -> None:
+    def pulse_scale(
+            self,
+            peak_scale:  float = 1.2,
+            duration_ms: int   = 100
+        ) -> None:
+
         self.scale_handle.play_curve(
             keyframes                  = [(0.0, 1.0), (0.5, peak_scale), (1.0, 1.0)],
             duration_ms                = duration_ms,
@@ -152,7 +161,12 @@ class TransformAnimationMixin:
             multiply_duration_by_speed = False
         )
 
-    def pulse_rotation(self, peak_angle: float, duration_ms: int = 100) -> None:
+    def pulse_rotation(
+            self,
+            peak_angle:  float,
+            duration_ms: int = 100
+        ) -> None:
+
         self.rotation_handle.play_curve(
             keyframes       = [(0.0, 0.0), (0.5, peak_angle), (1.0, 0.0)],
             duration_ms     = duration_ms,
@@ -162,7 +176,12 @@ class TransformAnimationMixin:
     def on_transform_changed(self, value: float) -> None:
         self.update()
 
-    def build_paint_transform(self, rectangle: object, text_alignment: object) -> QTransform:
+    def build_paint_transform(
+            self,
+            rectangle:      QRectF | object,
+            text_alignment: Qt.AlignmentFlag | int
+        ) -> QTransform:
+
         alignment = self.animation_alignment if self.animation_alignment is not None else text_alignment
 
         if alignment & Qt.AlignmentFlag.AlignLeft:
@@ -170,7 +189,7 @@ class TransformAnimationMixin:
 
         elif alignment & Qt.AlignmentFlag.AlignRight:
             origin_x = float(rectangle.width())
-        
+
         else:
             origin_x = rectangle.width() / 2.0
 
@@ -179,12 +198,12 @@ class TransformAnimationMixin:
 
         elif alignment & Qt.AlignmentFlag.AlignBottom:
             origin_y = float(rectangle.height())
-        
+
         else:
             origin_y = rectangle.height() / 2.0
 
-        scale     = self.scale_handle.value
-        rotation  = self.rotation_handle.value
+        scale     = float(self.scale_handle.value)
+        rotation  = float(self.rotation_handle.value)
         transform = QTransform()
 
         transform.translate(origin_x, origin_y)
@@ -194,7 +213,12 @@ class TransformAnimationMixin:
 
         return transform
 
-    def paint_transformed(self, draw_content: object, opacity: float = 1.0) -> None:
+    def paint_transformed(
+            self,
+            draw_content: object,
+            opacity:      float = 1.0
+        ) -> None:
+
         painter = QPainter(self)
 
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -210,10 +234,14 @@ class TransformAnimationMixin:
 
         painter.end()
 
+# Title Label
+
 @Dev.track_ram
 class TitleLabel(Lifecycle.LoomAnimationMixin, TextGlitchMixin, TransformAnimationMixin, QLabel):
     def __init__(self, text: str) -> None:
         super().__init__(text)
+
+        self.paint_opacity_value = 1.0
 
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.init_glitch(text)
@@ -223,10 +251,29 @@ class TitleLabel(Lifecycle.LoomAnimationMixin, TextGlitchMixin, TransformAnimati
         self.setFont(Utils.NType(12))
         self.setStyleSheet(Styles.Other.Font + Styles.Other.Transparent)
 
-    def paintEvent(self, event: QEvent) -> None:
-        self.paint_transformed(self.draw_content)
+    # Properties
 
-    def draw_content(self, painter: QPainter, rectangle: object, alignment: object) -> None:
+    @pyqtProperty(float)
+    def paint_opacity(self) -> float:
+        return self.paint_opacity_value
+
+    @paint_opacity.setter
+    def paint_opacity(self, opacity: float) -> None:
+        self.paint_opacity_value = max(0.0, min(1.0, opacity))
+        self.update()
+
+    # Events
+
+    def paintEvent(self, event: QEvent) -> None:
+        self.paint_transformed(self.draw_content, self.paint_opacity_value)
+
+    def draw_content(
+            self,
+            painter:   QPainter,
+            rectangle: object,
+            alignment: object
+        ) -> None:
+
         painter.setPen(self.palette().windowText().color())
         painter.setFont(self.font())
 
@@ -234,8 +281,10 @@ class TitleLabel(Lifecycle.LoomAnimationMixin, TextGlitchMixin, TransformAnimati
 
         painter.drawText(rectangle, text_flags, self.text())
 
+# Description Label
+
 @Dev.track_ram
-class DescriptionLabel(TextGlitchMixin, TransformAnimationMixin, QLabel):
+class DescriptionLabel(Lifecycle.LoomAnimationMixin, TextGlitchMixin, TransformAnimationMixin, QLabel):
     def __init__(
             self,
             text:          str,
@@ -244,12 +293,11 @@ class DescriptionLabel(TextGlitchMixin, TransformAnimationMixin, QLabel):
 
         super().__init__(self.formatted(text))
 
-        self._paint_opacity = 1.0
+        self.paint_opacity_value = 1.0
         self.init_glitch(text)
         self.init_transform_animation()
 
         self.setFont(Utils.NType(10))
-        self.setStyleSheet(Styles.Other.SecondFont)
         self.setTextFormat(Qt.TextFormat.RichText)
         self.setStyleSheet(Styles.Other.Label)
         self.setWordWrap(True)
@@ -259,19 +307,23 @@ class DescriptionLabel(TextGlitchMixin, TransformAnimationMixin, QLabel):
 
         self.setMaximumWidth(maximum_width)
 
+    # Properties
+
     @pyqtProperty(float)
     def paint_opacity(self) -> float:
-        return self._paint_opacity
+        return self.paint_opacity_value
 
     @paint_opacity.setter
     def paint_opacity(self, opacity: float) -> None:
-        self._paint_opacity = max(0.0, min(1.0, opacity))
+        self.paint_opacity_value = max(0.0, min(1.0, opacity))
         self.update()
+
+    # Formatting
 
     def formatted(self, text: str) -> str:
         text = re.sub(
-            r"`([^`]*)`", 
-            r'<span style="color: #ffffff; font-weight: bold;">\1</span>', 
+            r"`([^`]*)`",
+            r'<span style="color: #ffffff; font-weight: bold;">\1</span>',
             text
         )
         text = text.replace("\n", "<br>")
@@ -281,13 +333,21 @@ class DescriptionLabel(TextGlitchMixin, TransformAnimationMixin, QLabel):
     def setText(self, text: str) -> None:
         super().setText(self.formatted(text))
 
-        if not self.glitch_timer.isActive():
+        if not self.glitch_is_active:
             self.update_glitch_source_text(text)
 
-    def paintEvent(self, event: QEvent) -> None:
-        self.paint_transformed(self.draw_content, self.paint_opacity)
+    # Events
 
-    def draw_content(self, painter: QPainter, rectangle: object, alignment: object) -> None:
+    def paintEvent(self, event: QEvent) -> None:
+        self.paint_transformed(self.draw_content, self.paint_opacity_value)
+
+    def draw_content(
+            self,
+            painter:   QPainter,
+            rectangle: object,
+            alignment: object
+        ) -> None:
+
         document = QTextDocument()
         document.setDocumentMargin(0)
         document.setDefaultFont(self.font())
@@ -310,6 +370,8 @@ class DescriptionLabel(TextGlitchMixin, TransformAnimationMixin, QLabel):
         painter.translate(0, offset_y)
         document.drawContents(painter)
         painter.restore()
+
+# Image Label
 
 @Dev.track_ram
 class Image(QLabel):

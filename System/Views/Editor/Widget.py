@@ -21,6 +21,7 @@ from PyQt6.QtGui import (
     QCursor,
     QPainter,
     QShowEvent,
+    QHideEvent,
     QKeyEvent,
     QMouseEvent
 )
@@ -34,23 +35,23 @@ from PyQt6.QtCore import (
 )
 
 from PyQt6.QtWidgets import (
-    QWidget,
-    QApplication
+    QWidget
 )
+
 from PyQt6.QtOpenGLWidgets import QOpenGLWidget
 
-from System.Common import Constants as ApplicationConstants
+from System.Common import Constants
 from System.Services import Player
-from System.Interface import Timing
-from System.Interface.Animation import LoomEngine
+from System.Interface.Animation import (
+    Lifecycle,
+    LoomEngine
+)
 
 from . import (
     Fates,
     Radar,
     Effects,
-    Shaders,
     Geometry,
-    Constants,
     WorldBuilder
 )
 
@@ -71,7 +72,7 @@ class RuntimeLampHum:
 
 # Audit Simulation Widget
 
-class AuditSimulationWidget(QOpenGLWidget):
+class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
 
@@ -218,19 +219,13 @@ class AuditSimulationWidget(QOpenGLWidget):
         self.setup_animation_handles()
         self.construct_world_layout()
 
-        self.simulation_timer = Timing.Timer(
-            interval    = Constants.FPS_120,
-            callback    = self.process_game_loop_tick,
-            parent      = self,
-            fps_managed = True
-        )
+        self.simulation_connected = False
 
         Player.ui_player.play_sound(
             name                   = ".vault/Anomaly/Load",
             enable_tone_randomizer = False
         )
 
-        self.simulation_timer.start()
 
     # Animation Handles
 
@@ -839,20 +834,20 @@ class AuditSimulationWidget(QOpenGLWidget):
                 for phase_name in ("gpu_scene", "gpu_postprocess")
             }
 
-        scene_vertex_shader       = shaders.compileShader(Shaders.SCENE_VERTEX_SHADER_SOURCE, GL.GL_VERTEX_SHADER)
-        scene_fragment_shader     = shaders.compileShader(Shaders.SCENE_FRAGMENT_SHADER_SOURCE, GL.GL_FRAGMENT_SHADER)
+        scene_vertex_shader       = shaders.compileShader(Constants.SCENE_VERTEX_SHADER_SOURCE, GL.GL_VERTEX_SHADER)
+        scene_fragment_shader     = shaders.compileShader(Constants.SCENE_FRAGMENT_SHADER_SOURCE, GL.GL_FRAGMENT_SHADER)
         self.scene_shader_program = shaders.compileProgram(scene_vertex_shader, scene_fragment_shader)
 
-        hud_vertex_shader       = shaders.compileShader(Shaders.HUD_VERTEX_SHADER_SOURCE, GL.GL_VERTEX_SHADER)
-        hud_fragment_shader     = shaders.compileShader(Shaders.HUD_FRAGMENT_SHADER_SOURCE, GL.GL_FRAGMENT_SHADER)
+        hud_vertex_shader       = shaders.compileShader(Constants.HUD_VERTEX_SHADER_SOURCE, GL.GL_VERTEX_SHADER)
+        hud_fragment_shader     = shaders.compileShader(Constants.HUD_FRAGMENT_SHADER_SOURCE, GL.GL_FRAGMENT_SHADER)
         self.hud_shader_program = shaders.compileProgram(hud_vertex_shader, hud_fragment_shader)
 
-        monster_vertex_shader       = shaders.compileShader(Shaders.MONSTER_VERTEX_SHADER_SOURCE, GL.GL_VERTEX_SHADER)
-        monster_fragment_shader     = shaders.compileShader(Shaders.MONSTER_FRAGMENT_SHADER_SOURCE, GL.GL_FRAGMENT_SHADER)
+        monster_vertex_shader       = shaders.compileShader(Constants.MONSTER_VERTEX_SHADER_SOURCE, GL.GL_VERTEX_SHADER)
+        monster_fragment_shader     = shaders.compileShader(Constants.MONSTER_FRAGMENT_SHADER_SOURCE, GL.GL_FRAGMENT_SHADER)
         self.monster_shader_program = shaders.compileProgram(monster_vertex_shader, monster_fragment_shader)
 
-        vhs_vertex_shader       = shaders.compileShader(Shaders.QUAD_VERTEX_SHADER_SOURCE, GL.GL_VERTEX_SHADER)
-        vhs_fragment_shader     = shaders.compileShader(Shaders.VHS_FRAGMENT_SHADER_SOURCE, GL.GL_FRAGMENT_SHADER)
+        vhs_vertex_shader       = shaders.compileShader(Constants.QUAD_VERTEX_SHADER_SOURCE, GL.GL_VERTEX_SHADER)
+        vhs_fragment_shader     = shaders.compileShader(Constants.VHS_FRAGMENT_SHADER_SOURCE, GL.GL_FRAGMENT_SHADER)
         self.vhs_shader_program = shaders.compileProgram(vhs_vertex_shader, vhs_fragment_shader)
 
         program_uniform_pairs = [
@@ -1008,7 +1003,19 @@ class AuditSimulationWidget(QOpenGLWidget):
 
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
+
+        if not self.simulation_connected:
+            LoomEngine.ui_engine.updated.connect(self.process_game_loop_tick)
+            self.simulation_connected = True
+
         QTimer.singleShot(0, self.activate_game_window)
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        super().hideEvent(event)
+
+        if self.simulation_connected:
+            LoomEngine.ui_engine.updated.disconnect(self.process_game_loop_tick)
+            self.simulation_connected = False
 
     def activate_game_window(self) -> None:
         if not self.isVisible():
@@ -1742,7 +1749,7 @@ class AuditSimulationWidget(QOpenGLWidget):
             if sound.sound_id >= 0:
                 self.lamp_hum_sounds[lamp_index] = RuntimeLampHum(sound = sound)
 
-        master_volume = ApplicationConstants.current_settings.get("sound_effect_volume", 100) / 100.0
+        master_volume = Constants.current_settings.get("sound_effect_volume", 100) / 100.0
         smoothing     = 1.0 - math.exp(-delta_time_seconds * 5.0)
         pan_smoothing = 1.0 - math.exp(-delta_time_seconds * 8.0)
 

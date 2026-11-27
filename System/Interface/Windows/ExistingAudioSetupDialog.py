@@ -111,8 +111,8 @@ class ExistingAudioSetupDialog(BPMEditorBase):
         bpm_text     = str(bpm_value)
         target_width = self.calculate_collapsed_width(bpm_text)
 
-        self.bpm_animation_timer.stop()
-        self.bpm_remove_timer.stop()
+        self.stop_bpm_spin_animation()
+        self.bpm_remove_handle.stop()
 
         self.bpm_input.setText(bpm_text)
         self.bpm_input.setPlaceholderText("BPM")
@@ -141,7 +141,7 @@ class ExistingAudioSetupDialog(BPMEditorBase):
         ) -> None:
 
         self.snapped_times = snapped_times
-        self.bpm_animation_timer.stop()
+        self.stop_bpm_spin_animation()
 
         if not bpm:
             self.detected_bpm = None
@@ -179,9 +179,7 @@ class ExistingAudioSetupDialog(BPMEditorBase):
         if not self.is_bpm_thread_running():
             self.start_bpm_pipeline()
 
-        self.bpm_animation_timer.start()
-
-    # Audio Pipeline Handlers
+        self.start_bpm_spin_animation()
 
     # Audio Pipeline Handlers
 
@@ -286,7 +284,7 @@ class ExistingAudioSetupDialog(BPMEditorBase):
                 self.composition.save(immediate = True)
 
             if self.player.is_playing:
-                self.playback_timer.stop()
+                self.stop_playback()
                 self.trim_widget.set_is_playing(False)
                 self.play_button.setIcon(self.play_icon)
                 self.player.emergency_stop(
@@ -294,8 +292,7 @@ class ExistingAudioSetupDialog(BPMEditorBase):
                     on_finish   = self.reset_preview_effects
                 )
 
-            else:
-                self.cleanup_audio()
+            self.cleanup_audio()
 
             super().on_ok()
 
@@ -310,7 +307,7 @@ class ExistingAudioSetupDialog(BPMEditorBase):
             return
 
         if self.player.is_playing:
-            self.playback_timer.stop()
+            self.stop_playback()
             self.trim_widget.set_is_playing(False)
             self.play_button.setIcon(self.play_icon)
             self.player.emergency_stop(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+import time
 
 from PyQt6.QtGui import (
     QCursor,
@@ -12,13 +13,13 @@ from PyQt6.QtCore import (
     pyqtSignal
 )
 
-from System.Common import Constants
-
-from System.Services import Player
-
-from System.Interface import Timing
+from System.Common              import Constants
+from System.Services            import Player
+from System.Interface.Animation import LoomEngine
 
 from .. import Timeline
+
+# Scale Controller Class
 
 class ScaleController(QObject):
     zoom_changed            = pyqtSignal(float)
@@ -27,6 +28,7 @@ class ScaleController(QObject):
     scale_updated           = pyqtSignal()
     view_synchronized       = pyqtSignal()
     animation_state_changed = pyqtSignal(bool)
+    vertical_scale_changed  = pyqtSignal(float)
 
     def __init__(self, conductor: Timeline.ScrollableContent) -> None:
         super().__init__(conductor)
@@ -36,22 +38,124 @@ class ScaleController(QObject):
         self.px_per_sec             = 300 * (Constants.current_settings["default_scaling_percent"] / 100.0)
         self.target_px_per_sec      = self.px_per_sec
         self.scale_anim_active      = False
+        self.waveform_fade_opacity  = 1.0
+        self.waveform_fade_start    = 0.0
         self.scale_anim_anchor_ms   = 0.0
         self.scale_anim_anchor_view = 0.0
+        self.vertical_zoom          = 1.0
+        self.target_vertical_zoom   = 1.0
+        self.vertical_anim_active   = False
 
-        self.waveform_anim_timer = Timing.Timer(
-            interval    = Constants.FPS_120,
-            callback    = self.on_waveform_anim_tick,
-            fps_managed = True
+        self.vertical_zoom_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "vertical_zoom",
+            base_value = 1.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_vertical_zoom_changed
         )
 
-        self.tile_fade_subframe = 0
+        self.px_per_sec_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "px_per_sec",
+            base_value = self.px_per_sec,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_px_per_sec_changed
+        )
 
-        self.frozen_tiles:               dict[int, QPixmap] = {}
-        self.frozen_px_per_sec:          float              = self.px_per_sec
-        self.frozen_fallback_tiles:      dict[int, QPixmap] = {}
-        self.frozen_fallback_px_per_sec: float              = self.px_per_sec
-        self.tile_fade_alphas:           dict[int, float]   = {}
+        self.tile_fade_alphas:           dict[int, float]                     = {}
+        self.tile_fade_handles:          dict[int, LoomEngine.PropertyHandle] = {}
+
+    # Cache State Dispatch
+
+    def emit_zoom_animation_state(self) -> None:
+        self.animation_state_changed.emit(self.scale_anim_active or self.vertical_anim_active)
+
+    # Vertical Dimensions
+
+    def setup_initial_vertical_scale(self) -> None:
+        track_count = len(self.conductor.track_names)
+
+        if track_count <= 12:
+            initial_zoom = 1.0
+
+        else:
+            initial_zoom = max(0.45, min(1.0, 12.0 / float(track_count)))
+
+        self.target_vertical_zoom = initial_zoom
+        self.vertical_zoom        = initial_zoom
+        self.vertical_anim_active = False
+
+        self.vertical_zoom_handle.stop_targeting()
+        self.vertical_zoom_handle.set_base(initial_zoom)
+
+    @property
+    def row_height(self) -> float:
+        return max(14.0, min(120.0, 40.0 * self.vertical_zoom))
+
+    @property
+    def box_height(self) -> float:
+        return max(10.0, min(100.0, 32.0 * self.vertical_zoom))
+
+    @property
+    def box_spacing(self) -> float:
+        return max(1.0, min(8.0, 3.0 * self.vertical_zoom))
+
+    def zoom_vertical(self, delta: float) -> None:
+        new_target = max(0.30, min(2.50, self.target_vertical_zoom + delta))
+
+        if abs(new_target - self.target_vertical_zoom) < 0.0001:
+            return
+
+        self.target_vertical_zoom = new_target
+
+        if not self.vertical_anim_active:
+            self.vertical_anim_active = True
+            self.emit_zoom_animation_state()
+
+        self.vertical_zoom_handle.set_target(
+            value                      = new_target,
+            duration_ms                = 220,
+            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            multiply_duration_by_speed = False
+        )
+
+    def reset_vertical_zoom(self) -> None:
+        self.zoom_vertical(1.0 - self.target_vertical_zoom)
+
+    def on_vertical_zoom_changed(self, value: float) -> None:
+        self.vertical_zoom = float(value)
+
+        if not self.vertical_anim_active:
+            self.apply_vertical_scale()
+            return
+
+        percentage = int(round(self.vertical_zoom * 100.0))
+
+        self.conductor.tooltip.show_tooltip_at(
+            f"Vertical zoom: {percentage}%",
+            plan_hide          = True,
+            attach_to_selected = False
+        )
+
+        animation_finished = abs(self.target_vertical_zoom - self.vertical_zoom) < 0.0001
+
+        if animation_finished:
+            self.vertical_zoom        = self.target_vertical_zoom
+            self.vertical_anim_active = False
+
+        self.apply_vertical_scale()
+
+        if animation_finished:
+            self.emit_zoom_animation_state()
+
+    def apply_vertical_scale(self) -> None:
+        self.conductor.update_scene_rect()
+
+        if self.conductor.glyph_controller:
+            self.conductor.glyph_controller.update_all_glyphs(animate_movement = False)
+
+        self.vertical_scale_changed.emit(self.vertical_zoom)
+        self.conductor.viewport().update()
 
     # Scaling
 
@@ -96,18 +200,10 @@ class ScaleController(QObject):
             scene_anchor_px             = current_scroll + resolved_anchor_x
             self.scale_anim_anchor_ms   = (scene_anchor_px / self.px_per_sec) * 1000.0
             self.scale_anim_anchor_view = resolved_anchor_x
-            self.frozen_px_per_sec      = self.px_per_sec
 
-            self.tile_fade_subframe = 0
             self.tile_fade_alphas.clear()
 
-            self.scale_started.emit()
-
-        self.scale_anim_active = True
-        self.animation_state_changed.emit(True)
-
-        if not self.waveform_anim_timer.isActive():
-            self.waveform_anim_timer.start()
+        self.start_horizontal_scale_animation(new_target)
 
     def zoom_to_selection(self) -> None:
         selected_items = self.conductor.scene.selectedItems()
@@ -120,7 +216,11 @@ class ScaleController(QObject):
                 lock_tag = "warning_zoom_selection"
             )
 
-            self.conductor.tooltip.show_tooltip_at("No glyphs selected.", plan_hide = True)
+            self.conductor.tooltip.show_tooltip_at(
+                "No glyphs selected.",
+                plan_hide          = True,
+                attach_to_selected = False
+            )
 
             return
 
@@ -158,21 +258,19 @@ class ScaleController(QObject):
                 lock_tag = "warning_already_zoomed"
             )
 
-            self.conductor.tooltip.show_tooltip_at("Already zoomed to selection.", plan_hide = True)
+            self.conductor.tooltip.show_tooltip_at(
+                "Already zoomed to selection.",
+                plan_hide          = True,
+                attach_to_selected = False
+            )
 
             return
 
         self.target_px_per_sec      = target_scaling
         self.scale_anim_anchor_ms   = center_ms
         self.scale_anim_anchor_view = viewport_width / 2.0
-        self.frozen_px_per_sec      = self.px_per_sec
 
-        self.scale_anim_active = True
-        self.animation_state_changed.emit(True)
-        self.scale_started.emit()
-
-        if not self.waveform_anim_timer.isActive():
-            self.waveform_anim_timer.start()
+        self.start_horizontal_scale_animation(target_scaling)
 
     def zoom_to_fit(self) -> None:
         total_duration_ms = self.conductor.playback_manager.duration_ms
@@ -197,33 +295,18 @@ class ScaleController(QObject):
                 lock_tag = "warning_already_zoomed"
             )
 
-            self.conductor.tooltip.show_tooltip_at("Already zoomed to fit.", plan_hide = True)
+            self.conductor.tooltip.show_tooltip_at(
+                "Already zoomed to fit.",
+                plan_hide          = True,
+                attach_to_selected = False
+            )
 
             return
 
         self.target_px_per_sec      = target_scaling
         self.scale_anim_anchor_ms   = total_duration_ms / 2.0
         self.scale_anim_anchor_view = viewport_width / 2.0
-        self.frozen_px_per_sec      = self.px_per_sec
-
-        self.scale_anim_active = True
-        self.animation_state_changed.emit(True)
-        self.scale_started.emit()
-
-        if not self.waveform_anim_timer.isActive():
-            self.waveform_anim_timer.start()
-
-    def set_frozen_tiles(self, tiles: dict[int, QPixmap]) -> None:
-        if tiles:
-            self.frozen_tiles                  = dict(tiles)
-            self.frozen_px_per_sec             = self.px_per_sec
-            self.frozen_fallback_tiles.clear()
-
-            return
-
-        if self.frozen_fallback_tiles:
-            self.frozen_tiles      = dict(self.frozen_fallback_tiles)
-            self.frozen_px_per_sec = self.frozen_fallback_px_per_sec
+        self.start_horizontal_scale_animation(target_scaling)
 
     def on_tile_ready(
             self,
@@ -231,51 +314,34 @@ class ScaleController(QObject):
             pixmap:     QPixmap
         ) -> None:
 
-        if self.scale_anim_active:
-            self.frozen_tiles.setdefault(tile_index, pixmap)
+        if pixmap.isNull():
+            return
 
+        if self.scale_anim_active:
             return
 
         self.tile_fade_alphas[tile_index] = 0.0
+        handle = self.tile_fade_handles.get(tile_index)
 
-        if not self.waveform_anim_timer.isActive():
-            self.waveform_anim_timer.start()
+        if handle is None:
+            handle = LoomEngine.ui_engine.bind(
+                owner      = self,
+                name       = f"tile_fade_{tile_index}",
+                base_value = 0.0,
+                mix_mode   = LoomEngine.MixMode.REPLACE,
+                on_change  = lambda alpha, index = tile_index: self.on_tile_fade_updated(index, alpha)
+            )
+            self.tile_fade_handles[tile_index] = handle
+
+        handle.play_curve(
+            keyframes                  = [(0.0, 0.0), (1.0, 1.0)],
+            duration_ms                = 180,
+            easing_function            = LoomEngine.Easing.ease_out_quad,
+            multiply_duration_by_speed = False,
+            finished                   = lambda index = tile_index: self.on_tile_fade_finished(index)
+        )
 
     # Animation Updates
-
-    def on_waveform_anim_tick(self) -> None:
-        if self.scale_anim_active:
-            self.step_scale_animation()
-
-            return
-
-        self.tile_fade_subframe += 1
-
-        if self.tile_fade_subframe < 2:
-            return
-
-        self.tile_fade_subframe = 0
-
-        if self.step_tile_fade():
-            self.waveform_anim_timer.stop()
-            self.conductor.cached_beat_lines.clear()
-
-    def step_scale_animation(self) -> None:
-        difference          = self.target_px_per_sec - self.px_per_sec
-        current_playhead_ms = self.conductor.get_playhead_position_ms()
-
-        if abs(difference) < 0.3:
-            self.px_per_sec        = self.target_px_per_sec
-            self.scale_anim_active = False
-            self.animation_state_changed.emit(False)
-            self.conductor.cached_beat_lines.clear()
-            self.finish_scale_change(current_playhead_ms)
-
-            return
-
-        self.px_per_sec += difference * 0.18
-        self.conductor.cached_beat_lines.clear()
-        self.apply_intermediate_scale(current_playhead_ms)
 
     def apply_intermediate_scale(self, current_playhead_ms: float) -> None:
         self.conductor.update_scene_rect()
@@ -284,13 +350,9 @@ class ScaleController(QObject):
         self.conductor.viewport().update()
 
     def finish_scale_change(self, current_playhead_ms: float) -> None:
-        self.tile_fade_subframe         = 0
         self.tile_fade_alphas.clear()
-        self.frozen_fallback_tiles      = dict(self.frozen_tiles)
-        self.frozen_fallback_px_per_sec = self.frozen_px_per_sec
-        self.frozen_tiles.clear()
+        self.waveform_fade_opacity = 0.0
 
-        self.conductor.cached_beat_lines.clear()
         self.conductor.update_scene_rect()
         self.synchronize_view_after_scale(current_playhead_ms)
 
@@ -306,45 +368,90 @@ class ScaleController(QObject):
             self.update_scroll_to_anchor()
             self.conductor.set_playhead_position_ms(current_playhead_ms)
 
-    def step_tile_fade(self) -> bool:
-        if not self.tile_fade_alphas:
-            self.frozen_fallback_tiles.clear()
-
-            return True
-
-        completed_indices = [
-            index
-            for index, alpha in self.tile_fade_alphas.items()
-            if alpha >= 1.0
-        ]
-
-        for index in completed_indices:
-            del self.tile_fade_alphas[index]
-
-        for index in self.tile_fade_alphas:
-            self.tile_fade_alphas[index] = min(1.0, self.tile_fade_alphas[index] + 0.09)
-
-        self.conductor.viewport().update()
-
-        if not self.tile_fade_alphas:
-            self.frozen_fallback_tiles.clear()
-
-            return True
-
-        return False
-
     def update_scroll_to_anchor(self) -> None:
         new_anchor_scene_px = (self.scale_anim_anchor_ms / 1000.0) * self.px_per_sec
         new_scroll_value    = round(new_anchor_scene_px - self.scale_anim_anchor_view)
 
         self.conductor.horizontalScrollBar().setValue(new_scroll_value)
 
+    def start_horizontal_scale_animation(self, target_scaling: float) -> None:
+        self.clear_tile_fades()
+
+        if not self.scale_anim_active:
+            self.scale_started.emit()
+            self.waveform_fade_opacity = 1.0
+            self.waveform_fade_start = time.perf_counter()
+
+        self.scale_anim_active = True
+        self.emit_zoom_animation_state()
+
+        self.px_per_sec_handle.play_curve(
+            keyframes                  = [(0.0, float(self.px_per_sec)), (1.0, float(target_scaling))],
+            duration_ms                = 240,
+            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            multiply_duration_by_speed = False,
+            finished                   = self.on_scale_animation_finished
+        )
+
+    def on_px_per_sec_changed(self, value: float) -> None:
+        if not self.scale_anim_active:
+            return
+
+        current_playhead_ms = self.conductor.get_playhead_position_ms()
+        self.px_per_sec = float(value)
+        fade_progress = min(
+            1.0,
+            (time.perf_counter() - self.waveform_fade_start) / 0.18
+        )
+        self.waveform_fade_opacity = 1.0 - fade_progress
+
+        self.apply_intermediate_scale(current_playhead_ms)
+
+    def on_scale_animation_finished(self) -> None:
+        current_playhead_ms = self.conductor.get_playhead_position_ms()
+        self.px_per_sec = self.target_px_per_sec
+        self.scale_anim_active = False
+        self.waveform_fade_opacity = 0.0
+
+        self.emit_zoom_animation_state()
+        self.finish_scale_change(current_playhead_ms)
+
+    def clear_tile_fades(self) -> None:
+        for handle in list(self.tile_fade_handles.values()):
+            handle.stop()
+            handle.release()
+
+        self.tile_fade_handles.clear()
+        self.tile_fade_alphas.clear()
+
+    def on_tile_fade_updated(
+            self,
+            tile_index: int,
+            alpha:      float
+        ) -> None:
+
+        self.tile_fade_alphas[tile_index] = float(alpha)
+        self.conductor.viewport().update()
+
+    def on_tile_fade_finished(self, tile_index: int) -> None:
+        self.tile_fade_alphas.pop(tile_index, None)
+
+        handle = self.tile_fade_handles.pop(tile_index, None)
+        if handle is not None:
+            handle.release()
+
+        self.conductor.viewport().update()
+
     # Cleanup
 
     def cleanup(self) -> None:
-        self.waveform_anim_timer.stop()
-        self.scale_anim_active = False
-        self.animation_state_changed.emit(False)
-        self.frozen_tiles.clear()
-        self.frozen_fallback_tiles.clear()
+        self.px_per_sec_handle.stop()
+        self.vertical_zoom_handle.stop_targeting()
+        self.clear_tile_fades()
+
+        self.scale_anim_active    = False
+        self.vertical_anim_active = False
+
+        self.emit_zoom_animation_state()
+        self.waveform_fade_opacity = 1.0
         self.tile_fade_alphas.clear()

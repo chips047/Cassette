@@ -188,11 +188,18 @@ def analyze_bpm_and_beats(
 def load_audio(path: str) -> tuple[numpy.ndarray, int]:
     try:
         audio_data, sample_rate = soundfile.read(path, dtype = "float32")
+
+        if audio_data.size == 0:
+            raise CorruptedFileError("The audio file is corrupted or in an unsupported format.")
+
         channel_count           = audio_data.shape[1] if audio_data.ndim > 1 else 1
 
         logger.info(f"Loaded audio file: {path} (Sample Rate: {sample_rate}, Channels: {channel_count})")
 
         return audio_data, sample_rate
+
+    except CorruptedFileError:
+        raise
 
     except soundfile.LibsndfileError:
         raise CorruptedFileError("The audio file is corrupted or in an unsupported format.")

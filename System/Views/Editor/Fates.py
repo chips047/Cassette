@@ -5,7 +5,9 @@ import numpy
 import random
 
 from System.Services import Player
-from . import Constants, WorldBuilder
+from System.Common   import Constants
+
+from . import WorldBuilder
 
 # Base Scenario
 

@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import random
 
-from PyQt6.QtCore    import QTimer
 from PyQt6.QtWidgets import QWidget
 
 from System.Common   import Constants
 from System.Services import Player
 
-from System.Interface         import Widgets
-from System.Interface.Windows import FloatingWindowGPU
+from System.Interface           import Widgets
+from System.Interface.Windows   import FloatingWindowGPU
+from System.Interface.Animation import LoomEngine
 
 # Dialog Input Window
 
@@ -27,7 +27,16 @@ class DialogInputWindow(FloatingWindowGPU):
 
         super().__init__(title, parent = parent)
 
-        self.close_attempt_count = 0
+        self.close_attempt_count  = 0
+        self.last_easter_egg_step = 0
+
+        self.easter_egg_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "easter_egg_step",
+            base_value = 0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_easter_egg_step
+        )
 
         self.input_field = Widgets.Textbox(input_type, min_number, max_number, max_length)
         self.input_field.setMinimumWidth(160)
@@ -47,6 +56,8 @@ class DialogInputWindow(FloatingWindowGPU):
 
         self.input_field.returnPressed.connect(self.on_ok)
 
+    # Actions
+
     def on_ok(self) -> None:
         if not self.input_field.text():
             self.button_row.get_button_by_number(1).start_glitch()
@@ -55,6 +66,27 @@ class DialogInputWindow(FloatingWindowGPU):
             return
 
         super().on_ok()
+
+    def on_easter_egg_step(self, step: int) -> None:
+        if not self.title_label or step == self.last_easter_egg_step:
+            return
+
+        self.last_easter_egg_step = step
+
+        if step == 1:
+            self.title_label.setText("Dividing by zero: 2")
+
+        elif step == 2:
+            self.title_label.setText("Dividing by zero: 1")
+
+        elif step == 3:
+            Player.ui_player.play_sound(".vault/NOK/Charging")
+
+        elif step == 4:
+            self.title_label.setText("LMAO")
+
+    def trigger_zero_division(self) -> None:
+        _ = 1 / 0
 
     def process_easter_egg(self) -> None:
         self.close_attempt_count += 1
@@ -81,11 +113,16 @@ class DialogInputWindow(FloatingWindowGPU):
             Player.ui_player.play_sound(".vault/NOK/ONYD")
             self.title_label.setText("Dividing by zero: 3")
 
-            QTimer.singleShot(1000, lambda: self.title_label.setText("Dividing by zero: 2"))
-            QTimer.singleShot(2000, lambda: self.title_label.setText("Dividing by zero: 1"))
-            QTimer.singleShot(2100, lambda: Player.ui_player.play_sound(".vault/NOK/Charging"))
-            QTimer.singleShot(2500, lambda: self.title_label.setText("LMAO"))
-            QTimer.singleShot(3000, lambda: 1 / 0)
+            self.easter_egg_handle.play_steps(
+                steps = [
+                    (1000, 1),
+                    (1000, 2),
+                    (100,  3),
+                    (400,  4),
+                    (500,  5)
+                ],
+                finished = self.trigger_zero_division
+            )
 
     def get_text(self) -> str:
         return self.input_field.text()

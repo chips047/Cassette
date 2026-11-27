@@ -4,7 +4,6 @@ import random
 
 from PyQt6.QtCore import (
     Qt,
-    QTimer,
     QElapsedTimer
 )
 
@@ -19,17 +18,13 @@ from PyQt6.QtWidgets import (
     QWidget
 )
 
-from System.Common   import (
+from System.Common import (
     Utils,
     Constants
 )
 
-from System.Services import Player
-
-from System.Interface import (
-    Timing,
-    Widgets
-)
+from System.Services  import Player
+from System.Interface import Widgets
 
 from System.Interface.Animation import (
     LoomEngine,
@@ -38,12 +33,20 @@ from System.Interface.Animation import (
 
 from System.Interface.Windows.FloatingWindowGPU import FloatingWindowGPU
 
+# Parry Game Window
+
 class ParryGameWindow(FloatingWindowGPU):
     def __init__(self, parent: QWidget | None = None) -> None:
+        style = Constants.current_settings.get("animation_style", "bouncy")
+
+        if not style or style == "disabled":
+            style = "bouncy"
+
         super().__init__(
             title                      = None,
             parent                     = parent,
             stays_on_top               = True,
+            animation_style            = style,
             enable_audioplayer_effects = False
         )
 
@@ -61,7 +64,6 @@ class ParryGameWindow(FloatingWindowGPU):
         self.game_over_duration_ms      = 1900.0
         self.game_over_pulse_ms         = 200.0
         self.game_over_fade_duration_ms = 850.0
-        self.game_over_timer_ms         = 0.0
         self.game_over_active           = False
         self.game_over_triggered        = False
 
@@ -74,11 +76,7 @@ class ParryGameWindow(FloatingWindowGPU):
         self.active_frame_sequence      = self.frames_approach
         self.sequence_cursor_index      = 0
 
-        self.flash_timer_ms             = 0.0
-        self.flash_duration_ms          = 1.0
-        self.flash_red                  = 0.0
-        self.flash_green                = 0.0
-        self.flash_blue                 = 0.0
+        self.flash_color                = [0.0, 0.0, 0.0]
         self.base_rectangle_color       = [0.17, 0.17, 0.17]
 
         self.frames                     = self.slice_sprite_sheet()
@@ -86,9 +84,16 @@ class ParryGameWindow(FloatingWindowGPU):
         self.window_animator            = WindowAnimator.WindowAnimator.get()
 
         self.setup_parry_layout()
+        self.setup_parry_animations()
         self.setup_parry_timers()
         self.start_game()
         self.adjustSize()
+
+    # Properties
+
+    @property
+    def animations_enabled(self) -> bool:
+        return True
 
     # Configurations
 
@@ -136,12 +141,63 @@ class ParryGameWindow(FloatingWindowGPU):
         self.content_layout.addWidget(self.sprite_label)
         self.content_layout.addWidget(self.status_label)
 
-    def setup_parry_timers(self) -> None:
-        self.game_timer = Timing.Timer(
-            interval = Constants.FPS_60,
-            callback = self.advance_game_tick,
-            parent   = self
+    def setup_parry_animations(self) -> None:
+        self.flash_ratio_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "parry_flash_ratio",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_flash_ratio_changed
         )
+
+        self.game_over_scale_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "game_over_character_scale",
+            base_value = 1.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_game_over_scale_changed
+        )
+
+        self.game_over_jitter_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "game_over_jitter_intensity",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_game_over_jitter_changed
+        )
+
+    def setup_parry_timers(self) -> None:
+        self.game_loop_connected = False
+
+    # Animation Callbacks
+
+    def on_flash_ratio_changed(self, ratio: float) -> None:
+        curve_ratio   = max(0.0, min(1.0, float(ratio)))
+        current_red   = self.base_rectangle_color[0] + (self.flash_color[0] - self.base_rectangle_color[0]) * curve_ratio
+        current_green = self.base_rectangle_color[1] + (self.flash_color[1] - self.base_rectangle_color[1]) * curve_ratio
+        current_blue  = self.base_rectangle_color[2] + (self.flash_color[2] - self.base_rectangle_color[2]) * curve_ratio
+
+        self.set_rect_color(current_red, current_green, current_blue, 1.0)
+
+    def on_game_over_scale_changed(self, scale_value: float) -> None:
+        if not self.game_over_active:
+            return
+
+        current_frame = self.active_frame_sequence[min(self.sequence_cursor_index, len(self.active_frame_sequence) - 1)]
+        self.display_scaled_approach_frame(current_frame, max(0.0, float(scale_value)))
+
+    def on_game_over_jitter_changed(self, intensity_ratio: float) -> None:
+        if not self.game_over_active:
+            return
+
+        ratio           = max(0.0, float(intensity_ratio))
+        jitter_offset_x = float(random.uniform(-0.15, 0.15) * ratio)
+        jitter_offset_y = float(random.uniform(-0.15, 0.15) * ratio)
+        jitter_angle_z  = float(random.uniform(-8.0, 8.0) * ratio)
+
+        self.x_offset_property.set_target(jitter_offset_x, duration_ms = 40)
+        self.y_offset_property.set_target(jitter_offset_y, duration_ms = 40)
+        self.rotation_z_property.set_target(jitter_angle_z, duration_ms = 40)
 
     # Frame Slicing
 
@@ -291,8 +347,8 @@ class ParryGameWindow(FloatingWindowGPU):
 
         self.base_rectangle_color = [red, green, blue]
 
-        if self.flash_timer_ms <= 0.0:
-            self.set_rect_color(red, green, blue, 1.0)
+        if float(self.flash_ratio_handle.value) <= 0.001:
+            self.set_rect_color(red, green, blue, 1.0, duration_ms = 140)
 
     def trigger_background_flash(
             self,
@@ -302,13 +358,15 @@ class ParryGameWindow(FloatingWindowGPU):
             duration_ms: float = 200.0
         ) -> None:
 
-        self.flash_red         = red
-        self.flash_green       = green
-        self.flash_blue        = blue
-        self.flash_duration_ms = duration_ms
-        self.flash_timer_ms    = duration_ms
+        self.flash_color = [red, green, blue]
 
-        self.set_rect_color(red, green, blue, 1.0)
+        self.flash_ratio_handle.play_curve(
+            keyframes                  = [(0.0, 1.0), (1.0, 0.0)],
+            duration_ms                = max(1, int(duration_ms)),
+            easing_function            = LoomEngine.Easing.ease_out_quad,
+            multiply_duration_by_speed = False,
+            snap_to_start              = True
+        )
 
     # Sequence Manager
 
@@ -339,19 +397,24 @@ class ParryGameWindow(FloatingWindowGPU):
     # Game Lifecycle
 
     def start_game(self) -> None:
-        self.current_phase            = 1
-        self.current_state            = "APPROACH"
-        self.approach_timer_ms        = 0.0
-        self.approach_elapsed_ms      = 0.0
-        self.approach_frame_toggle    = False
-        self.animation_timer_ms       = 0.0
-        self.action_timer_ms          = 0.0
-        self.flash_timer_ms           = 0.0
-        self.next_taunt_is_variant_a  = True
+        self.current_phase           = 1
+        self.current_state           = "APPROACH"
+        self.approach_timer_ms       = 0.0
+        self.approach_elapsed_ms     = 0.0
+        self.approach_frame_toggle   = False
+        self.animation_timer_ms      = 0.0
+        self.action_timer_ms         = 0.0
+        self.next_taunt_is_variant_a = True
 
-        self.game_over_active         = False
-        self.game_over_triggered      = False
-        self.game_over_timer_ms       = 0.0
+        self.game_over_active        = False
+        self.game_over_triggered     = False
+
+        self.flash_ratio_handle.stop()
+        self.flash_ratio_handle.set_base(0.0)
+        self.game_over_scale_handle.stop()
+        self.game_over_scale_handle.set_base(1.0)
+        self.game_over_jitter_handle.stop()
+        self.game_over_jitter_handle.set_base(0.0)
 
         self.scale_property.set_max_value(2.0)
         self.scale_property.set_target(1.0, duration_ms = 100)
@@ -364,8 +427,9 @@ class ParryGameWindow(FloatingWindowGPU):
 
         self.tick_timer.restart()
 
-        if not self.game_timer.isActive():
-            self.game_timer.start()
+        if not self.game_loop_connected:
+            LoomEngine.ui_engine.updated.connect(self.advance_game_tick)
+            self.game_loop_connected = True
 
     def trigger_instant_taunt(self) -> None:
         self.animation_timer_ms = 0.0
@@ -374,7 +438,7 @@ class ParryGameWindow(FloatingWindowGPU):
 
         self.animate_taunt_reaction(self.next_taunt_is_variant_a)
         self.trigger_background_flash(1.00, 0.85, 0.15, 200.0)
-        self.set_border_color(1.00, 0.70, 0.15, 1.0)
+        self.set_border_color(1.00, 0.70, 0.15, 1.0, duration_ms = 120)
 
         if self.next_taunt_is_variant_a:
             self.play_clash_sound(".vault/NOK/MeleeDeflect1")
@@ -397,7 +461,7 @@ class ParryGameWindow(FloatingWindowGPU):
         self.status_label.setText(status_text)
         self.set_base_rectangle_color(0.25, 0.10, 0.10)
         self.trigger_background_flash(1.00, 0.08, 0.08, 280.0)
-        self.set_border_color(0.90, 0.20, 0.20, 1.0)
+        self.set_border_color(0.90, 0.20, 0.20, 1.0, duration_ms = 140)
 
         self.launch_frame_sequence(fail_state_name, fail_frames)
 
@@ -414,7 +478,7 @@ class ParryGameWindow(FloatingWindowGPU):
 
         self.set_base_rectangle_color(0.17, 0.17, 0.17)
         self.trigger_background_flash(0.35, 1.00, 0.65, 240.0)
-        self.set_border_color(0.25, 0.95, 0.45, 1.0)
+        self.set_border_color(0.25, 0.95, 0.45, 1.0, duration_ms = 140)
 
         self.animate_parry_deflect(self.current_phase)
         self.wobble()
@@ -428,7 +492,7 @@ class ParryGameWindow(FloatingWindowGPU):
 
         self.set_base_rectangle_color(0.12, 0.22, 0.15)
         self.trigger_background_flash(0.85, 1.00, 0.90, 320.0)
-        self.set_border_color(0.35, 1.00, 0.55, 1.0)
+        self.set_border_color(0.35, 1.00, 0.55, 1.0, duration_ms = 160)
 
         self.animate_victory_impact()
         self.wobble()
@@ -439,7 +503,6 @@ class ParryGameWindow(FloatingWindowGPU):
     def start_game_over_sequence(self) -> None:
         self.game_over_active    = True
         self.game_over_triggered = True
-        self.game_over_timer_ms  = 0.0
 
         Player.ui_player.play_sound(".vault/NOK/GameOver")
 
@@ -453,42 +516,38 @@ class ParryGameWindow(FloatingWindowGPU):
             (1.0, 0.2)
         ]
 
+        self.configure_shake(35, 6.0)
+        self.start_shake()
+
+        self.game_over_scale_handle.set_base(1.0)
+        self.game_over_scale_handle.play_curve(
+            keyframes                  = [(0.0, 1.0), (1.0, 0.0)],
+            duration_ms                = int(self.game_over_fade_duration_ms),
+            delay_ms                   = int(self.game_over_pulse_ms),
+            easing_function            = LoomEngine.Easing.linear,
+            multiply_duration_by_speed = False
+        )
+
+        self.game_over_jitter_handle.play_curve(
+            keyframes                  = [(0.0, 1.0), (1.0, 0.0)],
+            duration_ms                = int(self.game_over_duration_ms),
+            easing_function            = LoomEngine.Easing.linear,
+            multiply_duration_by_speed = False
+        )
+
         self.scale_property.play_curve(
             keyframes                  = keyframes,
             duration_ms                = int(self.game_over_duration_ms),
             easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
+            multiply_duration_by_speed = False,
+            finished                   = self.finish_game_over_sequence
         )
-
-        self.configure_shake(35, 6.0)
-        self.start_shake()
-
-        QTimer.singleShot(int(self.game_over_duration_ms), self.finish_game_over_sequence)
-
-    def process_game_over_effects(self, delta_ms: float) -> None:
-        self.game_over_timer_ms += delta_ms
-
-        elapsed_since_pulse = max(0.0, self.game_over_timer_ms - self.game_over_pulse_ms)
-        fade_ratio          = min(1.0, elapsed_since_pulse / self.game_over_fade_duration_ms)
-        character_scale     = max(0.0, 1.0 - fade_ratio)
-
-        current_frame = self.active_frame_sequence[min(self.sequence_cursor_index, len(self.active_frame_sequence) - 1)]
-
-        self.display_scaled_approach_frame(current_frame, character_scale)
-
-        intensity_ratio = max(0.0, 1.0 - (self.game_over_timer_ms / self.game_over_duration_ms))
-
-        jitter_offset_x = float(random.uniform(-0.15, 0.15) * intensity_ratio)
-        jitter_offset_y = float(random.uniform(-0.15, 0.15) * intensity_ratio)
-        jitter_angle_z  = float(random.uniform(-8.0, 8.0) * intensity_ratio)
-
-        self.x_offset_property.set_target(jitter_offset_x, duration_ms = 40)
-        self.y_offset_property.set_target(jitter_offset_y, duration_ms = 40)
-        self.rotation_z_property.set_target(jitter_angle_z, duration_ms = 40)
 
     def finish_game_over_sequence(self) -> None:
         self.game_over_active = False
 
+        self.game_over_scale_handle.stop()
+        self.game_over_jitter_handle.stop()
         self.stop_shake()
         self.reset_shake_parameters()
 
@@ -549,7 +608,7 @@ class ParryGameWindow(FloatingWindowGPU):
 
         self.set_base_rectangle_color(0.35, 0.12, 0.12)
         self.trigger_background_flash(0.95, 0.20, 0.20, 160.0)
-        self.set_border_color(1.00, 0.25, 0.25, 1.0)
+        self.set_border_color(1.00, 0.25, 0.25, 1.0, duration_ms = 100)
 
     def trigger_current_phase_failure(self, status_text: str) -> None:
         if self.current_phase == 1:
@@ -562,19 +621,7 @@ class ParryGameWindow(FloatingWindowGPU):
             self.trigger_phase_failure(3, "FAIL_3", self.frames_fail_three, status_text)
 
     def advance_game_tick(self) -> None:
-        delta_ms = min(50.0, float(self.tick_timer.restart()))
-
-        if self.flash_timer_ms > 0.0:
-            self.flash_timer_ms = max(0.0, self.flash_timer_ms - delta_ms)
-            flash_ratio         = self.flash_timer_ms / self.flash_duration_ms
-            curve_ratio         = flash_ratio * flash_ratio
-
-            current_red         = self.base_rectangle_color[0] + (self.flash_red - self.base_rectangle_color[0]) * curve_ratio
-            current_green       = self.base_rectangle_color[1] + (self.flash_green - self.base_rectangle_color[1]) * curve_ratio
-            current_blue        = self.base_rectangle_color[2] + (self.flash_blue - self.base_rectangle_color[2]) * curve_ratio
-
-            self.set_rect_color(current_red, current_green, current_blue, 1.0)
-
+        delta_ms          = min(50.0, float(self.tick_timer.restart()))
         frame_interval_ms = 1000.0 / self.frames_per_second
         should_step_frame = False
 
@@ -597,7 +644,7 @@ class ParryGameWindow(FloatingWindowGPU):
                 self.current_state   = "DELAY_1"
                 self.action_timer_ms = 0.0
                 self.set_base_rectangle_color(0.24, 0.20, 0.12)
-                self.set_border_color(0.95, 0.80, 0.20, 1.0)
+                self.set_border_color(0.95, 0.80, 0.20, 1.0, duration_ms = 100)
 
         elif self.current_state == "DELAY_1":
             self.process_delay_state(delta_ms, "WINDOW_1")
@@ -615,7 +662,7 @@ class ParryGameWindow(FloatingWindowGPU):
                 self.current_state   = "DELAY_2"
                 self.action_timer_ms = 0.0
                 self.set_base_rectangle_color(0.24, 0.20, 0.12)
-                self.set_border_color(0.95, 0.80, 0.20, 1.0)
+                self.set_border_color(0.95, 0.80, 0.20, 1.0, duration_ms = 100)
 
         elif self.current_state == "DELAY_2":
             self.process_delay_state(delta_ms, "WINDOW_2")
@@ -633,7 +680,7 @@ class ParryGameWindow(FloatingWindowGPU):
                 self.current_state   = "DELAY_3"
                 self.action_timer_ms = 0.0
                 self.set_base_rectangle_color(0.24, 0.20, 0.12)
-                self.set_border_color(0.95, 0.80, 0.20, 1.0)
+                self.set_border_color(0.95, 0.80, 0.20, 1.0, duration_ms = 100)
 
         elif self.current_state == "DELAY_3":
             self.process_delay_state(delta_ms, "WINDOW_3")
@@ -649,7 +696,7 @@ class ParryGameWindow(FloatingWindowGPU):
                 self.current_state   = "DELAY_TAUNT_A"
                 self.action_timer_ms = 0.0
                 self.set_base_rectangle_color(0.24, 0.20, 0.12)
-                self.set_border_color(0.95, 0.80, 0.20, 1.0)
+                self.set_border_color(0.95, 0.80, 0.20, 1.0, duration_ms = 100)
 
         elif self.current_state == "DELAY_TAUNT_A":
             self.process_delay_state(delta_ms, "WINDOW_TAUNT_A")
@@ -665,7 +712,7 @@ class ParryGameWindow(FloatingWindowGPU):
                 self.current_state   = "DELAY_TAUNT_B"
                 self.action_timer_ms = 0.0
                 self.set_base_rectangle_color(0.24, 0.20, 0.12)
-                self.set_border_color(0.95, 0.80, 0.20, 1.0)
+                self.set_border_color(0.95, 0.80, 0.20, 1.0, duration_ms = 100)
 
         elif self.current_state == "DELAY_TAUNT_B":
             self.process_delay_state(delta_ms, "WINDOW_TAUNT_B")
@@ -693,9 +740,6 @@ class ParryGameWindow(FloatingWindowGPU):
             if should_step_frame and self.step_forward_sequence_frame():
                 self.current_state = "STOPPED"
                 self.status_label.setText("Flawless.")
-
-        if self.game_over_active:
-            self.process_game_over_effects(delta_ms)
 
     # Input Handling
 
@@ -790,7 +834,8 @@ class ParryGameWindow(FloatingWindowGPU):
         super().keyPressEvent(event)
 
     def really_close(self) -> None:
-        if self.game_timer.isActive():
-            self.game_timer.stop()
+        if self.game_loop_connected:
+            LoomEngine.ui_engine.updated.disconnect(self.advance_game_tick)
+            self.game_loop_connected = False
 
         super().really_close()

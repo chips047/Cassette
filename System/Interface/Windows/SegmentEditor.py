@@ -11,7 +11,6 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import (
     QImage,
     QDropEvent,
-    QDragEnterEvent,
     QGuiApplication
 )
 
@@ -24,7 +23,8 @@ from PyQt6.QtWidgets import (
 from System.Services  import Player
 from System.Interface import Widgets
 
-from System.Interface.Windows import FloatingWindowGPU
+from System.Interface.Windows         import FloatingWindowGPU
+from System.Interface.Windows.Helpers import FloatingWindowDropMixin
 
 # Segment Editor
 
@@ -42,9 +42,6 @@ class SegmentEditor(FloatingWindowGPU):
 
         self.segmented_bar = Widgets.SegmentedBar(segment_number, defaults, default_levels)
         self.segmented_bar.setMinimumWidth(420)
-
-        self.binary_checkbox = Widgets.Checkbox("Binary mode", default = False)
-        self.binary_checkbox.toggled.connect(self.on_binary_mode_toggled)
 
         self.brush_slider = Widgets.SliderWithLabel("Segment brightness (%)", 5, 100, 100)
         self.brush_slider.valueChanged.connect(self.on_brush_brightness_changed)
@@ -71,17 +68,9 @@ class SegmentEditor(FloatingWindowGPU):
             raise RuntimeError("Segment editor Apply button was not created")
 
         self.content_layout.addWidget(self.segmented_bar)
-        self.content_layout.addWidget(self.binary_checkbox)
         self.content_layout.addWidget(self.brush_slider)
         self.content_layout.addLayout(upper_button_row)
         self.content_layout.addLayout(lower_button_row)
-
-        self.segmented_bar.segment_changed.connect(self.wobble)
-
-    def on_binary_mode_toggled(self, checked: bool) -> None:
-        self.segmented_bar.set_binary_mode(checked)
-        self.brush_slider.setVisible(not checked)
-        QTimer.singleShot(0, self.adjustSize)
 
     def on_brush_brightness_changed(self, value: int) -> None:
         self.segmented_bar.set_brush_level(value / 100.0)
@@ -100,7 +89,7 @@ class SegmentEditor(FloatingWindowGPU):
 
 # Matrix Segment Editor
 
-class MatrixSegmentEditor(FloatingWindowGPU):
+class MatrixSegmentEditor(FloatingWindowDropMixin, FloatingWindowGPU):
     IMAGE_EXTENSIONS: tuple[str, ...] = (
         ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"
     )
@@ -114,11 +103,12 @@ class MatrixSegmentEditor(FloatingWindowGPU):
             parent:         QWidget     | None = None
         ) -> None:
 
+        self.init_drop_feedback()
+
         super().__init__(title, parent = parent, max_tilt_angle = 12)
 
         self.device           = device
         self.image_luminances = None
-        self.drag_loop_sound  = None
 
         self.setAcceptDrops(True)
 
@@ -155,12 +145,9 @@ class MatrixSegmentEditor(FloatingWindowGPU):
         matrix_wrapper.addStretch()
 
         self.warning_label = Widgets.DescriptionLabel(
-            "`Heads up:` Selecting custom pixels or adding an image will limit available effects.",
+            "`Heads up:` Selecting custom pixels or adding an image will limit available effects. You can scroll on a dot to change its brightness, or click and drag to select multiple pixels.",
             560
         )
-
-        self.binary_checkbox = Widgets.Checkbox("Binary mode", default = False)
-        self.binary_checkbox.toggled.connect(self.on_binary_mode_toggled)
 
         self.brush_slider = Widgets.SliderWithLabel("Pixel brightness (%)", 5, 100, 100)
         self.brush_slider.valueChanged.connect(self.on_brush_brightness_changed)
@@ -184,7 +171,7 @@ class MatrixSegmentEditor(FloatingWindowGPU):
             button_width = 110
         )
 
-        image_button = Widgets.ButtonWithOutline("Add Image (or drop onto window)")
+        image_button = Widgets.ButtonWithOutline("Add Image")
         image_button.clicked.connect(self.ask_for_image)
 
         lower_button_row = Widgets.ButtonRow(
@@ -200,25 +187,13 @@ class MatrixSegmentEditor(FloatingWindowGPU):
 
         self.content_layout.addLayout(matrix_wrapper)
         self.content_layout.addWidget(self.warning_label)
-        self.content_layout.addWidget(self.binary_checkbox)
         self.content_layout.addWidget(self.brush_slider)
         self.content_layout.addWidget(self.bw_balance_slider)
         self.content_layout.addLayout(upper_button_row)
         self.content_layout.addWidget(image_button)
         self.content_layout.addLayout(lower_button_row)
 
-        self.matrix_bar.segment_changed.connect(self.wobble)
-
     # Mode and Brush Handlers
-
-    def on_binary_mode_toggled(self, checked: bool) -> None:
-        self.matrix_bar.set_binary_mode(checked)
-        self.brush_slider.setVisible(not checked)
-
-        if self.image_luminances is not None:
-            self.on_bw_balance_changed(self.bw_balance_slider.value())
-
-        QTimer.singleShot(0, self.adjustSize)
 
     def on_brush_brightness_changed(self, value: int) -> None:
         self.matrix_bar.set_brush_level(value / 100.0)
@@ -365,10 +340,6 @@ class MatrixSegmentEditor(FloatingWindowGPU):
         elif balance_percent >= 100:
             levels = [0.0] * len(self.image_luminances)
 
-        elif self.binary_checkbox.isChecked():
-            threshold = balance_percent / 100.0
-            levels    = [1.0 if float(value) >= threshold else 0.0 for value in self.image_luminances]
-
         else:
             balance_ratio = balance_percent / 100.0
             cutoff        = max(0.0, (balance_ratio - 0.35) * 1.15)
@@ -383,7 +354,7 @@ class MatrixSegmentEditor(FloatingWindowGPU):
 
                     continue
 
-                adjusted = ((value - cutoff) / (1.0 - cutoff)) ** gamma
+                adjusted  = ((value - cutoff) / (1.0 - cutoff)) ** gamma
                 quantized = round(adjusted, 2)
 
                 levels.append(quantized if quantized >= 0.04 else 0.0)
@@ -400,52 +371,8 @@ class MatrixSegmentEditor(FloatingWindowGPU):
 
         return file_path.lower().endswith(self.IMAGE_EXTENSIONS)
 
-    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        Player.ui_player.play_sound(
-            "Controls/DragDrop/Drop",
-            speed       = 1.03,
-            setting_key = "drag_drop_sounds"
-        )
-
-        if not self.drag_loop_sound:
-            self.drag_loop_sound = Player.ui_player.play_sound(
-                "Controls/DragDrop/Loop",
-                loop        = True,
-                setting_key = "drag_drop_sounds"
-            )
-
-        self.move_start_animation()
-        self.start_shake()
-
-        event.acceptProposedAction()
-
-    def dragLeaveEvent(self, event: object) -> None:
-        Player.ui_player.play_sound(
-            "Controls/DragDrop/Drop",
-            speed       = 0.94,
-            setting_key = "drag_drop_sounds"
-        )
-
-        if self.drag_loop_sound:
-            self.drag_loop_sound.stop()
-            self.drag_loop_sound = None
-
-        self.move_end_animation()
-        self.stop_shake()
-
     def dropEvent(self, event: QDropEvent) -> None:
-        Player.ui_player.play_sound(
-            "Controls/DragDrop/Drop",
-            speed       = 0.94,
-            setting_key = "drag_drop_sounds"
-        )
-
-        if self.drag_loop_sound:
-            self.drag_loop_sound.stop()
-            self.drag_loop_sound = None
-
-        self.move_end_animation()
-        self.stop_shake()
+        self.finish_drop_feedback()
 
         loaded_image = None
 
@@ -480,10 +407,7 @@ class MatrixSegmentEditor(FloatingWindowGPU):
     # Lifecycle Handlers
 
     def really_close(self) -> None:
-        if self.drag_loop_sound:
-            self.drag_loop_sound.stop()
-            self.drag_loop_sound = None
-
+        self.stop_drag_loop_sound()
         super().really_close()
 
     def on_ok(self) -> None:

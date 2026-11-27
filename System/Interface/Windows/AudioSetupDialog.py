@@ -23,7 +23,6 @@ class AudioSetupDialog(BPMEditorBase):
         self.audio_path     = audio_path
         self.filename       = audio_path.split("/")[-1]
         self.saved_settings = {}
-        self.beat_counter   = 0
 
         super().__init__(
             "Audio",
@@ -57,6 +56,7 @@ class AudioSetupDialog(BPMEditorBase):
         settings_layout.addWidget(self.ok_button)
 
         Player.bpm_informer.beat_16.connect(self.update_title_beat)
+        Player.bpm_informer.beat_4.connect(self.pulse_title_on_beat)
 
         self.content_layout.addWidget(self.trim_widget)
         self.content_layout.addLayout(self.build_playback_row())
@@ -79,30 +79,35 @@ class AudioSetupDialog(BPMEditorBase):
 
     def stop_playback(self) -> None:
         super().stop_playback()
-        self.beat_counter = 0
+        self.title_label.setText(self.filename)
 
     def update_title_beat(self) -> None:
         if not self.player.is_playing:
+            self.title_label.setText(self.filename)
             return
 
         current_position_seconds = self.player.get_position() / 1000
         self.title_label.setText(f"{current_position_seconds:.3f}")
 
-        audio_level = self.player.get_current_audio_level()
-
-        if audio_level < 0.03:
+    def pulse_title_on_beat(self) -> None:
+        if not self.player.is_playing:
             return
 
-        self.beat_counter = (self.beat_counter + 1) % 4
+        audio_level = self.player.get_current_audio_level()
 
-        if self.beat_counter == 0:
-            self.pulse_title(peak_scale = 1.4, duration_ms = 200, enable_haptics = False)
+        if audio_level < 0.08:
+            return
 
-        else:
-            self.pulse_title(peak_scale = 1.1, duration_ms = 120, enable_haptics = False)
+        interval_ms = Player.bpm_informer.get_interval(4)
+        self.pulse_title(
+            peak_scale     = self.bpm_peak_scale + self.squish(audio_level),
+            duration_ms    = interval_ms,
+            enable_haptics = False
+        )
 
     def really_close(self) -> None:
         Player.bpm_informer.beat_16.disconnect(self.update_title_beat)
+        Player.bpm_informer.beat_4.disconnect(self.pulse_title_on_beat)
         super().really_close()
 
     def accept_callback(self) -> None:

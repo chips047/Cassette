@@ -4,27 +4,23 @@ import json
 import random
 import platform
 
-from PyQt6.QtCore import QTimer
-
 from PyQt6.QtWidgets import (
     QWidget,
     QApplication
 )
 
-from System.Common import Utils
+from System.Common    import Utils
+from System.Services  import Player
+from System.Interface import Widgets
 
-from System.Services import (
-    Player,
-    Workers
-)
-
-from System.Interface           import Widgets
-from System.Interface.Windows   import FloatingWindowGPU
 from System.Interface.Animation import LoomEngine
+
+from System.Interface.Windows.Helpers           import ReportTransmissionMixin
+from System.Interface.Windows.FloatingWindowGPU import FloatingWindowGPU
 
 # Error Window
 
-class ErrorWindow(FloatingWindowGPU):
+class ErrorWindow(ReportTransmissionMixin, FloatingWindowGPU):
     def __init__(
             self,
             title:            str,
@@ -40,11 +36,6 @@ class ErrorWindow(FloatingWindowGPU):
 
         self.description_text      = description_text
         self.allow_report          = allow_report
-        self.endpoint_url          = "https://cassette-feedback.chips-furs.workers.dev"
-        self.request_in_progress   = False
-        self.network_worker        = None
-        self.transmit_sound        = None
-        self.sound_speed_handle    = None
         self.contact_textbox       = None
         self.user_action_textbox   = None
         self.inspect_data_button   = None
@@ -53,6 +44,7 @@ class ErrorWindow(FloatingWindowGPU):
         self.button_row_layout     = None
         self.description_label     = None
 
+        self.init_report_transmission()
         self.title_label.start_glitch()
 
         if not self.allow_report:
@@ -129,25 +121,11 @@ class ErrorWindow(FloatingWindowGPU):
         self.content_layout.addWidget(self.pulse_status_widget)
         self.content_layout.addLayout(self.button_row_layout)
 
-    # Audio Animations
-
-    def setup_audio_animations(self) -> None:
-        self.sound_speed_handle = LoomEngine.ui_engine.bind(
-            owner      = self,
-            name       = "transmit_sound_speed",
-            base_value = 1.0,
-            mix_mode   = LoomEngine.MixMode.REPLACE,
-            on_change  = self.handle_transmit_sound_speed_changed
-        )
-
-    def initialize_pulse_idle_state(self) -> None:
-        self.pulse_status_widget.flatten_handle.set_base(0.0)
-        self.pulse_status_widget.set_amplitude(14.0)
-
     # Payload Inspector
 
     def read_application_version(self) -> str:
         path = Utils.get_resource_path("version")
+
         with open(path, "r", encoding = "utf-8") as version_file:
             return version_file.read().strip()
 
@@ -209,33 +187,6 @@ An error encountered!
         self.payload_preview_label.setVisible(will_be_visible)
         self.adjustSize()
 
-    # Audio Handlers
-
-    def handle_transmit_sound_speed_changed(self, speed_value: float) -> None:
-        if self.transmit_sound is None:
-            return
-
-        self.transmit_sound.set_speed(speed_value)
-
-    def stop_transmission_sound(self, duration_ms: int = 380) -> None:
-        if self.transmit_sound is None:
-            return
-
-        self.sound_speed_handle.set_target(
-            value           = 0.2,
-            duration_ms     = duration_ms,
-            easing_function = LoomEngine.Easing.ease_out_cubic
-        )
-
-        QTimer.singleShot(duration_ms, self.cleanup_transmit_sound)
-
-    def cleanup_transmit_sound(self) -> None:
-        if self.transmit_sound is None:
-            return
-
-        self.transmit_sound.stop()
-        self.transmit_sound = None
-
     # User Actions
 
     def copy_error_details(self) -> None:
@@ -253,13 +204,6 @@ An error encountered!
 
         clipboard.setText(serialized_payload)
 
-    def handle_cancel_clicked(self) -> None:
-        if self.request_in_progress:
-            return
-
-        self.cleanup_transmit_sound()
-        self.reject()
-
     def handle_send_clicked(self) -> None:
         if not self.user_action_textbox.text():
             self.user_action_textbox.start_glitch()
@@ -269,80 +213,12 @@ An error encountered!
             return
 
         self.begin_transmission_state()
-        self.dispatch_network_request()
-
-    # Network Dispatching
-
-    def dispatch_network_request(self) -> None:
-        payload_dictionary = self.build_payload_dictionary()
-
-        self.network_worker = Workers.NetworkReportWorker(
-            endpoint_url       = self.endpoint_url,
-            payload_dictionary = payload_dictionary,
-            parent             = self
-        )
-
-        self.network_worker.request_succeeded.connect(self.handle_request_success)
-        self.network_worker.request_failed.connect(self.handle_request_failure)
-        self.network_worker.start()
-
-    # State Transitions
-
-    def begin_transmission_state(self) -> None:
-        self.request_in_progress = True
-
-        self.button_row_layout.disable_buttons()
-
-        loading_ratio       = 0.4
-        initial_sound_speed = 0.0
-        target_sound_speed  = 1.0
-
-        self.pulse_status_widget.transition_to_white(duration_ms = 200)
-        self.pulse_status_widget.unflatten(duration_ms = 450)
-        self.pulse_status_widget.transition_to_sine(duration_ms = 500)
-        self.pulse_status_widget.set_loading_speed_ratio(loading_ratio, duration_ms = 500)
-
-        self.transmit_sound = Player.ui_player.play_sound(
-            "Alerts/Transmit/Loop",
-            loop  = True,
-            speed = initial_sound_speed
-        )
-
-        self.sound_speed_handle.set_base(initial_sound_speed)
-        self.sound_speed_handle.set_target(
-            value           = target_sound_speed,
-            duration_ms     = 750,
-            easing_function = LoomEngine.Easing.ease_out_cubic
-        )
-
-    def handle_request_success(self) -> None:
-        self.request_in_progress = False
-
-        self.pulse_status_widget.flatten(duration_ms = 400)
-        self.stop_transmission_sound(duration_ms = 350)
-
-        QTimer.singleShot(750, self.accept)
-
-    def handle_request_failure(self, failure_reason: str) -> None:
-        self.request_in_progress = False
-
-        self.button_row_layout.enable_buttons()
-
-        self.pulse_status_widget.transition_to_red(duration_ms = 250)
-        self.pulse_status_widget.set_mode(Widgets.WaveMode.PULSE)
-        self.pulse_status_widget.transition_to_pulse()
-
-        self.stop_transmission_sound(duration_ms = 260)
-
-        self.start_shake()
-        QTimer.singleShot(260, self.stop_shake)
-
-        Player.ui_player.play_sound("Alerts/Transmit/Fail")
+        self.start_report_worker(self.build_payload_dictionary())
 
     # Window Lifecycle
 
     def open_window(self) -> None:
-        if random.random() <= 0.995:
+        if random.random() <= 0.995 or not self.animations_active:
             super().open_window()
             return
 

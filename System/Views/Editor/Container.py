@@ -16,7 +16,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout
 )
 
-from . import Constants
+from System.Common import Constants
+
 from .Widget import AuditSimulationWidget
 
 # Audit Container Widget

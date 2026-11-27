@@ -100,7 +100,19 @@ class ActionModify:
 
         try:
             self.composition.update_bunch_of_glyphs(copy.deepcopy(self.glyphs_before_modify))
+
+            changed_tracks = {
+                glyph_id
+                for glyph_id, glyph_data in self.glyphs_before_modify.items()
+                if glyph_data.get("track") != self.glyphs_after_modify[glyph_id].get("track")
+            }
+
+            if changed_tracks:
+                self.controller.reconcile_expanded_stack_after_track_change(changed_tracks)
+
             self.controller.update_glyphs(self.glyphs_before_modify, animate_movement = True)
+            self.controller.refresh_stack_indicators(force = True)
+            self.controller.refresh_all_occlusion()
 
         finally:
             self.composition.stop_batching()
@@ -110,7 +122,19 @@ class ActionModify:
 
         try:
             self.composition.update_bunch_of_glyphs(copy.deepcopy(self.glyphs_after_modify))
+
+            changed_tracks = {
+                glyph_id
+                for glyph_id, glyph_data in self.glyphs_after_modify.items()
+                if glyph_data.get("track") != self.glyphs_before_modify[glyph_id].get("track")
+            }
+
+            if changed_tracks:
+                self.controller.reconcile_expanded_stack_after_track_change(changed_tracks)
+
             self.controller.update_glyphs(self.glyphs_after_modify, animate_movement = True)
+            self.controller.refresh_stack_indicators(force = True)
+            self.controller.refresh_all_occlusion()
 
         finally:
             self.composition.stop_batching()

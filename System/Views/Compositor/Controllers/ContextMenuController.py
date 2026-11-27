@@ -2,17 +2,22 @@ from __future__ import annotations
 
 from loguru import logger
 
-from PyQt6.QtGui import QContextMenuEvent
+from PyQt6.QtWidgets import QApplication
+from PyQt6.QtGui     import QContextMenuEvent
 
 from PyQt6.QtCore import (
     Qt,
     QPoint,
     QTimer,
+    QPointF,
     QObject,
     pyqtSignal
 )
 
-from System.Common import Constants
+from System.Common import (
+    Styles,
+    Constants
+)
 
 from System.Services import (
     Player,
@@ -49,7 +54,12 @@ class ContextMenuController(QObject):
     # Event Handling
 
     def handle_context_menu(self, event: QContextMenuEvent) -> None:
-        if event.modifiers() & Qt.KeyboardModifier.AltModifier:
+        alt_pressed = bool(
+            (event.modifiers() & Qt.KeyboardModifier.AltModifier) or
+            (QApplication.keyboardModifiers() & Qt.KeyboardModifier.AltModifier)
+        )
+
+        if alt_pressed:
             return
 
         try:
@@ -57,15 +67,20 @@ class ContextMenuController(QObject):
 
             items_at_pos     = self.conductor.scene.items(scene_position)
             item_under_mouse = next(
-                (item for item in items_at_pos if isinstance(item, Widgets.GlyphItem)),
+                (
+                    item
+                    for item in items_at_pos
+                    if isinstance(item, Widgets.GlyphItem) and not item.is_occluded
+                ),
                 None
             )
 
             if not item_under_mouse:
+                self.handle_empty_context_menu(event, scene_position)
                 return
 
             if not item_under_mouse.isSelected():
-                self.conductor.scene.clearSelection()
+                self.conductor.glyph_controller.clear_selection()
                 item_under_mouse.setSelected(True)
 
             selected_items = [
@@ -171,6 +186,75 @@ class ContextMenuController(QObject):
                 "Context Menu Error",
                 "An unexpected error occurred while opening the context menu."
             ).exec()
+
+    def handle_empty_context_menu(
+            self,
+            event:          QContextMenuEvent,
+            scene_position: QPointF
+        ) -> None:
+
+        glyph_controller = self.conductor.glyph_controller
+
+        if not glyph_controller or self.conductor.px_per_sec <= 0.0:
+            return
+
+        top_header_height = float(Styles.Metrics.Tracks.RulerHeight + Styles.Metrics.Waveform.Height)
+        start_y           = top_header_height + self.conductor.box_spacing
+        row_stride        = self.conductor.row_height + self.conductor.box_spacing
+
+        track_name = None
+
+        if scene_position.y() >= start_y and self.conductor.track_names:
+            row_index = int((scene_position.y() - start_y) // row_stride)
+
+            if 0 <= row_index < len(self.conductor.track_names):
+                track_name = self.conductor.track_names[row_index]
+
+        click_ms = int(max(0.0, (max(0.0, scene_position.x()) / self.conductor.px_per_sec) * 1000.0))
+        entries: list = []
+
+        if glyph_controller.copied_data:
+            entries.append(
+                (
+                    "Paste here",
+                    lambda target_ms = click_ms: glyph_controller.paste_glyphs(target_ms)
+                )
+            )
+
+        if track_name is not None and scene_position.x() >= 0.0:
+            entries.append(
+                (
+                    "Add glyph here",
+                    lambda target_track = track_name, target_ms = click_ms: glyph_controller.spawn_glyph_at(target_track, target_ms)
+                )
+            )
+
+        if glyph_controller.glyph_items:
+            if entries:
+                entries.append(("-", None))
+
+            entries.append(("Select all", glyph_controller.select_all_glyphs))
+
+        if not entries:
+            return
+
+        current_pan = self.calculate_window_pan(event.globalPos())
+
+        Player.ui_player.play_sound(
+            "Controls/ContextMenu/Open",
+            pan         = current_pan,
+            setting_key = "context_menu_sounds"
+        )
+
+        self.context_menu_opened.emit()
+
+        menu = Menu.ContextMenu(
+            entries,
+            self.conductor,
+            pan = current_pan
+        )
+        menu.exec(event.globalPos())
+        menu.deleteLater()
 
     # Preview Resolution
 
@@ -392,6 +476,8 @@ class ContextMenuController(QObject):
             )
 
         if not popup.exec():
+            self.dialog_cancelled.emit("segments")
+
             return
 
         self.apply_segments_requested.emit(selected_ids, popup.segments())

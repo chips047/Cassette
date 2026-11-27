@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import os
 import json
+import time
 import shutil
 import random
-import time
 import difflib
 import mimetypes
 import webbrowser
@@ -12,10 +12,15 @@ import webbrowser
 from loguru import logger
 
 from PyQt6.QtGui import (
+    QColor,
     QIcon,
+    QPainter,
+    QPixmap,
+    QPaintEvent,
     QDropEvent,
     QHideEvent,
     QShowEvent,
+    QEnterEvent,
     QFocusEvent,
     QMouseEvent,
     QResizeEvent,
@@ -27,6 +32,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtCore import (
     Qt,
     QSize,
+    QRect,
     QEvent,
     QTimer,
     QObject,
@@ -56,12 +62,19 @@ from System.Interface import (
     Windows
 )
 
-from System.Interface.Animation import WindowAnimator
+from System.Interface.Animation import (
+    Lifecycle,
+    LoomEngine,
+    WindowAnimator
+)
+
 from System.Interface.Widgets.ScrollArea import ElasticScrollArea
+from System.Interface.Windows.Helpers    import DropFeedbackMixin
 
 from System.Services import (
     Player,
-    ProjectSaver
+    ProjectSaver,
+    RealTimeVisualizer
 )
 
 # Search Calculation
@@ -176,12 +189,125 @@ def get_projects_info(songs_folder: str) -> dict[str, dict[str, object]]:
 
     return projects
 
+# Project Deletion Transition
+
+class ProjectDeletionGlitchOverlay(QWidget):
+    finished = pyqtSignal()
+
+    duration_ms     = 175
+    pulse_times_ms  = (0, 60)
+    pulse_window_ms = 28
+
+    def __init__(self, snapshot: QPixmap, parent: QWidget) -> None:
+        super().__init__(parent)
+
+        self.snapshot   = QPixmap(snapshot)
+        self.started_at = 0.0
+
+        self.timer = QTimer(self)
+        self.timer.setInterval(5)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timer.timeout.connect(self.advance_frame)
+
+    def start(self) -> None:
+        self.started_at = time.monotonic()
+        parent_widget   = self.parentWidget()
+
+        if parent_widget is None:
+            raise RuntimeError("Project deletion overlay requires a parent widget")
+
+        self.setGeometry(parent_widget.rect())
+        self.show()
+        self.raise_()
+        self.timer.start()
+        self.update()
+
+    def advance_frame(self) -> None:
+        elapsed_ms = (time.monotonic() - self.started_at) * 1000.0
+
+        if elapsed_ms >= self.duration_ms:
+            self.timer.stop()
+            self.finished.emit()
+            return
+
+        if any(
+            pulse_time <= elapsed_ms < pulse_time + self.pulse_window_ms
+            for pulse_time in self.pulse_times_ms
+        ):
+            self.update()
+
+    def paintEvent(self, _event: QPaintEvent) -> None:
+        if self.snapshot.isNull():
+            return
+
+        elapsed_ms  = (time.monotonic() - self.started_at) * 1000.0
+        pulse_index = next(
+            (
+                index
+                for index, pulse_time in enumerate(self.pulse_times_ms)
+                if pulse_time <= elapsed_ms < pulse_time + self.pulse_window_ms
+            ),
+            None
+        )
+        width  = min(self.width(), self.snapshot.width())
+        height = min(self.height(), self.snapshot.height())
+
+        painter = QPainter(self)
+        painter.setClipRect(_event.rect())
+        painter.drawPixmap(0, 0, self.snapshot)
+
+        if pulse_index is None:
+            painter.end()
+
+            return
+
+        band_count = 16 + pulse_index * 10
+        max_shift  = max(1, int(width * (0.035 + pulse_index * 0.025)))
+
+        for _ in range(band_count):
+            band_y      = random.randrange(max(1, height))
+            band_height = random.randint(2, max(3, height // 24))
+            band_height = min(band_height, height - band_y)
+            offset_x    = random.randint(-max_shift, max_shift)
+            band_rect   = QRect(offset_x, band_y, width, band_height)
+            source_rect = QRect(0, band_y, width, band_height)
+
+            painter.drawPixmap(band_rect, self.snapshot, source_rect)
+            painter.fillRect(
+                band_rect,
+                QColor(
+                    random.choice((0, 255, 255)),
+                    random.choice((0, 32, 255)),
+                    random.choice((0, 255)),
+                    random.randint(24, 112)
+                )
+            )
+
+        for _ in range(120 + pulse_index * 50):
+            noise_x     = random.randrange(max(1, width))
+            noise_y     = random.randrange(max(1, height))
+            noise_size  = random.randint(1, 4)
+            noise_color = random.choice((
+                QColor(255, 255, 255, 120),
+                QColor(255, 0, 180, 130),
+                QColor(0, 240, 255, 130),
+                QColor(0, 0, 0, 150)
+            ))
+            painter.fillRect(
+                noise_x,
+                noise_y,
+                noise_size,
+                noise_size,
+                noise_color
+            )
+
 # Track Item Widget
 
-class TrackItemWidget(QWidget):
-    edit_clicked    = pyqtSignal(str)
-    audio_clicked   = pyqtSignal(str)
-    project_deleted = pyqtSignal()
+class TrackItemWidget(Lifecycle.LoomAnimationMixin, QWidget):
+    edit_clicked               = pyqtSignal(str)
+    audio_clicked              = pyqtSignal(str)
+    project_deleted            = pyqtSignal()
+    project_deletion_requested = pyqtSignal(object)
 
     def __init__(
             self,
@@ -196,6 +322,10 @@ class TrackItemWidget(QWidget):
 
         self.project_identifier = project_identifier
         self.main_menu          = main_menu
+        self.action_buttons     = []
+        self.is_deleting        = False
+        self.original_title     = title
+        self.original_subtitle  = f"{artist}  {subtitle}"
 
         self.setFixedHeight(120)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -222,7 +352,7 @@ class TrackItemWidget(QWidget):
         self.title_label.setStyleSheet(Styles.Other.Font)
         self.title_label.setMinimumWidth(0)
 
-        self.artist_label = QLabel(f"{artist}  {subtitle}")
+        self.artist_label = QLabel(self.original_subtitle)
         self.artist_label.setFont(Utils.NType(9))
         self.artist_label.setStyleSheet(Styles.Other.SecondFont)
         self.artist_label.setMinimumWidth(0)
@@ -254,6 +384,7 @@ class TrackItemWidget(QWidget):
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.clicked.connect(slot_handler)
             icons_layout.addWidget(button)
+            self.action_buttons.append(button)
 
         bottom_layout.addLayout(icons_layout)
         bottom_layout.addStretch()
@@ -261,11 +392,66 @@ class TrackItemWidget(QWidget):
         content_layout.addLayout(top_layout)
         content_layout.addLayout(bottom_layout)
 
+        self.setup_card_animations()
+
+    # Setup
+
+    def setup_card_animations(self) -> None:
+        self.button_hover_scale_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "card_button_hover_scale",
+            base_value = 1.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_button_hover_scale_changed
+        )
+
+    # Size Hints
+
     def sizeHint(self) -> QSize:
         return QSize(0, 120)
 
     def minimumSizeHint(self) -> QSize:
         return QSize(0, 120)
+
+    # Events
+
+    def enterEvent(self, event: QEnterEvent) -> None:
+        super().enterEvent(event)
+
+        if self.is_deleting:
+            return
+
+        self.button_hover_scale_handle.set_target(
+            value           = 0.975,
+            duration_ms     = 140,
+            easing_function = LoomEngine.Easing.ease_out_cubic
+        )
+
+    def leaveEvent(self, event: QEvent) -> None:
+        super().leaveEvent(event)
+
+        if self.is_deleting:
+            return
+
+        self.button_hover_scale_handle.set_target(
+            value           = 1.0,
+            duration_ms     = 160,
+            easing_function = LoomEngine.Easing.ease_out_cubic
+        )
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        self.button_hover_scale_handle.stop_targeting()
+        self.button_hover_scale_handle.set_base(1.0)
+        self.on_button_hover_scale_changed(1.0)
+        super().hideEvent(event)
+
+    # Animation Callbacks
+
+    def on_button_hover_scale_changed(self, value: float) -> None:
+        scale_value = float(value)
+
+        for button in self.action_buttons:
+            button.set_external_scale(scale_value)
 
     # Information Update
 
@@ -276,8 +462,11 @@ class TrackItemWidget(QWidget):
             subtitle: str
         ) -> None:
 
-        self.title_label.setText(title)
-        self.artist_label.setText(f"{artist}  {subtitle}")
+        self.original_title    = title
+        self.original_subtitle = f"{artist}  {subtitle}"
+
+        self.title_label.setText(self.original_title)
+        self.artist_label.setText(self.original_subtitle)
 
     # Action Handlers
 
@@ -288,24 +477,37 @@ class TrackItemWidget(QWidget):
         self.audio_clicked.emit(self.project_identifier)
 
     def on_delete_clicked(self) -> None:
+        if self.is_deleting:
+            return
+
         dialog = Windows.DialogWindow("Remove?")
 
         if not dialog.exec():
             return
 
+        self.is_deleting = True
+        self.setEnabled(False)
+
+        self.project_deletion_requested.emit(self)
+
+    def finalize_deletion(self) -> str | None:
         project_path = Utils.get_user_path(
             str(self.project_identifier),
             "Cassette/Songs"
         )
-        shutil.rmtree(project_path, ignore_errors = True)
 
-        if not self.main_menu:
-            return
+        try:
+            if os.path.exists(project_path):
+                shutil.rmtree(project_path)
 
-        if not os.path.exists(project_path):
-            self.project_deleted.emit()
+        except OSError as exception:
+            logger.exception(f"Failed to remove project {self.project_identifier}")
 
-        QTimer.singleShot(0, self.main_menu.refresh_tracks)
+            return str(exception)
+
+        self.project_deleted.emit()
+
+        return None
 
     def on_export_clicked(self) -> None:
         composition = ProjectSaver.MinimalComposition(self.project_identifier)
@@ -313,25 +515,26 @@ class TrackItemWidget(QWidget):
 
 # Main Menu Widget
 
-class MainMenu(QWidget):
+class MainMenu(DropFeedbackMixin, QWidget):
     composition_created = pyqtSignal(object)
     edit_requested      = pyqtSignal(str)
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
 
-        self.projects_info:          dict[str, dict[str, object]] = {}
-        self.track_widgets:          dict[str, TrackItemWidget]   = {}
-        self.search_box:             Widgets.SearchTextbox | None = None
-        self.drag_loop_sound:        Player.UISound | None        = None
-        self.version_button:         Widgets.OptionButton | None  = None
-        self.cached_update_info:     dict[str, object] | None     = None
-        self.current_column_count:   int                          = 2
-        self.project_deletion_times: list[float]                  = []
+        self.projects_info:           dict[str, dict[str, object]]         = {}
+        self.track_widgets:           dict[str, TrackItemWidget]           = {}
+        self.search_box:              Widgets.SearchTextbox | None         = None
+        self.version_button:          Widgets.OptionButton | None          = None
+        self.cached_update_info:      dict[str, object] | None             = None
+        self.deletion_glitch_overlay: ProjectDeletionGlitchOverlay | None  = None
+        self.current_column_count:    int                                  = 2
+        self.project_deletion_times:  list[float]                          = []
 
-        self.minimum_column_width_px: int                         = 340
-        self.grid_spacing_px:         int                         = 12
+        self.minimum_column_width_px: int                                  = 340
+        self.grid_spacing_px:         int                                  = 12
 
+        self.init_drop_feedback()
         self.window_animator = WindowAnimator.WindowAnimator.get()
 
         self.container = QFrame(self)
@@ -339,6 +542,8 @@ class MainMenu(QWidget):
 
         self.setAcceptDrops(True)
         self.setup_ui()
+
+        RealTimeVisualizer.rt_visualizer.start_scanning_loop()
 
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
@@ -357,9 +562,11 @@ class MainMenu(QWidget):
         title_layout = QVBoxLayout(title_container)
         title_layout.setContentsMargins(20, 16, 20, 16)
 
-        self.title_label = QLabel(Utils.get_some_title())
+        self.title_label = Widgets.TitleLabel(Utils.get_some_title())
         self.title_label.setFont(Utils.NType(19))
+        self.title_label.setContentsMargins(0, 0, 0, 0)
         self.title_label.setStyleSheet("background-color: transparent; color: #ffffff;")
+        self.title_label.set_animation_alignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
         title_layout.addWidget(self.title_label)
         container_layout.addWidget(title_container)
@@ -447,11 +654,7 @@ class MainMenu(QWidget):
 
     # Update State
 
-    def set_available_update(
-            self,
-            release_information: dict[str, object]
-        ) -> None:
-
+    def set_available_update(self, release_information: dict[str, object]) -> None:
         self.cached_update_info = release_information
 
         if self.version_button is not None:
@@ -543,14 +746,48 @@ class MainMenu(QWidget):
             track_item.edit_clicked.connect(self.on_edit_project)
             track_item.audio_clicked.connect(self.on_audio_settings)
             track_item.project_deleted.connect(self.on_project_deleted)
+            track_item.project_deletion_requested.connect(self.begin_project_deletion)
 
             self.track_widgets[project_identifier] = track_item
 
         search_query = self.search_box.text() if self.search_box else ""
         self.apply_search_filter(search_query)
 
+    def begin_project_deletion(self, track_item: TrackItemWidget) -> None:
+        if self.deletion_glitch_overlay is not None:
+            track_item.is_deleting = False
+            track_item.setEnabled(True)
+
+            return
+
+        overlay = ProjectDeletionGlitchOverlay(self.grab(), self)
+        self.deletion_glitch_overlay = overlay
+        overlay.finished.connect(
+            lambda: self.finish_project_deletion(track_item, overlay)
+        )
+        Player.ui_player.play_sound("Alerts/CompositionDelete")
+        overlay.start()
+
+    def finish_project_deletion(
+            self,
+            track_item: TrackItemWidget,
+            overlay:    ProjectDeletionGlitchOverlay
+        ) -> None:
+
+        deletion_error = track_item.finalize_deletion()
+        self.refresh_tracks()
+
+        self.deletion_glitch_overlay = None
+        overlay.hide()
+        overlay.deleteLater()
+
+        if deletion_error is not None:
+            track_item.is_deleting = False
+            track_item.setEnabled(True)
+            Windows.ErrorWindow("Project deletion failed", deletion_error).exec()
+
     def on_project_deleted(self) -> None:
-        current_time = time.monotonic()
+        current_time                = time.monotonic()
         self.project_deletion_times = [
             deletion_time
             for deletion_time in self.project_deletion_times
@@ -705,19 +942,7 @@ class MainMenu(QWidget):
     # Drag & Drop Events
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        if not self.drag_loop_sound:
-            Player.ui_player.play_sound(
-                "Controls/DragDrop/Drop",
-                speed       = 1.1,
-                setting_key = "drag_drop_sounds"
-            )
-
-            self.drag_loop_sound = Player.ui_player.play_sound(
-                "Controls/DragDrop/Loop",
-                loop        = True,
-                setting_key = "drag_drop_sounds"
-            )
-
+        self.begin_drag_feedback(drop_speed = 1.1)
         self.window_animator.scale_handle.set_target(0.97, 200)
 
         event.acceptProposedAction()
@@ -726,25 +951,13 @@ class MainMenu(QWidget):
         event.acceptProposedAction()
 
     def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
-        if self.drag_loop_sound:
-            Player.ui_player.play_sound(
-                "Controls/DragDrop/Drop",
-                speed       = 0.9,
-                setting_key = "drag_drop_sounds"
-            )
-
-            self.drag_loop_sound.stop()
-            self.drag_loop_sound = None
-
+        self.end_drag_feedback(drop_speed = 0.9, play_drop = True)
         self.window_animator.scale_handle.set_target(1.0, 200)
 
         event.accept()
 
     def dropEvent(self, event: QDropEvent) -> None:
-        if self.drag_loop_sound:
-            self.drag_loop_sound.stop()
-            self.drag_loop_sound = None
-
+        self.stop_drag_loop_sound()
         self.window_animator.scale_handle.set_target(1.0, 160)
 
         file_to_process = None
@@ -763,20 +976,23 @@ class MainMenu(QWidget):
 
         if not file_to_process:
             Player.ui_player.play_sound("Alerts/Errors/MegaCritical")
-            self.title_label.setText(
-                random.choice(
-                    [
-                        "Uhhm, no.",
-                        "Huh?",
-                        "How do I read that?",
-                        "That's not music.",
-                        "I only eat audio and video files.",
-                        "Nice try, but no.",
-                        "Wrong tape.",
-                        "Maybe try a .wav?"
-                    ]
-                )
+            error_title = random.choice(
+                [
+                    "Uhhm, no.",
+                    "Huh?",
+                    "How do I read that?",
+                    "That's not music.",
+                    "I only eat audio and video files.",
+                    "Nice try, but no.",
+                    "Wrong tape.",
+                    "Maybe try a .wav?"
+                ]
             )
+            self.title_label.setText(error_title)
+            self.title_label.update_glitch_source_text(error_title)
+            self.title_label.start_glitch(600)
+            self.title_label.pulse_scale(1.08, 220)
+
             super().dropEvent(event)
 
             return
@@ -794,13 +1010,7 @@ class MainMenu(QWidget):
 
     # Actions & Dialogs
 
-    # Actions & Dialogs
-
-    def process_new_composition(
-            self,
-            file_path: str
-        ) -> None:
-
+    def process_new_composition(self, file_path: str) -> None:
         Player.player.emergency_stop(600)
 
         audio_dialog = Windows.AudioSetupDialog(file_path)
@@ -815,7 +1025,6 @@ class MainMenu(QWidget):
 
         self.composition_created.emit(composition)
 
-
     def on_import(self) -> None:
         Player.player.emergency_stop(600)
 
@@ -831,23 +1040,13 @@ class MainMenu(QWidget):
 
         self.composition_created.emit(composition)
 
-
-    def on_edit_project(
-            self,
-            project_identifier: str
-        ) -> None:
-
+    def on_edit_project(self, project_identifier: str) -> None:
         Player.player.emergency_stop(600)
 
         self.setEnabled(False)
         self.edit_requested.emit(project_identifier)
 
-
-    def on_audio_settings(
-            self,
-            project_identifier: str
-        ) -> None:
-
+    def on_audio_settings(self, project_identifier: str) -> None:
         Player.player.emergency_stop(600)
 
         try:
@@ -862,7 +1061,6 @@ class MainMenu(QWidget):
         except Exception as exception:
             Windows.ErrorWindow("Audio edit failed", str(exception)).exec()
 
-
     def on_glyphtone_editor(self) -> None:
         file_path = self.ask_for_file()
 
@@ -876,19 +1074,6 @@ class MainMenu(QWidget):
         settings_dialog = Windows.SettingsWindow()
         settings_dialog.initialize_settings(Constants.SettingsDict())
         settings_dialog.exec()
-
-    def on_import(self) -> None:
-        import_window = Windows.ImportWindow()
-
-        if not import_window.exec():
-            return
-
-        composition = ProjectSaver.Composition(
-            import_window.audio_path,
-            import_window.saved_settings
-        )
-
-        self.composition_created.emit(composition)
 
     def on_about(self) -> None:
         modifiers = QApplication.keyboardModifiers()

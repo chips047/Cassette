@@ -101,27 +101,6 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
 
         QTimer.singleShot(0, self.animate_entrance)
 
-    @staticmethod
-    def values_match(
-            first:  object,
-            second: object
-        ) -> bool:
-
-        if first == second:
-            return True
-
-        if first is None or second is None:
-            return False
-
-        try:
-            if float(first) == float(second):
-                return True
-
-        except (ValueError, TypeError):
-            pass
-
-        return str(first).strip().lower() == str(second).strip().lower()
-
     def resolve_hover_color(self, hover_color: object) -> QColor:
         if hover_color:
             return QColor(hover_color)
@@ -532,14 +511,14 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
         ) -> bool:
 
         for button in self.group.buttons():
-            if not self.values_match(button.text(), text):
+            if not Utils.values_match(button.text(), text):
                 continue
 
             self.select_index(self.group.id(button), animated = animated, emit = emit)
             return True
 
         for index, data in self.data_by_identifier.items():
-            if not self.values_match(data, text):
+            if not Utils.values_match(data, text):
                 continue
 
             self.select_index(index, animated = animated, emit = emit)
@@ -555,14 +534,14 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
         ) -> bool:
 
         for index, data in self.data_by_identifier.items():
-            if not self.values_match(data, value):
+            if not Utils.values_match(data, value):
                 continue
 
             self.select_index(index, animated = animated, emit = emit)
             return True
 
         for button in self.group.buttons():
-            if not self.values_match(button.text(), value):
+            if not Utils.values_match(button.text(), value):
                 continue
 
             self.select_index(self.group.id(button), animated = animated, emit = emit)

@@ -28,6 +28,7 @@ from System.Common import (
 )
 
 from System.Services import (
+    Audio,
     Player,
     ProjectSaver
 )
@@ -263,7 +264,7 @@ class CompositorWidget(QWidget):
         ) -> None:
 
         self.is_ejecting = False
-        self.content_widget.playhead_timer.stop()
+        self.content_widget.playback_controller.stop_playhead_tracking()
 
         self.playback_manager.emergency_stop(
             duration_ms = 600,
@@ -285,7 +286,7 @@ class CompositorWidget(QWidget):
         if self.playback_manager.is_playing:
             self.is_ejecting = True
 
-            self.content_widget.playhead_timer.stop()
+            self.content_widget.playback_controller.stop_playhead_tracking()
             self.playback_manager.fade_out_and_stop(
                 duration_ms = Constants.EJECT_FADE_DURATION_MS,
                 easing      = LoomEngine.Easing.ease_out_quart
@@ -317,8 +318,17 @@ class CompositorWidget(QWidget):
 
         audio_path = composition.get_playback_audio_path()
 
+        try:
+            self.playback_manager.load_audio(audio_path)
+
+        except Audio.CorruptedFileError as error:
+            logger.error("Failed to load audio file {}: {}", audio_path, error)
+            Windows.ErrorWindow("Load Error", str(error)).exec()
+            self.back_to_main_menu_requested.emit()
+
+            return
+
         Player.bpm_informer.set_bpm(composition.bpm)
-        self.playback_manager.load_audio(audio_path)
 
         self.content_widget.load_composition(composition)
 

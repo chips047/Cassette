@@ -26,6 +26,8 @@ from System.Interface.Animation import LoomEngine
 SETTING_BREAKDOWN_SEEN_KEY   = "_breakdown_seen"
 SETTING_COLLAPSE_PENDING_KEY = "_breakdown_collapse_pending"
 
+# Persistence Helpers
+
 def is_breakdown_seen() -> bool:
     return Constants.current_settings.get(SETTING_BREAKDOWN_SEEN_KEY, False)
 
@@ -38,6 +40,8 @@ def is_collapse_pending() -> bool:
 def set_collapse_pending(value: bool) -> None:
     Constants.current_settings.set_value(SETTING_COLLAPSE_PENDING_KEY, value)
 
+# Phrases
+
 @dataclass
 class QuitPhrase:
     message:        str
@@ -47,9 +51,9 @@ class QuitPhrase:
     on_quit_action: object = None
 
 def spare_action(window: QuitWindow) -> int:
-    cancel_btn = window.get_cancel_button()
-    cancel_btn.setText("Ha. Haha. Funny.")
-    cancel_btn.start_glitch()
+    cancel_button = window.get_cancel_button()
+    cancel_button.setText("Ha. Haha. Funny.")
+    cancel_button.start_glitch()
 
     return 1000
 
@@ -78,7 +82,7 @@ def not_done_action(window: QuitWindow) -> int:
 def scared_action(window: QuitWindow) -> int:
     ok_button = window.get_ok_button()
     ok_button.start_glitch()
-    
+
     ok_button.setText("Coward.")
 
     window.start_shake()
@@ -137,15 +141,15 @@ PHRASES = [
     ),
 
     QuitPhrase(
-        message        = "How tragic...",
-        cancel_text    = "Back",
-        quit_text      = "Quit"
+        message     = "How tragic...",
+        cancel_text = "Back",
+        quit_text   = "Quit"
     ),
 
     QuitPhrase(
-        message        = "Overconfidence is a slow and insidious killer.",
-        cancel_text    = "I am overconfident",
-        quit_text      = "Right"
+        message     = "Overconfidence is a slow and insidious killer.",
+        cancel_text = "I am overconfident",
+        quit_text   = "Right"
     ),
 
     QuitPhrase(
@@ -163,9 +167,9 @@ PHRASES = [
     ),
 
     QuitPhrase(
-        message        = "Thought you'd last a little longer.",
-        cancel_text    = "I will try",
-        quit_text      = "Give up"
+        message     = "Thought you'd last a little longer.",
+        cancel_text = "I will try",
+        quit_text   = "Give up"
     ),
 
     QuitPhrase(
@@ -287,6 +291,8 @@ ERROR_WINDOWS = [
     "endofthestory" * random.randint(10, 30)
 ]
 
+# Quit Window
+
 class QuitWindow(FloatingWindowGPU):
     open_history = []
 
@@ -303,12 +309,14 @@ class QuitWindow(FloatingWindowGPU):
         self.inactivity_timer.setSingleShot(True)
         self.inactivity_timer.timeout.connect(self.on_inactivity_timeout)
 
+        self.setup_quit_animations()
+
         if is_collapse_pending():
             set_collapse_pending(False)
             self.is_collapsing = True
 
         else:
-            now = time.time()
+            now                     = time.time()
             QuitWindow.open_history = [record for record in QuitWindow.open_history if now - record <= 15.0]
 
             if len(QuitWindow.open_history) >= 15 and not is_breakdown_seen():
@@ -322,8 +330,7 @@ class QuitWindow(FloatingWindowGPU):
             else:
                 QuitWindow.open_history.append(now)
 
-        self.phrase = random.choice(PHRASES)
-
+        self.phrase       = random.choice(PHRASES)
         self.phrase_label = Widgets.DescriptionLabel(self.phrase.message)
 
         self.button_row = Widgets.ButtonRow(
@@ -383,14 +390,34 @@ class QuitWindow(FloatingWindowGPU):
         else:
             self.player.set_passes([random.randint(100, 3000)], duration_ms = 500)
 
+    # Setup
+
+    def setup_quit_animations(self) -> None:
+        self.action_delay_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "quit_action_delay",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE
+        )
+
+        self.collapse_error_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "collapse_error_spawn",
+            base_value = 0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_collapse_error_step
+        )
+
+    # Helpers
+
     def on_inactivity_timeout(self) -> None:
         if self.is_angry and INACTIVITY_TEXTS:
             self.phrase_label.setText(random.choice(INACTIVITY_TEXTS))
 
-    def get_cancel_button(self):
+    def get_cancel_button(self) -> Widgets.RectangularButton | None:
         return self.button_row.get_button(self.phrase.cancel_text)
 
-    def get_ok_button(self):
+    def get_ok_button(self) -> Widgets.RectangularButton | None:
         return self.button_row.get_button(self.phrase.quit_text)
 
     def kill_application(self) -> None:
@@ -400,17 +427,19 @@ class QuitWindow(FloatingWindowGPU):
         for window in self.error_windows:
             try:
                 window.close()
-            
+
             except Exception:
                 pass
 
         self.error_windows.clear()
 
-        app = QApplication.instance()
+        application = QApplication.instance()
 
-        if app:
-            app.closeAllWindows()
-            app.quit()
+        if application:
+            application.closeAllWindows()
+            application.quit()
+
+    # Breakdown Logic
 
     def handle_angry_attempt(self) -> None:
         Player.ui_player.play_sound(
@@ -425,16 +454,16 @@ class QuitWindow(FloatingWindowGPU):
 
         progress = min(1.0, self.angry_attempts / 10.0)
 
-        rect_r = (0.18 * (1.0 - progress)) + (0.05 * progress)
-        rect_g = (0.13 * (1.0 - progress)) + (0.04 * progress)
-        rect_b = (0.22 * (1.0 - progress)) + (0.10 * progress)
+        rect_red   = (0.18 * (1.0 - progress)) + (0.05 * progress)
+        rect_green = (0.13 * (1.0 - progress)) + (0.04 * progress)
+        rect_blue  = (0.22 * (1.0 - progress)) + (0.10 * progress)
 
-        border_r = (0.35 * (1.0 - progress)) + (0.12 * progress)
-        border_g = (0.20 * (1.0 - progress)) + (0.08 * progress)
-        border_b = (0.40 * (1.0 - progress)) + (0.18 * progress)
+        border_red   = (0.35 * (1.0 - progress)) + (0.12 * progress)
+        border_green = (0.20 * (1.0 - progress)) + (0.08 * progress)
+        border_blue  = (0.40 * (1.0 - progress)) + (0.18 * progress)
 
-        self.set_rect_color(rect_r, rect_g, rect_b, 1.0)
-        self.set_border_color(border_r, border_g, border_b, 1.0)
+        self.set_rect_color(rect_red, rect_green, rect_blue, 1.0, duration_ms = 240)
+        self.set_border_color(border_red, border_green, border_blue, 1.0, duration_ms = 240)
 
         target_cutoff = max(45, 140 - (self.angry_attempts * 10))
         target_q      = 3.5 + (self.angry_attempts * 0.5)
@@ -495,10 +524,24 @@ class QuitWindow(FloatingWindowGPU):
             finished        = self.really_close
         )
 
-    def open_error_window(self, title: str, text: str) -> None:
+    def open_error_window(
+            self,
+            title: str,
+            text:  str
+        ) -> None:
+
         window = ErrorWindow(title, text, title, dialog = False)
         self.error_windows.append(window)
         window.show()
+
+    def on_collapse_error_step(self, step_index: int) -> None:
+        if step_index <= 0:
+            return
+
+        title       = "".join(random.choices(string.ascii_letters, k = 8))
+        description = random.choice(ERROR_WINDOWS)
+
+        self.open_error_window(title, description)
 
     def execute_final_collapse_show(self) -> None:
         cut_sound_index = random.randint(1, 5)
@@ -511,22 +554,17 @@ class QuitWindow(FloatingWindowGPU):
 
         self.title_label.setText("near")
 
-        for i in range(random.randint(5, 10)):
-            title       = "".join(random.choices(string.ascii_letters, k = 8))
-            description = random.choice(ERROR_WINDOWS)
-            timeout     = i * 180
-
-            QTimer.singleShot(
-                timeout,
-                lambda t = title, d = description: self.open_error_window(t, d)
-            )
+        spawn_count = random.randint(5, 10)
+        spawn_steps = [(180, index + 1) for index in range(spawn_count)]
+        self.collapse_error_handle.play_steps(steps = spawn_steps)
 
         if self.animations_active and self.animations_enabled:
             self.rotation_z_property.play_curve(
                 keyframes                  = [(0.0, 0.0), (1.0, -2000.0)],
                 duration_ms                = 1500,
                 easing_function            = LoomEngine.Easing.linear,
-                multiply_duration_by_speed = False
+                multiply_duration_by_speed = False,
+                finished                   = self.kill_application
             )
 
             self.rotation_y_property.play_curve(
@@ -543,42 +581,50 @@ class QuitWindow(FloatingWindowGPU):
                 multiply_duration_by_speed = False
             )
 
-            QTimer.singleShot(1500, self.kill_application)
+            return
 
-        else:
-            QTimer.singleShot(1600, self.kill_application)
+        self.action_delay_handle.play_steps(
+            steps    = [(1600, 1.0)],
+            finished = self.kill_application
+        )
+
+    # Actions
 
     def on_quit(self) -> None:
         if self.is_angry or self.is_collapsing:
             self.request_close()
             return
 
-        delay = 0
-
-        if self.phrase.on_quit_action:
-            delay = self.phrase.on_quit_action(self)
+        delay = self.phrase.on_quit_action(self) if self.phrase.on_quit_action else 0
 
         if delay > 0:
-            QTimer.singleShot(delay, self.on_ok)
+            self.action_delay_handle.play_steps(
+                steps    = [(delay, 1.0)],
+                finished = self.on_ok
+            )
 
-        else:
-            self.on_ok()
+            return
+
+        self.on_ok()
 
     def on_back(self) -> None:
         if self.is_angry or self.is_collapsing:
             self.request_close()
             return
 
-        delay = 0
-        
-        if self.phrase.on_back_action:
-            delay = self.phrase.on_back_action(self)
+        delay = self.phrase.on_back_action(self) if self.phrase.on_back_action else 0
 
         if delay > 0:
-            QTimer.singleShot(delay, self.on_cancel)
+            self.action_delay_handle.play_steps(
+                steps    = [(delay, 1.0)],
+                finished = self.on_cancel
+            )
 
-        else:
-            self.on_cancel()
+            return
+
+        self.on_cancel()
+
+    # Window Lifecycle
 
     def open_window(self) -> None:
         if self.is_collapsing:

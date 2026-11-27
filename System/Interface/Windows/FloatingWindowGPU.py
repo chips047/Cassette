@@ -51,10 +51,7 @@ from System.Services import (
     Haptics
 )
 
-from System.Interface import (
-    Timing,
-    Widgets
-)
+from System.Interface import Widgets
 
 from System.Interface.Animation import (
     Lifecycle,
@@ -93,6 +90,7 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
         self.logical_parent                  = parent
         self.player                          = Player.player
+        self.bpm_peak_scale                  = 1.0
         self.enable_tilt                     = enable_tilt
         self.max_tilt_angle                  = max_tilt_angle
 
@@ -136,24 +134,58 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
     def set_rect_color(
             self,
-            red:   float,
-            green: float,
-            blue:  float,
-            alpha: float = 1.0
+            red:         float,
+            green:       float,
+            blue:        float,
+            alpha:       float = 1.0,
+            duration_ms: int   = 0
         ) -> None:
 
-        self.rect_color = [red, green, blue, alpha]
+        target_color = [red, green, blue, alpha]
+
+        if duration_ms > 0 and self.animations_active:
+            self.rect_color_handle.set_target(
+                value                      = target_color,
+                duration_ms                = duration_ms,
+                easing_function            = LoomEngine.Easing.ease_out_cubic,
+                multiply_duration_by_speed = False
+            )
+
+            return
+
+        if self.animations_active:
+            self.rect_color_handle.stop_targeting()
+            self.rect_color_handle.set_base(target_color)
+
+        self.rect_color = target_color
         self.update()
 
     def set_border_color(
             self,
-            red:   float,
-            green: float,
-            blue:  float,
-            alpha: float = 1.0
+            red:         float,
+            green:       float,
+            blue:        float,
+            alpha:       float = 1.0,
+            duration_ms: int   = 0
         ) -> None:
 
-        self.border_color = [red, green, blue, alpha]
+        target_color = [red, green, blue, alpha]
+
+        if duration_ms > 0 and self.animations_active:
+            self.border_color_handle.set_target(
+                value                      = target_color,
+                duration_ms                = duration_ms,
+                easing_function            = LoomEngine.Easing.ease_out_cubic,
+                multiply_duration_by_speed = False
+            )
+
+            return
+
+        if self.animations_active:
+            self.border_color_handle.stop_targeting()
+            self.border_color_handle.set_base(target_color)
+
+        self.border_color = target_color
         self.update()
 
     # Setup
@@ -223,7 +255,8 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             self.title_label = None
 
     def setup_animation_properties(self) -> None:
-        self.animations_active    = False
+        self.content_opacity_effect = None
+        self.animations_active      = False
 
         self.current_tilt_x       = 0.0
         self.current_tilt_y       = 0.0
@@ -231,10 +264,11 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.target_tilt_x        = 0.0
         self.target_tilt_y        = 0.0
 
-        self.tilt_smoothing       = 0.07 * (Constants.current_settings["window_hover_tilt_percent"] / 100.0)
-        self.bpm_peak_scale       = 1.03
-        self.is_pulsing           = False
-        self.pulse_original_speed = 1.0
+        self.tilt_smoothing_value = 0.07 * (Constants.current_settings["window_hover_tilt_percent"] / 100.0)
+        self.last_pushed_tilt_x   = 0.0
+        self.last_pushed_tilt_y   = 0.0
+        self.shake_active         = False
+        self.shake_last_step_sec  = 0.0
 
         if not self.animations_enabled:
             logger.debug("Not creating animated properties: animations are disabled.")
@@ -317,20 +351,67 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             on_change  = self.setGeometry
         )
 
-        LoomEngine.ui_engine.updated.connect(self.update_tilt_smoothing)
+        self.tilt_x_property = LoomEngine.ui_engine.bind(
+            owner             = self,
+            name              = "tilt_x",
+            base_value        = 0.0,
+            mix_mode          = LoomEngine.MixMode.REPLACE,
+            on_change         = self.on_tilt_x_changed,
+            smoothing_enabled = True,
+            smoothing_factor  = self.tilt_smoothing_value
+        )
+
+        self.tilt_y_property = LoomEngine.ui_engine.bind(
+            owner             = self,
+            name              = "tilt_y",
+            base_value        = 0.0,
+            mix_mode          = LoomEngine.MixMode.REPLACE,
+            on_change         = self.on_tilt_y_changed,
+            smoothing_enabled = True,
+            smoothing_factor  = self.tilt_smoothing_value
+        )
+
+        self.rect_color_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "rect_color",
+            base_value = list(self.rect_color),
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_rect_color_changed
+        )
+
+        self.border_color_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "border_color",
+            base_value = list(self.border_color),
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_border_color_changed
+        )
+
+        self.shake_timer_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "shake_timer",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE
+        )
+
+        self.haptic_steps_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "haptic_steps",
+            base_value = 0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_haptic_step_changed
+        )
+
+        LoomEngine.ui_engine.updated.connect(self.on_engine_updated)
         LoomEngine.ui_engine.updated.connect(self.update)
 
         self.animations_active = True
-
-    def on_opacity_content_changed(self, value: float) -> None:
-        self.content_opacity_effect.setOpacity(value)
-        self.update()
 
     def update_tilt_smoothing(self) -> None:
         if not self.animations_active:
             return
 
-        if self.max_tilt_angle <= 0 or self.tilt_smoothing <= 0 or not self.enable_tilt:
+        if self.max_tilt_angle <= 0 or self.tilt_smoothing_value <= 0 or not self.enable_tilt:
             return
 
         local_position          = self.mapFromGlobal(QCursor.pos())
@@ -347,16 +428,35 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             self.target_tilt_x = y_normalized * self.max_tilt_angle
             self.target_tilt_y = -x_normalized * self.max_tilt_angle
 
-        self.current_tilt_x += (self.target_tilt_x - self.current_tilt_x) * self.tilt_smoothing
-        self.current_tilt_y += (self.target_tilt_y - self.current_tilt_y) * self.tilt_smoothing
+        if abs(self.target_tilt_x - self.last_pushed_tilt_x) > 0.001:
+            self.last_pushed_tilt_x = self.target_tilt_x
+            self.tilt_x_property.set_target(
+                self.target_tilt_x,
+                duration_ms                = 0,
+                multiply_duration_by_speed = False
+            )
+
+        if abs(self.target_tilt_y - self.last_pushed_tilt_y) > 0.001:
+            self.last_pushed_tilt_y = self.target_tilt_y
+            self.tilt_y_property.set_target(
+                self.target_tilt_y,
+                duration_ms                = 0,
+                multiply_duration_by_speed = False
+            )
+
+    def update_shake_step(self) -> None:
+        if not self.shake_active or not self.animations_active:
+            return
+
+        now_sec = time.perf_counter()
+
+        if (now_sec - self.shake_last_step_sec) * 1000.0 < self.shake_frequency_ms:
+            return
+
+        self.shake_last_step_sec = now_sec
+        self.apply_shake_step()
 
     def setup_timers(self) -> None:
-        self.shake_timer = Timing.Timer(
-            interval = self.shake_frequency_ms,
-            callback = self.apply_shake_step,
-            parent   = self
-        )
-
         if not self.bpm_animations_enabled:
             return
 
@@ -368,6 +468,44 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             Player.bpm_informer.beat_4.connect(self.bpm_tick_animation)
 
     # Properties
+
+    @property
+    def tilt_smoothing(self) -> float:
+        return self.tilt_smoothing_value
+
+    @tilt_smoothing.setter
+    def tilt_smoothing(self, value: float) -> None:
+        self.tilt_smoothing_value = value
+
+        if self.animations_active:
+            self.tilt_x_property.set_smoothing_factor(value)
+            self.tilt_y_property.set_smoothing_factor(value)
+
+    def on_tilt_x_changed(self, value: float) -> None:
+        self.current_tilt_x = float(value)
+
+    def on_tilt_y_changed(self, value: float) -> None:
+        self.current_tilt_y = float(value)
+
+    def on_engine_updated(self) -> None:
+        self.update_tilt_smoothing()
+        self.update_shake_step()
+
+    def on_rect_color_changed(self, color: list[float]) -> None:
+        self.rect_color = list(color)
+        self.update()
+
+    def on_border_color_changed(self, color: list[float]) -> None:
+        self.border_color = list(color)
+        self.update()
+
+    def on_haptic_step_changed(self, step_index: int) -> None:
+        if step_index > 0:
+            Haptics.ui_haptics.step()
+
+    def on_opacity_content_changed(self, value: float) -> None:
+        self.content_opacity_effect.setOpacity(value)
+        self.update()
 
     @property
     def is_style_disabled(self) -> bool:
@@ -399,9 +537,11 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             interval_ms: int = 30
         ) -> None:
 
-        for step_index in range(steps_count):
-            delay_milliseconds = step_index * interval_ms
-            QTimer.singleShot(delay_milliseconds, Haptics.ui_haptics.step)
+        if not self.animations_active:
+            return
+
+        steps = [(interval_ms, step_index + 1) for step_index in range(steps_count)]
+        self.haptic_steps_handle.play_steps(steps = steps)
 
     def pulse_title(
             self,
@@ -539,15 +679,24 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         if not self.animations_active:
             return
 
-        self.shake_timer.start()
+        self.shake_active        = True
+        self.shake_last_step_sec = time.perf_counter()
+        self.apply_shake_step()
 
     def set_shake_frequency(self, frequency_ms: int) -> None:
         self.shake_frequency_ms = frequency_ms
 
-        if not self.shake_timer:
+    def is_shaking(self) -> bool:
+        return self.shake_active
+
+    def stop_shake(self) -> None:
+        if not self.animations_active:
             return
 
-        self.shake_timer.setInterval(self.shake_frequency_ms)
+        self.shake_active = False
+
+        self.rotation_x_property.set_target(0.0, duration_ms = 400, easing_function = LoomEngine.Easing.ease_out_cubic)
+        self.rotation_y_property.set_target(0.0, duration_ms = 400, easing_function = LoomEngine.Easing.ease_out_cubic)
 
     def set_shake_deviation(self, deviation: float) -> None:
         self.shake_deviation = deviation
@@ -561,31 +710,20 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.set_shake_frequency(frequency_ms)
         self.set_shake_deviation(deviation)
 
-    def is_shaking(self) -> bool:
-        if not self.shake_timer:
-            return False
-
-        return self.shake_timer.isActive()
-
     def shake_for(self, duration_ms: int) -> None:
         if not self.animations_active:
             return
 
         self.start_shake()
-        QTimer.singleShot(duration_ms, self.stop_shake)
+        
+        self.shake_timer_handle.play_steps(
+            steps    = [(duration_ms, 1.0)],
+            finished = self.stop_shake
+        )
 
     def reset_shake_parameters(self) -> None:
         self.set_shake_frequency(80)
         self.set_shake_deviation(2.0)
-
-    def stop_shake(self) -> None:
-        if not self.animations_active:
-            return
-
-        self.shake_timer.stop()
-
-        self.rotation_x_property.set_target(0.0, duration_ms = 400, easing_function = LoomEngine.Easing.ease_out_cubic)
-        self.rotation_y_property.set_target(0.0, duration_ms = 400, easing_function = LoomEngine.Easing.ease_out_cubic)
 
     def apply_shake_step(self) -> None:
         deviation = self.shake_deviation
@@ -628,7 +766,9 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.play_stage_sound("open")
 
         if not self.animations_active or not self.animations_enabled:
-            self.content_opacity_effect.setOpacity(1.0)
+            if self.content_opacity_effect is not None:
+                self.content_opacity_effect.setOpacity(1.0)
+
             self.update()
 
             return
@@ -1145,9 +1285,6 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             setting_key = "floating_window_sounds"
         )
 
-    def finish_pulse(self) -> None:
-        self.is_pulsing = False
-
     def squish(
             self,
             value: float,
@@ -1212,13 +1349,10 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.doneCurrent()
 
         if self.animations_active:
-            LoomEngine.ui_engine.updated.disconnect(self.update_tilt_smoothing)
+            LoomEngine.ui_engine.updated.disconnect(self.on_engine_updated)
             LoomEngine.ui_engine.updated.disconnect(self.update)
 
-            if self.shake_timer:
-                self.shake_timer.stop()
-                self.shake_timer = None
-
+            self.shake_active      = False
             self.animations_active = False
 
             if self.bpm_animations_enabled and not self.enable_advanced_beat_animations:

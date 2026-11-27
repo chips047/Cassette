@@ -219,13 +219,12 @@ class SliderWithLabel(Lifecycle.LoomAnimationMixin, Widgets.BaseControlContainer
         progress_ratio = (current_value - self.minimum_value) / (self.maximum_value - self.minimum_value)
         playback_speed = progress_ratio + 0.7
         stereo_pan     = progress_ratio * 2.0 - 1.0
-        sound_variant  = randint(1, 3)
 
         if self.slider.invertedAppearance():
             stereo_pan = -stereo_pan
 
         Player.ui_player.play_sound(
-            f"Controls/Slider/Tick{sound_variant}",
+            f"Controls/Slider/Tick",
             speed  = playback_speed,
             volume = 0.8,
             pan    = stereo_pan

@@ -16,14 +16,13 @@ import platform
 import subprocess
 import webbrowser
 
-from loguru import logger
-from OpenGL import GL
+from loguru    import logger
+from OpenGL    import GL
 from OpenGL.GL import shaders
 
 from PyQt6.QtCore import (
     Qt,
     QUrl,
-    QRect,
     QTimer,
     pyqtSignal
 )
@@ -63,236 +62,18 @@ from System.Services import (
     Haptics
 )
 
-from System.Interface import Widgets
-from System.Interface.Animation import LoomEngine
+from System.Interface           import Widgets
+from System.Interface.Animation import (
+    Lifecycle,
+    LoomEngine
+)
 
 from System.Interface.Windows import (
     ErrorWindow,
     FloatingWindowGPU
 )
 
-from System.Interface.Windows.FeedbackWindow import (
-    FeedbackWindow,
-    SETTING_FEEDBACK_RATING_KEY
-)
-
-# Animation Calibration Constants
-
-CHECK_SWAY_FREQUENCY                 = 5.5
-CHECK_SWAY_AMPLITUDE_YAW             = 8.0
-CHECK_SWAY_AMPLITUDE_PITCH           = 2.5
-CHECK_SWAY_AMPLITUDE_ROLL            = 1.5
-
-FORWARD_DELAY_BUTTONS_OUT_MS         = 100
-FORWARD_DELAY_TEXT_OUT_MS            = 265
-FORWARD_DELAY_MODEL_PULSE_MS         = 400
-FORWARD_DELAY_ACCELERATION_MS        = 700
-FORWARD_DELAY_HIGH_SPEED_MS          = 1100
-FORWARD_DELAY_IRIDESCENCE_MS         = 1100
-FORWARD_DELAY_DECELERATION_MS        = 1690
-FORWARD_DELAY_UPDATE_IN_MS           = 1670
-FORWARD_DELAY_FINISH_SPIN_MS         = 2400
-
-FORWARD_DURATION_BUTTONS_OUT_MS      = 120
-FORWARD_DURATION_TEXT_OUT_MS         = 120
-FORWARD_DURATION_TITLE_OUT_MS        = 120
-FORWARD_DURATION_MODEL_PULSE_MS      = 200
-FORWARD_DURATION_ACCELERATION_MS     = 400
-FORWARD_DURATION_HIGH_SPEED_MS       = 590
-FORWARD_DURATION_IRIDESCENCE_MS      = 450
-FORWARD_DURATION_DECELERATION_MS     = 500
-FORWARD_DURATION_SMEAR_OUT_MS        = 400
-FORWARD_DURATION_TITLE_IN_MS         = 300
-FORWARD_DURATION_INFO_IN_MS          = 350
-FORWARD_DURATION_BUTTONS_IN_MS       = 350
-
-FORWARD_TARGET_SCALE                 = 1.05
-FORWARD_SPIN_STAGE_ONE_DEGREES       = 1080.0
-FORWARD_SPIN_STAGE_TWO_DEGREES       = 2520.0
-FORWARD_SPIN_FINAL_DEGREES           = 3600.0
-
-REVERSE_DELAY_UPDATE_OUT_MS          = 100
-REVERSE_DELAY_MODEL_SCALE_MS         = 300
-REVERSE_DELAY_ACCELERATION_MS        = 500
-REVERSE_DELAY_HIGH_SPEED_MS          = 900
-REVERSE_DELAY_IRIDESCENCE_OUT_MS     = 700
-REVERSE_DELAY_DECELERATION_MS        = 1200
-REVERSE_DELAY_ABOUT_IN_MS            = 1600
-REVERSE_DELAY_FINISH_SPIN_MS         = 1900
-
-REVERSE_DELAY_BUTTONS_OUT_MS         = 100
-REVERSE_DELAY_TEXT_OUT_MS            = 265
-
-REVERSE_DURATION_BUTTONS_OUT_MS      = 120
-REVERSE_DURATION_TEXT_OUT_MS         = 120
-REVERSE_DURATION_TITLE_OUT_MS        = 120
-
-REVERSE_DURATION_UPDATE_OUT_MS       = 120
-REVERSE_DURATION_TITLE_OUT_MS        = 120
-REVERSE_DURATION_MODEL_SCALE_MS      = 300
-REVERSE_DURATION_ACCELERATION_MS     = 400
-REVERSE_DURATION_HIGH_SPEED_MS       = 300
-REVERSE_DURATION_IRIDESCENCE_MS      = 400
-REVERSE_DURATION_DECELERATION_MS     = 780
-REVERSE_DURATION_SMEAR_OUT_MS        = 480
-REVERSE_DURATION_TITLE_IN_MS         = 300
-REVERSE_DURATION_ABOUT_IN_MS         = 350
-REVERSE_DURATION_BUTTONS_IN_MS       = 350
-
-REVERSE_SPIN_STAGE_ONE_DEGREES       = 1080.0
-REVERSE_SPIN_STAGE_TWO_DEGREES       = 1800.0
-REVERSE_SPIN_FINAL_DEGREES           = 2880.0
-
-FORWARD_DURATION_MODEL_SCALE_BACK_MS = 350
-
-FORWARD_DELAY_ENABLE_BUTTONS_MS      = 2130
-REVERSE_DELAY_ENABLE_BUTTONS_MS      = 2130
-
-# Shader Sources
-
-CASSETTE_VERTEX_SHADER_SOURCE = """#version 330 core
-layout (location = 0) in vec3 attribute_position;
-layout (location = 1) in vec3 attribute_normal;
-layout (location = 2) in vec2 attribute_texture_coordinate;
-layout (location = 3) in vec4 attribute_tangent;
-
-uniform mat4 projection_matrix;
-uniform mat4 view_matrix;
-uniform mat4 model_matrix;
-uniform float smear_intensity;
-uniform float smear_phase;
-
-out vec3 fragment_position;
-out vec2 fragment_texture_coordinate;
-out mat3 fragment_tangent_basis;
-
-void main() {
-    mat3 normal_matrix = mat3(transpose(inverse(model_matrix)));
-
-    vec3 displaced_position = attribute_position;
-
-    if (smear_intensity > 0.001) {
-        float primary_wave = sin(displaced_position.y * 14.0 + smear_phase) * smear_intensity;
-        float secondary_wave = cos(displaced_position.x * 10.0 - smear_phase * 1.6) * smear_intensity;
-
-        displaced_position.x += primary_wave * 0.18;
-        displaced_position.z += secondary_wave * 0.18;
-        displaced_position.y += sin(displaced_position.z * 12.0 + smear_phase) * smear_intensity * 0.09;
-    }
-
-    vec4 world_position = model_matrix * vec4(displaced_position, 1.0);
-
-    fragment_position = vec3(world_position);
-    fragment_texture_coordinate = attribute_texture_coordinate;
-
-    vec3 normal_vector = normalize(normal_matrix * attribute_normal);
-    vec3 tangent_vector = normalize(normal_matrix * attribute_tangent.xyz);
-    tangent_vector = normalize(tangent_vector - dot(tangent_vector, normal_vector) * normal_vector);
-    vec3 bitangent_vector = cross(normal_vector, tangent_vector) * attribute_tangent.w;
-
-    fragment_tangent_basis = mat3(tangent_vector, bitangent_vector, normal_vector);
-
-    gl_Position = projection_matrix * view_matrix * world_position;
-}
-"""
-
-CASSETTE_FRAGMENT_SHADER_SOURCE = """#version 330 core
-in vec3 fragment_position;
-in vec2 fragment_texture_coordinate;
-in mat3 fragment_tangent_basis;
-
-uniform vec3 camera_position;
-uniform vec3 accent_color;
-uniform vec3 button_light_position;
-uniform float global_alpha;
-uniform float iridescence_intensity;
-
-uniform sampler2D base_color_sampler;
-uniform sampler2D normal_sampler;
-uniform sampler2D metallic_roughness_sampler;
-uniform sampler2D emissive_sampler;
-
-uniform int has_base_color_texture;
-uniform int has_normal_texture;
-uniform int has_metallic_roughness_texture;
-uniform int has_emissive_texture;
-
-out vec4 output_color;
-
-void main() {
-    vec4 base_sample = vec4(0.25, 0.25, 0.27, 1.0);
-
-    if (has_base_color_texture == 1) {
-        base_sample = texture(base_color_sampler, fragment_texture_coordinate);
-    }
-
-    if (base_sample.a < 0.1 || global_alpha < 0.001) {
-        discard;
-    }
-
-    vec3 normal_vector = normalize(fragment_tangent_basis[2]);
-
-    if (has_normal_texture == 1) {
-        vec3 normal_map_sample = texture(normal_sampler, fragment_texture_coordinate).rgb * 2.0 - 1.0;
-        normal_vector = normalize(fragment_tangent_basis * normal_map_sample);
-    }
-
-    float roughness_factor = 0.55;
-    float metallic_factor = 0.15;
-
-    if (has_metallic_roughness_texture == 1) {
-        vec4 metallic_roughness_sample = texture(metallic_roughness_sampler, fragment_texture_coordinate);
-        roughness_factor = clamp(metallic_roughness_sample.g, 0.04, 1.0);
-        metallic_factor = clamp(metallic_roughness_sample.b, 0.0, 1.0);
-    }
-
-    vec3 emissive_color = vec3(0.0);
-
-    if (has_emissive_texture == 1) {
-        emissive_color = texture(emissive_sampler, fragment_texture_coordinate).rgb;
-    }
-
-    vec3 view_direction = normalize(camera_position - fragment_position);
-
-    vec3 key_light_direction = normalize(vec3(0.7, 1.1, 1.4));
-    vec3 fill_light_direction = normalize(vec3(-1.0, -0.4, 0.9));
-    vec3 top_light_direction = normalize(vec3(0.0, 1.5, 0.2));
-
-    float key_diffuse = max(dot(normal_vector, key_light_direction), 0.0);
-    float fill_diffuse = max(dot(normal_vector, fill_light_direction), 0.0);
-    float top_diffuse = max(dot(normal_vector, top_light_direction), 0.0);
-
-    vec3 key_half_vector = normalize(key_light_direction + view_direction);
-    float specular_power = mix(96.0, 4.0, roughness_factor);
-    float specular_strength = pow(max(dot(normal_vector, key_half_vector), 0.0), specular_power);
-    vec3 specular_tint = mix(vec3(0.04), base_sample.rgb, metallic_factor);
-    vec3 specular_component = specular_tint * specular_strength * (1.2 - roughness_factor * 0.5);
-
-    vec3 diffuse_albedo = base_sample.rgb * (1.0 - metallic_factor);
-    vec3 button_light_vector = button_light_position - fragment_position;
-    float button_light_distance = length(button_light_vector);
-    vec3 button_light_direction = button_light_vector / max(button_light_distance, 0.0001);
-    float button_light_diffuse = max(dot(normal_vector, button_light_direction), 0.0);
-    float button_light_falloff = 1.0 - smoothstep(0.08, 1.15, button_light_distance);
-    vec3 button_light_component = diffuse_albedo * accent_color
-        * (0.12 + button_light_diffuse * 1.25)
-        * pow(button_light_falloff, 1.6);
-
-    vec3 ambient_component = diffuse_albedo * 0.52;
-    vec3 diffuse_component = diffuse_albedo * (key_diffuse * 0.85 + fill_diffuse * 0.35 + top_diffuse * 0.25);
-
-    vec3 resolved_rgb = (ambient_component + diffuse_component + specular_component + button_light_component + emissive_color * 1.6) * 0.78;
-
-    if (iridescence_intensity > 0.001) {
-        float fresnel_factor = 1.0 - clamp(dot(normal_vector, view_direction), 0.0, 1.0);
-        vec3 rainbow_palette = 0.5 + 0.5 * cos(6.28318 * (vec3(0.0, 0.33, 0.67) + fresnel_factor * 2.2 + fragment_position.y * 0.4));
-        vec3 rainbow_highlight = rainbow_palette * pow(fresnel_factor, 1.3) * 1.8;
-        resolved_rgb = mix(resolved_rgb, resolved_rgb + rainbow_highlight, iridescence_intensity);
-    }
-
-    output_color = vec4(resolved_rgb, base_sample.a * global_alpha);
-}
-"""
+from System.Interface.Windows.FeedbackWindow import FeedbackWindow
 
 # Primitive Mesh Batch
 
@@ -392,7 +173,7 @@ class PrimitiveMeshBatch:
 
 # Model Canvas Widget
 
-class CassetteCanvasWidget(QWidget):
+class CassetteCanvasWidget(Lifecycle.LoomAnimationMixin, QWidget):
     model_dragged    = pyqtSignal()
     model_drag_ended = pyqtSignal()
 
@@ -408,11 +189,43 @@ class CassetteCanvasWidget(QWidget):
         self.drag_start_position = None
         self.haptic_accumulator  = 0.0
 
+        self.manual_yaw_handle = LoomEngine.ui_engine.bind(
+            owner             = self,
+            name              = "manual_yaw",
+            base_value        = 0.0,
+            mix_mode          = LoomEngine.MixMode.REPLACE,
+            on_change         = self.on_manual_yaw_changed,
+            smoothing_enabled = True,
+            smoothing_factor  = 0.08
+        )
+
+        self.manual_pitch_handle = LoomEngine.ui_engine.bind(
+            owner             = self,
+            name              = "manual_pitch",
+            base_value        = 0.0,
+            mix_mode          = LoomEngine.MixMode.REPLACE,
+            on_change         = self.on_manual_pitch_changed,
+            smoothing_enabled = True,
+            smoothing_factor  = 0.08
+        )
+
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.setFixedSize(500, 330)
+
+    def on_manual_yaw_changed(self, value: float) -> None:
+        self.manual_yaw = float(value)
+
+        if self.window_reference is not None:
+            self.window_reference.update()
+
+    def on_manual_pitch_changed(self, value: float) -> None:
+        self.manual_pitch = float(value)
+
+        if self.window_reference is not None:
+            self.window_reference.update()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
@@ -452,6 +265,18 @@ class CassetteCanvasWidget(QWidget):
         if delta_x != 0.0 or delta_y != 0.0:
             self.model_dragged.emit()
 
+        self.manual_yaw_handle.set_target(
+            self.target_manual_yaw,
+            duration_ms                = 0,
+            multiply_duration_by_speed = False
+        )
+
+        self.manual_pitch_handle.set_target(
+            self.target_manual_pitch,
+            duration_ms                = 0,
+            multiply_duration_by_speed = False
+        )
+
         if self.window_reference is not None:
             self.window_reference.update()
 
@@ -463,8 +288,12 @@ class CassetteCanvasWidget(QWidget):
 
             return
 
-        self.is_mouse_pressed = False
+        self.is_mouse_pressed    = False
+        self.target_manual_yaw   = 0.0
+        self.target_manual_pitch = 0.0
         self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.manual_yaw_handle.set_target(0.0, duration_ms = 0, multiply_duration_by_speed = False)
+        self.manual_pitch_handle.set_target(0.0, duration_ms = 0, multiply_duration_by_speed = False)
         self.model_drag_ended.emit()
         event.accept()
 
@@ -667,7 +496,7 @@ class AboutWindow(FloatingWindowGPU):
                 update_button.setText("Update available")
 
         self.five_stars_button = Widgets.NothingButton("Five Stars?")
-        saved_rating           = Constants.current_settings.get(SETTING_FEEDBACK_RATING_KEY)
+        saved_rating           = Constants.current_settings.get("_feedback_rating")
         rating_texts           = Constants.CLOSE_BUTTON_RATING_TEXTS.get(saved_rating, []) if isinstance(saved_rating, int) else []
 
         if rating_texts:
@@ -727,6 +556,20 @@ class AboutWindow(FloatingWindowGPU):
     # Animation Setup
 
     def setup_window_animations(self) -> None:
+        self.transition_gate_property = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "transition_gate",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE
+        )
+
+        self.transition_buttons_gate_property = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "transition_buttons_gate",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE
+        )
+
         self.cassette_yaw_property = LoomEngine.ui_engine.bind(
             owner      = self,
             name       = "cassette_yaw",
@@ -1116,15 +959,15 @@ class AboutWindow(FloatingWindowGPU):
                     texture_coordinate_array = numpy.zeros((len(position_array), 2), dtype = numpy.float32)
 
                 if normal_array is None:
-                    triangle_count         = len(position_array) // 3
-                    triangles              = position_array[: triangle_count * 3].reshape(-1, 3, 3)
-                    edge_one               = triangles[:, 1] - triangles[:, 0]
-                    edge_two               = triangles[:, 2] - triangles[:, 0]
-                    face_normals           = numpy.cross(edge_one, edge_two)
-                    lengths                = numpy.linalg.norm(face_normals, axis = 1, keepdims = True)
-                    lengths[lengths == 0]  = 1.0
-                    face_normals           = face_normals / lengths
-                    normal_array           = numpy.repeat(face_normals, 3, axis = 0)
+                    triangle_count        = len(position_array) // 3
+                    triangles             = position_array[: triangle_count * 3].reshape(-1, 3, 3)
+                    edge_one              = triangles[:, 1] - triangles[:, 0]
+                    edge_two              = triangles[:, 2] - triangles[:, 0]
+                    face_normals          = numpy.cross(edge_one, edge_two)
+                    lengths               = numpy.linalg.norm(face_normals, axis = 1, keepdims = True)
+                    lengths[lengths == 0] = 1.0
+                    face_normals          = face_normals / lengths
+                    normal_array          = numpy.repeat(face_normals, 3, axis = 0)
 
                 if tangent_array is None:
                     tangent_array       = numpy.zeros((len(position_array), 4), dtype = numpy.float32)
@@ -1325,8 +1168,8 @@ class AboutWindow(FloatingWindowGPU):
     def initializeGL(self) -> None:
         super().initializeGL()
 
-        vertex_shader   = shaders.compileShader(CASSETTE_VERTEX_SHADER_SOURCE,   GL.GL_VERTEX_SHADER)
-        fragment_shader = shaders.compileShader(CASSETTE_FRAGMENT_SHADER_SOURCE, GL.GL_FRAGMENT_SHADER)
+        vertex_shader   = shaders.compileShader(Constants.CASSETTE_VERTEX_SHADER_SOURCE,   GL.GL_VERTEX_SHADER)
+        fragment_shader = shaders.compileShader(Constants.CASSETTE_FRAGMENT_SHADER_SOURCE, GL.GL_FRAGMENT_SHADER)
 
         self.cassette_shader_program = shaders.compileProgram(vertex_shader, fragment_shader)
 
@@ -1423,18 +1266,6 @@ class AboutWindow(FloatingWindowGPU):
         idle_sway_y = math.sin(current_time_sec * 1.2) * 2.0
         idle_sway_x = math.cos(current_time_sec * 0.9) * 1.2
 
-        smoothing_factor = 0.08
-
-        if self.cassette_canvas.is_mouse_pressed:
-            self.cassette_canvas.manual_yaw   += (self.cassette_canvas.target_manual_yaw - self.cassette_canvas.manual_yaw)     * smoothing_factor
-            self.cassette_canvas.manual_pitch += (self.cassette_canvas.target_manual_pitch - self.cassette_canvas.manual_pitch) * smoothing_factor
-
-        else:
-            self.cassette_canvas.target_manual_yaw   *= 0.92
-            self.cassette_canvas.target_manual_pitch *= 0.92
-            self.cassette_canvas.manual_yaw          += (0.0 - self.cassette_canvas.manual_yaw)   * smoothing_factor
-            self.cassette_canvas.manual_pitch        += (0.0 - self.cassette_canvas.manual_pitch) * smoothing_factor
-
         sway_yaw   = 0.0
         sway_pitch = 0.0
         sway_roll  = 0.0
@@ -1443,9 +1274,9 @@ class AboutWindow(FloatingWindowGPU):
 
         if self.is_checking_updates or sway_intensity > 0.001:
             checking_elapsed_sec = current_time_sec - self.checking_started_at
-            sway_yaw             = math.sin(checking_elapsed_sec * CHECK_SWAY_FREQUENCY) * CHECK_SWAY_AMPLITUDE_YAW * sway_intensity
-            sway_pitch           = math.sin(checking_elapsed_sec * CHECK_SWAY_FREQUENCY * 0.7) * CHECK_SWAY_AMPLITUDE_PITCH * sway_intensity
-            sway_roll            = math.sin(checking_elapsed_sec * CHECK_SWAY_FREQUENCY * 0.5) * CHECK_SWAY_AMPLITUDE_ROLL * sway_intensity
+            sway_yaw             = math.sin(checking_elapsed_sec * Constants.CHECK_SWAY_FREQUENCY) * Constants.CHECK_SWAY_AMPLITUDE_YAW * sway_intensity
+            sway_pitch           = math.sin(checking_elapsed_sec * Constants.CHECK_SWAY_FREQUENCY * 0.7) * Constants.CHECK_SWAY_AMPLITUDE_PITCH * sway_intensity
+            sway_roll            = math.sin(checking_elapsed_sec * Constants.CHECK_SWAY_FREQUENCY * 0.5) * Constants.CHECK_SWAY_AMPLITUDE_ROLL * sway_intensity
             self.update()
 
         spin_yaw_angle = float(self.model_spin_yaw_property.value)
@@ -1630,7 +1461,7 @@ class AboutWindow(FloatingWindowGPU):
         if elapsed_ms < 10000:
             return
 
-        self.model_rotation_easter_egg_shown    = True
+        self.model_rotation_easter_egg_shown     = True
         self.model_drag_timer.stop()
         self.cassette_canvas.is_mouse_pressed    = False
         self.cassette_canvas.drag_start_position = None
@@ -1695,18 +1526,7 @@ class AboutWindow(FloatingWindowGPU):
         self.prepare_update_view()
         self.resolve_target_asset()
 
-        Player.ui_player.play_sound("Alerts/UpdateFound")
-
-        QTimer.singleShot(FORWARD_DELAY_BUTTONS_OUT_MS,    self.forward_step_animate_buttons_out)
-        QTimer.singleShot(FORWARD_DELAY_TEXT_OUT_MS,       self.forward_step_animate_text_and_title_out)
-        QTimer.singleShot(FORWARD_DELAY_MODEL_PULSE_MS,    self.forward_step_animate_model_pulse)
-        QTimer.singleShot(FORWARD_DELAY_ACCELERATION_MS,   self.forward_step_animate_model_acceleration)
-        QTimer.singleShot(FORWARD_DELAY_HIGH_SPEED_MS,     self.forward_step_animate_high_speed_spin)
-        QTimer.singleShot(FORWARD_DELAY_IRIDESCENCE_MS,    self.forward_step_animate_iridescence_in)
-        QTimer.singleShot(FORWARD_DELAY_DECELERATION_MS,   self.forward_step_animate_model_deceleration)
-        QTimer.singleShot(FORWARD_DELAY_UPDATE_IN_MS,      self.forward_step_animate_update_interface_in)
-        QTimer.singleShot(FORWARD_DELAY_ENABLE_BUTTONS_MS, self.enable_update_buttons)
-        QTimer.singleShot(FORWARD_DELAY_FINISH_SPIN_MS,    self.forward_step_finish_model_spin)
+        self.start_forward_transition_to_update()
 
     def on_update_check_failed(self, request_type: str) -> None:
         self.check_sway_intensity_property.set_target(
@@ -1731,7 +1551,7 @@ class AboutWindow(FloatingWindowGPU):
             "I hate my Wi - Fi"
         ).exec()
 
-    # Forward Transition Sequence
+    # Transition Sequences
 
     def prepare_update_view(self) -> None:
         self.update_action_button.setEnabled(True)
@@ -1765,97 +1585,172 @@ class AboutWindow(FloatingWindowGPU):
         self.update_scroll_area.apply_content_position()
         self.update_scroll_area.update_canvas_geometry()
 
-    def forward_step_animate_buttons_out(self) -> None:
-        self.about_buttons_opacity_property.set_target(
+    def animate_panel_out(
+            self,
+            opacity_property:  object,
+            offset_y_property: object,
+            duration_ms:       int,
+            opacity_delay_ms:  int = 0,
+            offset_delay_ms:   int = 0
+        ) -> None:
+
+        opacity_property.set_target(
             value                      = 0.0,
-            duration_ms                = FORWARD_DURATION_BUTTONS_OUT_MS,
+            duration_ms                = duration_ms,
+            delay_ms                   = opacity_delay_ms,
             easing_function            = LoomEngine.Easing.ease_in_quad,
             multiply_duration_by_speed = False
         )
-        self.about_buttons_offset_y_property.set_target(
+        offset_y_property.set_target(
             value                      = 40.0,
-            duration_ms                = FORWARD_DURATION_BUTTONS_OUT_MS,
+            duration_ms                = duration_ms,
+            delay_ms                   = offset_delay_ms,
             easing_function            = LoomEngine.Easing.ease_in_quad,
             multiply_duration_by_speed = False
         )
 
-    def forward_step_animate_text_and_title_out(self) -> None:
-        self.about_text_opacity_property.set_target(
-            value                      = 0.0,
-            duration_ms                = FORWARD_DURATION_TEXT_OUT_MS,
-            easing_function            = LoomEngine.Easing.ease_in_quad,
-            multiply_duration_by_speed = False
-        )
-        self.about_text_offset_y_property.set_target(
-            value                      = 40.0,
-            duration_ms                = FORWARD_DURATION_TEXT_OUT_MS,
-            easing_function            = LoomEngine.Easing.ease_in_quad,
-            multiply_duration_by_speed = False
-        )
-        self.title_opacity_property.set_target(
-            value                      = 0.0,
-            duration_ms                = FORWARD_DURATION_TITLE_OUT_MS,
-            easing_function            = LoomEngine.Easing.ease_in_quad,
-            multiply_duration_by_speed = False
-        )
-        self.title_offset_y_property.set_target(
-            value                      = 40.0,
-            duration_ms                = FORWARD_DURATION_TITLE_OUT_MS,
-            easing_function            = LoomEngine.Easing.ease_in_quad,
-            multiply_duration_by_speed = False
-        )
+    def animate_panel_in(
+            self,
+            opacity_property:  object,
+            offset_y_property: object,
+            start_offset_y:    float,
+            duration_ms:       int
+        ) -> None:
 
-    def forward_step_animate_model_pulse(self) -> None:
-        self.model_scale_multiplier_property.set_target(
-            value                      = FORWARD_TARGET_SCALE,
-            duration_ms                = FORWARD_DURATION_MODEL_PULSE_MS,
+        offset_y_property.set_base(start_offset_y)
+        opacity_property.set_target(
+            value                      = 1.0,
+            duration_ms                = duration_ms,
+            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            multiply_duration_by_speed = False
+        )
+        offset_y_property.set_target(
+            value                      = 0.0,
+            duration_ms                = duration_ms,
             easing_function            = LoomEngine.Easing.ease_out_cubic,
             multiply_duration_by_speed = False
         )
 
-    def forward_step_animate_model_acceleration(self) -> None:
+    def start_model_spin_sequence(
+            self,
+            stage_one_degrees:      float,
+            stage_two_degrees:      float,
+            final_degrees:          float,
+            accel_duration_ms:      int,
+            accel_delay_ms:         int,
+            high_speed_duration_ms: int,
+            decel_duration_ms:      int,
+            smear_out_duration_ms:  int,
+            is_reverse:             bool
+        ) -> None:
+
+        def on_spin_finished() -> None:
+            self.model_spin_yaw_property.set_base(0.0)
+
+            if is_reverse:
+                self.is_showing_update_view = False
+
+            self.update()
+
+        def on_high_speed_finished() -> None:
+            self.model_spin_yaw_property.play_curve(
+                keyframes                  = [(0.0, stage_two_degrees), (1.0, final_degrees)],
+                duration_ms                = decel_duration_ms,
+                easing_function            = LoomEngine.Easing.ease_out_expo,
+                multiply_duration_by_speed = False,
+                finished                   = on_spin_finished
+            )
+            self.model_smear_intensity_property.set_target(
+                value                      = 0.0,
+                duration_ms                = smear_out_duration_ms,
+                easing_function            = LoomEngine.Easing.ease_out_cubic,
+                multiply_duration_by_speed = False
+            )
+
+        def on_accel_finished() -> None:
+            self.model_spin_yaw_property.play_curve(
+                keyframes                  = [(0.0, stage_one_degrees), (1.0, stage_two_degrees)],
+                duration_ms                = high_speed_duration_ms,
+                easing_function            = LoomEngine.Easing.linear,
+                multiply_duration_by_speed = False,
+                finished                   = on_high_speed_finished
+            )
+
         self.model_spin_yaw_property.set_base(0.0)
-        self.model_spin_yaw_property.set_target(
-            value                      = FORWARD_SPIN_STAGE_ONE_DEGREES,
-            duration_ms                = FORWARD_DURATION_ACCELERATION_MS,
+        self.model_spin_yaw_property.play_curve(
+            keyframes                  = [(0.0, 0.0), (1.0, stage_one_degrees)],
+            duration_ms                = accel_duration_ms,
+            delay_ms                   = accel_delay_ms,
             easing_function            = LoomEngine.Easing.ease_in_quad,
-            multiply_duration_by_speed = False
+            multiply_duration_by_speed = False,
+            finished                   = on_accel_finished
         )
         self.model_smear_intensity_property.set_target(
             value                      = 1.0,
-            duration_ms                = FORWARD_DURATION_ACCELERATION_MS,
+            duration_ms                = accel_duration_ms,
+            delay_ms                   = accel_delay_ms,
             easing_function            = LoomEngine.Easing.ease_in_quad,
             multiply_duration_by_speed = False
         )
 
-    def forward_step_animate_high_speed_spin(self) -> None:
-        self.model_spin_yaw_property.set_target(
-            value                      = FORWARD_SPIN_STAGE_TWO_DEGREES,
-            duration_ms                = FORWARD_DURATION_HIGH_SPEED_MS,
-            easing_function            = LoomEngine.Easing.linear,
+    def start_forward_transition_to_update(self) -> None:
+        Player.ui_player.play_sound("Alerts/UpdateFound")
+
+        self.animate_panel_out(
+            self.about_buttons_opacity_property,
+            self.about_buttons_offset_y_property,
+            Constants.FORWARD_DURATION_BUTTONS_OUT_MS,
+            opacity_delay_ms = Constants.FORWARD_DELAY_BUTTONS_OUT_MS,
+            offset_delay_ms  = Constants.FORWARD_DELAY_BUTTONS_OUT_MS
+        )
+        self.animate_panel_out(
+            self.about_text_opacity_property,
+            self.about_text_offset_y_property,
+            Constants.FORWARD_DURATION_TEXT_OUT_MS,
+            opacity_delay_ms = Constants.FORWARD_DELAY_TEXT_OUT_MS,
+            offset_delay_ms  = 0
+        )
+        self.animate_panel_out(
+            self.title_opacity_property,
+            self.title_offset_y_property,
+            Constants.FORWARD_DURATION_TITLE_OUT_MS
+        )
+
+        self.model_scale_multiplier_property.set_target(
+            value                      = Constants.FORWARD_TARGET_SCALE,
+            duration_ms                = Constants.FORWARD_DURATION_MODEL_PULSE_MS,
+            delay_ms                   = Constants.FORWARD_DELAY_MODEL_PULSE_MS,
+            easing_function            = LoomEngine.Easing.ease_out_cubic,
             multiply_duration_by_speed = False
         )
 
-    def forward_step_animate_iridescence_in(self) -> None:
+        self.start_model_spin_sequence(
+            stage_one_degrees      = float(Constants.FORWARD_SPIN_STAGE_ONE_DEGREES),
+            stage_two_degrees      = float(Constants.FORWARD_SPIN_STAGE_TWO_DEGREES),
+            final_degrees          = float(Constants.FORWARD_SPIN_FINAL_DEGREES),
+            accel_duration_ms      = Constants.FORWARD_DURATION_ACCELERATION_MS,
+            accel_delay_ms         = Constants.FORWARD_DELAY_ACCELERATION_MS,
+            high_speed_duration_ms = Constants.FORWARD_DURATION_HIGH_SPEED_MS,
+            decel_duration_ms      = Constants.FORWARD_DURATION_DECELERATION_MS,
+            smear_out_duration_ms  = Constants.FORWARD_DURATION_SMEAR_OUT_MS,
+            is_reverse             = False
+        )
+
         self.model_iridescence_intensity_property.set_target(
             value                      = 1.0,
-            duration_ms                = FORWARD_DURATION_IRIDESCENCE_MS,
+            duration_ms                = Constants.FORWARD_DURATION_IRIDESCENCE_MS,
+            delay_ms                   = Constants.FORWARD_DELAY_IRIDESCENCE_MS,
             easing_function            = LoomEngine.Easing.ease_out_cubic,
             multiply_duration_by_speed = False
         )
 
-    def forward_step_animate_model_deceleration(self) -> None:
-        self.model_spin_yaw_property.set_target(
-            value                      = FORWARD_SPIN_FINAL_DEGREES,
-            duration_ms                = FORWARD_DURATION_DECELERATION_MS,
-            easing_function            = LoomEngine.Easing.ease_out_expo,
-            multiply_duration_by_speed = False
+        self.transition_gate_property.play_steps(
+            steps    = [(Constants.FORWARD_DELAY_UPDATE_IN_MS, 1.0)],
+            finished = self.forward_step_animate_update_interface_in
         )
-        self.model_smear_intensity_property.set_target(
-            value                      = 0.0,
-            duration_ms                = FORWARD_DURATION_SMEAR_OUT_MS,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
+        self.transition_buttons_gate_property.play_steps(
+            steps    = [(Constants.FORWARD_DELAY_ENABLE_BUTTONS_MS, 1.0)],
+            finished = self.enable_update_buttons
         )
 
     def forward_step_animate_update_interface_in(self) -> None:
@@ -1869,58 +1764,29 @@ class AboutWindow(FloatingWindowGPU):
 
         self.model_scale_multiplier_property.set_target(
             value                      = 1.0,
-            duration_ms                = FORWARD_DURATION_MODEL_SCALE_BACK_MS,
+            duration_ms                = Constants.FORWARD_DURATION_MODEL_SCALE_BACK_MS,
             easing_function            = LoomEngine.Easing.ease_out_cubic,
             multiply_duration_by_speed = False
         )
 
-        self.title_offset_y_property.set_base(-30.0)
-        self.title_opacity_property.set_target(
-            value                      = 1.0,
-            duration_ms                = FORWARD_DURATION_TITLE_IN_MS,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
+        self.animate_panel_in(
+            self.title_opacity_property,
+            self.title_offset_y_property,
+            -30.0,
+            Constants.FORWARD_DURATION_TITLE_IN_MS
         )
-        self.title_offset_y_property.set_target(
-            value                      = 0.0,
-            duration_ms                = FORWARD_DURATION_TITLE_IN_MS,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
+        self.animate_panel_in(
+            self.update_info_opacity_property,
+            self.update_info_offset_y_property,
+            -30.0,
+            Constants.FORWARD_DURATION_INFO_IN_MS
         )
-
-        self.update_info_offset_y_property.set_base(-30.0)
-        self.update_info_opacity_property.set_target(
-            value                      = 1.0,
-            duration_ms                = FORWARD_DURATION_INFO_IN_MS,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
+        self.animate_panel_in(
+            self.update_buttons_opacity_property,
+            self.update_buttons_offset_y_property,
+            30.0,
+            Constants.FORWARD_DURATION_BUTTONS_IN_MS
         )
-        self.update_info_offset_y_property.set_target(
-            value                      = 0.0,
-            duration_ms                = FORWARD_DURATION_INFO_IN_MS,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
-        )
-
-        self.update_buttons_offset_y_property.set_base(30.0)
-        self.update_buttons_opacity_property.set_target(
-            value                      = 1.0,
-            duration_ms                = FORWARD_DURATION_BUTTONS_IN_MS,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
-        )
-        self.update_buttons_offset_y_property.set_target(
-            value                      = 0.0,
-            duration_ms                = FORWARD_DURATION_BUTTONS_IN_MS,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
-        )
-
-    def forward_step_finish_model_spin(self) -> None:
-        self.model_spin_yaw_property.set_base(0.0)
-        self.update()
-
-    # Reverse Transition Sequence
 
     def start_reverse_transition_to_about(self) -> None:
         if self.is_downloading:
@@ -1934,108 +1800,61 @@ class AboutWindow(FloatingWindowGPU):
 
         Player.ui_player.play_sound("Alerts/UpdateFound")
 
-        QTimer.singleShot(REVERSE_DELAY_BUTTONS_OUT_MS,      self.reverse_step_animate_buttons_out)
-        QTimer.singleShot(REVERSE_DELAY_TEXT_OUT_MS,         self.reverse_step_animate_text_and_title_out)
-        QTimer.singleShot(REVERSE_DELAY_MODEL_SCALE_MS,      self.reverse_step_animate_model_scale_back)
-        QTimer.singleShot(REVERSE_DELAY_ACCELERATION_MS,     self.reverse_step_animate_model_acceleration)
-        QTimer.singleShot(REVERSE_DELAY_HIGH_SPEED_MS,       self.reverse_step_animate_high_speed_spin)
-        QTimer.singleShot(REVERSE_DELAY_IRIDESCENCE_OUT_MS,  self.reverse_step_animate_iridescence_out)
-        QTimer.singleShot(REVERSE_DELAY_DECELERATION_MS,     self.reverse_step_animate_model_deceleration)
-        QTimer.singleShot(REVERSE_DELAY_ABOUT_IN_MS,         self.reverse_step_animate_about_interface_in)
-        QTimer.singleShot(REVERSE_DELAY_ENABLE_BUTTONS_MS,   self.enable_about_buttons)
-        QTimer.singleShot(REVERSE_DELAY_FINISH_SPIN_MS,      self.reverse_step_finish_model_spin)
-
-    def reverse_step_animate_buttons_out(self) -> None:
-        self.update_buttons_opacity_property.set_target(
-            value                      = 0.0,
-            duration_ms                = REVERSE_DURATION_BUTTONS_OUT_MS,
-            easing_function            = LoomEngine.Easing.ease_in_quad,
-            multiply_duration_by_speed = False
+        self.animate_panel_out(
+            self.update_buttons_opacity_property,
+            self.update_buttons_offset_y_property,
+            Constants.REVERSE_DURATION_BUTTONS_OUT_MS,
+            opacity_delay_ms = Constants.REVERSE_DELAY_BUTTONS_OUT_MS,
+            offset_delay_ms  = Constants.REVERSE_DELAY_BUTTONS_OUT_MS
         )
-        self.update_buttons_offset_y_property.set_target(
-            value                      = 40.0,
-            duration_ms                = REVERSE_DURATION_BUTTONS_OUT_MS,
-            easing_function            = LoomEngine.Easing.ease_in_quad,
-            multiply_duration_by_speed = False
+        self.animate_panel_out(
+            self.update_info_opacity_property,
+            self.update_info_offset_y_property,
+            Constants.REVERSE_DURATION_TEXT_OUT_MS,
+            opacity_delay_ms = Constants.REVERSE_DELAY_TEXT_OUT_MS,
+            offset_delay_ms  = 0
+        )
+        self.animate_panel_out(
+            self.title_opacity_property,
+            self.title_offset_y_property,
+            Constants.REVERSE_DURATION_TITLE_OUT_MS
         )
 
-    def reverse_step_animate_text_and_title_out(self) -> None:
-        self.update_info_opacity_property.set_target(
-            value                      = 0.0,
-            duration_ms                = REVERSE_DURATION_TEXT_OUT_MS,
-            easing_function            = LoomEngine.Easing.ease_in_quad,
-            multiply_duration_by_speed = False
-        )
-        self.update_info_offset_y_property.set_target(
-            value                      = 40.0,
-            duration_ms                = REVERSE_DURATION_TEXT_OUT_MS,
-            easing_function            = LoomEngine.Easing.ease_in_quad,
-            multiply_duration_by_speed = False
-        )
-        self.title_opacity_property.set_target(
-            value                      = 0.0,
-            duration_ms                = REVERSE_DURATION_TITLE_OUT_MS,
-            easing_function            = LoomEngine.Easing.ease_in_quad,
-            multiply_duration_by_speed = False
-        )
-        self.title_offset_y_property.set_target(
-            value                      = 40.0,
-            duration_ms                = REVERSE_DURATION_TITLE_OUT_MS,
-            easing_function            = LoomEngine.Easing.ease_in_quad,
-            multiply_duration_by_speed = False
-        )
-
-    def reverse_step_animate_model_scale_back(self) -> None:
         self.model_scale_multiplier_property.set_target(
             value                      = 1.0,
-            duration_ms                = REVERSE_DURATION_MODEL_SCALE_MS,
+            duration_ms                = Constants.REVERSE_DURATION_MODEL_SCALE_MS,
+            delay_ms                   = Constants.REVERSE_DELAY_MODEL_SCALE_MS,
             easing_function            = LoomEngine.Easing.ease_out_cubic,
             multiply_duration_by_speed = False
         )
 
-    def reverse_step_animate_model_acceleration(self) -> None:
-        self.model_spin_yaw_property.set_base(0.0)
-        self.model_spin_yaw_property.set_target(
-            value                      = REVERSE_SPIN_STAGE_ONE_DEGREES,
-            duration_ms                = REVERSE_DURATION_ACCELERATION_MS,
-            easing_function            = LoomEngine.Easing.ease_in_quad,
-            multiply_duration_by_speed = False
-        )
-        self.model_smear_intensity_property.set_target(
-            value                      = 1.0,
-            duration_ms                = REVERSE_DURATION_ACCELERATION_MS,
-            easing_function            = LoomEngine.Easing.ease_in_quad,
-            multiply_duration_by_speed = False
+        self.start_model_spin_sequence(
+            stage_one_degrees      = float(Constants.REVERSE_SPIN_STAGE_ONE_DEGREES),
+            stage_two_degrees      = float(Constants.REVERSE_SPIN_STAGE_TWO_DEGREES),
+            final_degrees          = float(Constants.REVERSE_SPIN_FINAL_DEGREES),
+            accel_duration_ms      = Constants.REVERSE_DURATION_ACCELERATION_MS,
+            accel_delay_ms         = Constants.REVERSE_DELAY_ACCELERATION_MS,
+            high_speed_duration_ms = Constants.REVERSE_DURATION_HIGH_SPEED_MS,
+            decel_duration_ms      = Constants.REVERSE_DURATION_DECELERATION_MS,
+            smear_out_duration_ms  = Constants.REVERSE_DURATION_SMEAR_OUT_MS,
+            is_reverse             = True
         )
 
-    def reverse_step_animate_high_speed_spin(self) -> None:
-        self.model_spin_yaw_property.set_target(
-            value                      = REVERSE_SPIN_STAGE_TWO_DEGREES,
-            duration_ms                = REVERSE_DURATION_HIGH_SPEED_MS,
-            easing_function            = LoomEngine.Easing.linear,
-            multiply_duration_by_speed = False
-        )
-
-    def reverse_step_animate_iridescence_out(self) -> None:
         self.model_iridescence_intensity_property.set_target(
             value                      = 0.0,
-            duration_ms                = REVERSE_DURATION_IRIDESCENCE_MS,
+            duration_ms                = Constants.REVERSE_DURATION_IRIDESCENCE_MS,
+            delay_ms                   = Constants.REVERSE_DELAY_IRIDESCENCE_OUT_MS,
             easing_function            = LoomEngine.Easing.ease_out_cubic,
             multiply_duration_by_speed = False
         )
 
-    def reverse_step_animate_model_deceleration(self) -> None:
-        self.model_spin_yaw_property.set_target(
-            value                      = REVERSE_SPIN_FINAL_DEGREES,
-            duration_ms                = REVERSE_DURATION_DECELERATION_MS,
-            easing_function            = LoomEngine.Easing.ease_out_expo,
-            multiply_duration_by_speed = False
+        self.transition_gate_property.play_steps(
+            steps    = [(Constants.REVERSE_DELAY_ABOUT_IN_MS, 1.0)],
+            finished = self.reverse_step_animate_about_interface_in
         )
-        self.model_smear_intensity_property.set_target(
-            value                      = 0.0,
-            duration_ms                = REVERSE_DURATION_SMEAR_OUT_MS,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
+        self.transition_buttons_gate_property.play_steps(
+            steps    = [(Constants.REVERSE_DELAY_ENABLE_BUTTONS_MS, 1.0)],
+            finished = self.enable_about_buttons
         )
 
     def reverse_step_animate_about_interface_in(self) -> None:
@@ -2060,52 +1879,24 @@ class AboutWindow(FloatingWindowGPU):
             else:
                 check_updates_button.setText("Check updates")
 
-        self.title_offset_y_property.set_base(-30.0)
-        self.title_opacity_property.set_target(
-            value                      = 1.0,
-            duration_ms                = REVERSE_DURATION_TITLE_IN_MS,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
+        self.animate_panel_in(
+            self.title_opacity_property,
+            self.title_offset_y_property,
+            -30.0,
+            Constants.REVERSE_DURATION_TITLE_IN_MS
         )
-        self.title_offset_y_property.set_target(
-            value                      = 0.0,
-            duration_ms                = REVERSE_DURATION_TITLE_IN_MS,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
+        self.animate_panel_in(
+            self.about_text_opacity_property,
+            self.about_text_offset_y_property,
+            -30.0,
+            Constants.REVERSE_DURATION_ABOUT_IN_MS
         )
-
-        self.about_text_offset_y_property.set_base(-30.0)
-        self.about_text_opacity_property.set_target(
-            value                      = 1.0,
-            duration_ms                = REVERSE_DURATION_ABOUT_IN_MS,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
+        self.animate_panel_in(
+            self.about_buttons_opacity_property,
+            self.about_buttons_offset_y_property,
+            30.0,
+            Constants.REVERSE_DURATION_BUTTONS_IN_MS
         )
-        self.about_text_offset_y_property.set_target(
-            value                      = 0.0,
-            duration_ms                = REVERSE_DURATION_ABOUT_IN_MS,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
-        )
-
-        self.about_buttons_offset_y_property.set_base(30.0)
-        self.about_buttons_opacity_property.set_target(
-            value                      = 1.0,
-            duration_ms                = REVERSE_DURATION_BUTTONS_IN_MS,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
-        )
-        self.about_buttons_offset_y_property.set_target(
-            value                      = 0.0,
-            duration_ms                = REVERSE_DURATION_BUTTONS_IN_MS,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
-        )
-
-    def reverse_step_finish_model_spin(self) -> None:
-        self.model_spin_yaw_property.set_base(0.0)
-        self.is_showing_update_view = False
-        self.update()
 
     # Asset Resolution
 

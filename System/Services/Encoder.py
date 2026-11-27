@@ -47,9 +47,6 @@ def glyphs_to_ogg(
 
     run_ffmpeg(path_to_audio, destination, metadata)
 
-def is_labels_file(data: str) -> bool:
-    return "PHONE_MODEL=" in data and "\t" in data
-
 def convert_to_glyphs(
         path:     str,
         start_ms: int,
@@ -125,12 +122,19 @@ def is_bngc_file(data: dict) -> bool:
     if not isinstance(data, dict) or not data:
         return False
 
+    has_any_list = False
+
     for glyph_list in data.values():
-        if isinstance(glyph_list, list) and glyph_list:
+        if not isinstance(glyph_list, list):
+            return False
+
+        has_any_list = True
+
+        if glyph_list:
             first_item = glyph_list[0]
             return isinstance(first_item, dict) and "startTimeMilis" in first_item
 
-    return False
+    return has_any_list
 
 def parse_glyphs(glyphs: dict, device: Constants.DeviceConfig) -> list[dict]:
     parsed = []
@@ -469,6 +473,9 @@ def build_audio_fade_filters(
     return ",".join(filters) if filters else None, ("libopus" if filters else None)
 
 def finalize_glyphs(grouped_dict: dict, config: object) -> dict:
+    if not grouped_dict:
+        raise ZeroGlyphsError("No valid glyphs found.")
+
     segments_map = config.segments_map
 
     for glyph in grouped_dict.values():

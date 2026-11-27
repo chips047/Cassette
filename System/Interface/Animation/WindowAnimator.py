@@ -33,211 +33,18 @@ from PyQt6.QtWidgets import (
 
 from PyQt6.QtOpenGLWidgets import QOpenGLWidget
 
-from System.Common import Styles
+from System.Common import (
+    Styles,
+    Constants
+)
+
 from System.Services import (
     Player,
     Haptics
 )
+
 from System.Interface import Timing
 from System.Interface.Animation import LoomEngine
-
-# Shaders
-
-SHATTER_VERTEX_SHADER = """
-#version 410 core
-layout(location = 0) in vec3 in_position;
-layout(location = 1) in vec2 in_uv;
-
-out vec2 v_uv;
-
-uniform mat4 u_mvp;
-
-void main() {
-    v_uv = in_uv;
-    gl_Position = u_mvp * vec4(in_position, 1.0);
-}
-"""
-
-SHATTER_FRAGMENT_SHADER = """
-#version 410 core
-in vec2 v_uv;
-out vec4 frag_color;
-
-uniform sampler2D u_scene_tex;
-uniform vec2      u_resolution;
-uniform float     u_time;
-uniform int       u_shatter_active;
-
-uniform vec2      u_impact_pos;
-uniform float     u_impact_count;
-uniform float     u_concussion_flash;
-uniform float     u_impact_seed;
-
-float hash11(float p) {
-    p = fract(p * 0.1031);
-    p *= p + 33.33;
-    p *= p + p;
-    return fract(p);
-}
-
-vec2 hash22(vec2 p) {
-    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.xx + p3.yz) * p3.zy);
-}
-
-float noise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    return mix(
-        mix(hash11(dot(i + vec2(0.0, 0.0), vec2(12.7, 31.1))),
-            hash11(dot(i + vec2(1.0, 0.0), vec2(12.7, 31.1))), u.x),
-        mix(hash11(dot(i + vec2(0.0, 1.0), vec2(12.7, 31.1))),
-            hash11(dot(i + vec2(1.0, 1.0), vec2(12.7, 31.1))), u.x),
-        u.y
-    );
-}
-
-float fbm(vec2 p) {
-    float v = 0.0;
-    float a = 0.5;
-    mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-    for (int i = 0; i < 4; ++i) {
-        v += a * noise(p);
-        p = rot * p * 2.15 + vec2(1.2, 4.3);
-        a *= 0.5;
-    }
-    return v;
-}
-
-void main() {
-    vec2 frag_coord = v_uv * u_resolution;
-
-    if (u_shatter_active == 0) {
-        frag_color = texture(u_scene_tex, v_uv);
-        return;
-    }
-
-    vec2 d_vec = frag_coord - u_impact_pos;
-    float base_dist = length(d_vec);
-
-    vec2 domain_warp = vec2(
-        fbm(d_vec * 0.012 + vec2(u_impact_seed, 1.7)),
-        fbm(d_vec * 0.012 + vec2(3.9, u_impact_seed * 0.8))
-    ) - 0.5;
-
-    vec2 warped_d = d_vec + domain_warp * (base_dist * 0.75 + 45.0);
-    float dist = length(warped_d);
-    float angle = atan(warped_d.y, warped_d.x);
-
-    float angle_noise = fbm(vec2(angle * 4.0, dist * 0.04) + u_impact_seed);
-    float jagged_angle = angle + (angle_noise - 0.5) * 0.85;
-
-    float ring_jitter = hash11(floor(dist * 0.05) + u_impact_seed) * 0.6;
-    float ring_id = floor(log2(max(dist, 6.0) / 7.0) * (2.6 + ring_jitter));
-
-    float sector_rnd = hash11(ring_id * 17.3 + u_impact_seed);
-    float sector_count = floor(8.0 + sector_rnd * 16.0);
-    float sector_id = floor((jagged_angle + 3.14159) / (6.28318 / sector_count));
-
-    vec2 shard_id = vec2(ring_id, sector_id) + vec2(u_impact_seed * 0.1);
-    vec2 shard_rnd = hash22(shard_id);
-    vec2 shard_rnd2 = hash22(shard_id + vec2(37.2, 19.4));
-
-    float tilt_intensity = clamp(240.0 / (dist + 25.0), 0.0, 1.4);
-    vec2 tilt_dir = (shard_rnd - 0.5) * 2.0;
-    vec3 shard_normal = normalize(vec3(tilt_dir * tilt_intensity * 0.65, 1.0));
-
-    vec2 shard_shift = (shard_rnd2 - 0.5) * clamp(180.0 / (dist + 30.0), 0.0, 1.0) * 14.0;
-
-    float angle_cell = fract((jagged_angle + 3.14159) / (6.28318 / sector_count)) - 0.5;
-    float dist_angular = abs(angle_cell) * (6.28318 / sector_count) * dist;
-    float ring_cell = fract(log2(max(dist, 6.0) / 7.0) * (2.6 + ring_jitter)) - 0.5;
-    float dist_radial = abs(ring_cell) * (22.0 + shard_rnd.x * 12.0);
-    float dist_crack = min(dist_angular, dist_radial);
-
-    float micro_spider = abs(fbm(warped_d * 0.08 + u_impact_seed) - 0.5);
-    dist_crack = min(dist_crack, smoothstep(0.015, 0.0, micro_spider) * 8.0 + (1.0 - smoothstep(0.015, 0.0, micro_spider)) * dist_crack);
-
-    vec2 refraction_offset = (shard_normal.xy * 38.0 + shard_shift) * clamp(260.0 / (dist + 35.0), 0.0, 1.0);
-    float dispersion = 1.0 + clamp(180.0 / (dist + 15.0), 0.0, 1.0) * (0.045 + shard_rnd.y * 0.035);
-
-    vec2 uv_r = v_uv + (refraction_offset * dispersion) / u_resolution;
-    vec2 uv_g = v_uv + (refraction_offset) / u_resolution;
-    vec2 uv_b = v_uv + (refraction_offset / dispersion) / u_resolution;
-
-    float r_sample = texture(u_scene_tex, uv_r).r;
-    float g_sample = texture(u_scene_tex, uv_g).g;
-    float b_sample = texture(u_scene_tex, uv_b).b;
-    vec3 scene_color = vec3(r_sample, g_sample, b_sample);
-
-    vec3 light_dir = normalize(vec3(0.3, -0.7, 0.65));
-    vec3 view_dir  = vec3(0.0, 0.0, 1.0);
-    vec3 half_vec  = normalize(light_dir + view_dir);
-
-    float spec = pow(max(dot(shard_normal, half_vec), 0.0), 28.0) * (0.4 + shard_rnd.x * 0.6);
-    float crack_gleam = smoothstep(2.4, 0.2, dist_crack) * 2.2;
-    float drop_shadow = smoothstep(0.0, 5.5, dist_crack);
-
-    scene_color = scene_color * (0.55 + 0.45 * drop_shadow) + vec3(spec * 0.75) + vec3(crack_gleam);
-
-    float frost_radius = 26.0 + u_impact_count * 5.0;
-    float frost_noise = noise(warped_d * 0.6);
-    float frost = smoothstep(frost_radius + 15.0, frost_radius - 8.0, dist) * step(0.35, frost_noise);
-    scene_color = mix(scene_color, vec3(0.92, 0.95, 0.98), frost * 0.85);
-
-    float dx = abs(frag_coord.x - u_impact_pos.x);
-    float dy = abs(frag_coord.y - u_impact_pos.y);
-
-    float col_cluster = floor(frag_coord.x / (1.0 + floor(hash11(floor(frag_coord.x * 0.2) + u_impact_seed) * 5.0)));
-    float is_driver_col = step(0.978, hash11(col_cluster * 173.2 + u_impact_seed));
-    float line_reach = step(dx, 340.0 + u_impact_count * 130.0);
-
-    if (is_driver_col * line_reach > 0.5) {
-        float col_type = hash11(col_cluster * 39.7);
-        vec3 fault_color;
-        if (col_type < 0.22) fault_color = vec3(0.1, 1.0, 0.25);
-        else if (col_type < 0.44) fault_color = vec3(1.0, 0.02, 0.85);
-        else if (col_type < 0.66) fault_color = vec3(0.0, 0.9, 1.0);
-        else if (col_type < 0.82) fault_color = vec3(1.0, 0.92, 0.2);
-        else if (col_type < 0.92) fault_color = vec3(1.0);
-        else fault_color = vec3(0.0);
-
-        float col_flicker = 0.85 + 0.15 * sin(u_time * 24.0 + col_cluster);
-        scene_color = mix(scene_color, fault_color * col_flicker, 0.92);
-    }
-
-    float row_group = floor(frag_coord.y / (4.0 + floor(hash11(floor(frag_coord.y * 0.1) + u_impact_seed) * 8.0)));
-    float is_row_glitch = step(0.972, hash11(row_group * 91.7 + floor(u_time * 16.0))) * step(dy, 220.0);
-    if (is_row_glitch > 0.5) {
-        float jitter_shift = (hash11(row_group + u_time) - 0.5) * 45.0;
-        vec2 glitch_uv = vec2(v_uv.x + jitter_shift / u_resolution.x, v_uv.y);
-        scene_color = texture(u_scene_tex, glitch_uv).rgb * 0.7;
-    }
-
-    float leak_noise = fbm(warped_d * 0.07 + u_impact_seed * 2.1) * 45.0;
-    float leak_radius = 28.0 + u_impact_count * 16.0;
-    float leak_dist = dist + leak_noise;
-
-    float ink_bleed = smoothstep(leak_radius + 8.0, leak_radius - 2.0, leak_dist);
-    vec3 rainbow_sheen = 0.5 + 0.5 * cos(leak_dist * 0.5 + vec3(0.0, 2.1, 4.2));
-    float edge_stress = smoothstep(leak_radius + 18.0, leak_radius + 4.0, leak_dist) * (1.0 - ink_bleed);
-
-    scene_color = mix(scene_color, rainbow_sheen, edge_stress * 0.85);
-    scene_color = mix(scene_color, vec3(0.015, 0.02, 0.03), ink_bleed * 0.98);
-
-    float hole_radius = 11.0 + u_impact_count * 4.0;
-    float void_hole = smoothstep(hole_radius + 3.0, hole_radius, dist);
-    scene_color = mix(scene_color, vec3(0.0), void_hole);
-
-    if (u_concussion_flash > 0.001) {
-        scene_color += vec3(0.95, 1.0, 0.90) * u_concussion_flash;
-    }
-
-    frag_color = vec4(scene_color, 1.0);
-}
-"""
 
 # Visual Presentation Layer
 
@@ -277,8 +84,8 @@ class WindowAnimationOverlay(QOpenGLWidget):
         GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
         GL.glClearColor(0.0, 0.0, 0.0, 0.0)
 
-        vertex_shader   = shaders.compileShader(SHATTER_VERTEX_SHADER, GL.GL_VERTEX_SHADER)
-        fragment_shader = shaders.compileShader(SHATTER_FRAGMENT_SHADER, GL.GL_FRAGMENT_SHADER)
+        vertex_shader   = shaders.compileShader(Constants.SHATTER_VERTEX_SHADER, GL.GL_VERTEX_SHADER)
+        fragment_shader = shaders.compileShader(Constants.SHATTER_FRAGMENT_SHADER, GL.GL_FRAGMENT_SHADER)
         self.shader_program = shaders.compileProgram(vertex_shader, fragment_shader)
 
         quad_vertices = numpy.array([
@@ -412,7 +219,6 @@ class WindowAnimator(QObject):
 
         self.setup_animation_handles()
         self.setup_idle_watchdog()
-        self.setup_flash_timer()
 
         self.target_window.installEventFilter(self)
 
@@ -421,6 +227,14 @@ class WindowAnimator(QObject):
     # Setup
 
     def setup_animation_handles(self) -> None:
+        self.concussion_flash_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "concussion_flash",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_concussion_flash_changed
+        )
+
         self.rotation_x_handle = LoomEngine.ui_engine.bind(
             owner      = self,
             name       = "window_rotation_x",
@@ -481,14 +295,6 @@ class WindowAnimator(QObject):
             interval    = 80,
             callback    = self.evaluate_animation_idle_state,
             single_shot = True,
-            parent      = self
-        )
-
-    def setup_flash_timer(self) -> None:
-        self.flash_decay_timer = Timing.Timer(
-            interval    = 25,
-            callback    = self.process_flash_decay_step,
-            single_shot = False,
             parent      = self
         )
 
@@ -613,6 +419,10 @@ class WindowAnimator(QObject):
 
         self.transformed.emit()
 
+    def on_concussion_flash_changed(self, value: float) -> None:
+        self.concussion_flash = float(value)
+        self.overlay.update()
+
     def reset(
             self,
             duration_ms: int = 250
@@ -671,18 +481,14 @@ class WindowAnimator(QObject):
             easing_function = LoomEngine.Easing.bouncy
         )
 
-        if not self.flash_decay_timer.isActive():
-            self.flash_decay_timer.start()
+        self.concussion_flash_handle.play_curve(
+            keyframes                  = [(0.0, 1.0), (1.0, 0.0)],
+            duration_ms                = 240,
+            easing_function            = LoomEngine.Easing.ease_out_quad,
+            multiply_duration_by_speed = False,
+            snap_to_start              = True
+        )
 
-        self.overlay.update()
-
-    def process_flash_decay_step(self) -> None:
-        if self.concussion_flash <= 0.0:
-            self.flash_decay_timer.stop()
-
-            return
-
-        self.concussion_flash = max(0.0, self.concussion_flash - 0.08)
         self.overlay.update()
 
     # Corrupt Glitch Collapse
@@ -807,6 +613,8 @@ class WindowAnimator(QObject):
             callback = self.collapse_finished_callback
             self.collapse_finished_callback = None
             callback()
+
+        self.shake_timer_handle.stop()
 
     # Static Registry
 

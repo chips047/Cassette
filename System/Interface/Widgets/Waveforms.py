@@ -42,7 +42,12 @@ from System.Common import (
 )
 
 from System.Interface           import Timing
-from System.Interface.Animation import LoomEngine
+
+from System.Interface.Animation import (
+    Lifecycle,
+    LoomEngine
+)
+
 from System.Interface.Widgets   import (
     WaveMode,
     PulseStatusWidget
@@ -57,25 +62,21 @@ def create_waveform_polygon_path(
         height_px:          float
     ) -> QPainterPath:
 
-    sample_count = top_coordinates.size
-    polygon      = QPolygonF()
+    sample_count = len(top_coordinates)
 
-    x_step_px = float(width_px) / float(sample_count)
+    if sample_count == 0:
+        return QPainterPath()
 
-    for index in range(sample_count):
-        x_coordinate_px = index * x_step_px
-        y_coordinate_px = float(numpy.clip(top_coordinates[index], 0.0, height_px))
+    x_step_px    = float(width_px) / float(sample_count)
+    x_positions  = (numpy.arange(sample_count, dtype = numpy.float32) * x_step_px)
+    y_top        = numpy.clip(top_coordinates.astype(numpy.float32),    0.0, float(height_px))
+    y_bottom     = numpy.clip(bottom_coordinates.astype(numpy.float32), 0.0, float(height_px))
 
-        polygon.append(QPointF(x_coordinate_px, y_coordinate_px))
-
-    for index in range(sample_count - 1, -1, -1):
-        x_coordinate_px = index * x_step_px
-        y_coordinate_px = float(numpy.clip(bottom_coordinates[index], 0.0, height_px))
-
-        polygon.append(QPointF(x_coordinate_px, y_coordinate_px))
+    all_x = numpy.concatenate([x_positions, x_positions[::-1]])
+    all_y = numpy.concatenate([y_top, y_bottom[::-1]])
 
     path = QPainterPath()
-    path.addPolygon(polygon)
+    path.addPolygon(QPolygonF([QPointF(float(x), float(y)) for x, y in zip(all_x, all_y)]))
     path.closeSubpath()
 
     return path
@@ -339,7 +340,7 @@ class MiniWaveformPreview(QWidget):
 # Trimming Waveform Widget
 
 @Dev.track_ram
-class TrimmingWaveformWidget(QWidget):
+class TrimmingWaveformWidget(Lifecycle.LoomAnimationMixin, QWidget):
     regionChanged = pyqtSignal(float, float)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -389,6 +390,13 @@ class TrimmingWaveformWidget(QWidget):
             on_change  = self.on_property_update
         )
 
+        self.fade_sequence_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "fade_sequence",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE
+        )
+
     def on_property_update(self, value: object):
         self.update()
 
@@ -404,6 +412,7 @@ class TrimmingWaveformWidget(QWidget):
         self.waveform_opacity_handle.set_base(0.0)
         self.playback_position_handle.stop_targeting()
         self.playback_position_handle.set_base(0.0)
+        self.fade_sequence_handle.stop()
 
         self.pulse_status_widget.reset_contour()
         self.pulse_status_widget.transition_to_white(0)
@@ -425,6 +434,7 @@ class TrimmingWaveformWidget(QWidget):
             multiply_duration_by_speed = False
         )
 
+        self.fade_sequence_handle.stop()
         self.pulse_status_widget.reset_contour()
         self.pulse_status_widget.setGeometry(self.rect())
         self.pulse_status_widget.show()
@@ -446,6 +456,7 @@ class TrimmingWaveformWidget(QWidget):
             multiply_duration_by_speed = False
         )
 
+        self.fade_sequence_handle.stop()
         self.pulse_status_widget.setGeometry(self.rect())
         self.pulse_status_widget.show()
         self.pulse_status_widget.fade_in(100)
@@ -473,7 +484,10 @@ class TrimmingWaveformWidget(QWidget):
             duration_ms = 750
         )
 
-        QTimer.singleShot(500, self.begin_waveform_fade)
+        self.fade_sequence_handle.play_steps(
+            steps    = [(500, 1.0)],
+            finished = self.begin_waveform_fade
+        )
 
     def begin_waveform_fade(self) -> None:
         if not self.is_transitioning:
@@ -481,14 +495,13 @@ class TrimmingWaveformWidget(QWidget):
 
         self.pulse_status_widget.fade_out(duration_ms = 350)
 
-        self.waveform_opacity_handle.set_target(
-            value                      = 1.0,
-            duration_ms                = 300,
+        self.waveform_opacity_handle.play_curve(
+            keyframes                  = [(0.0, float(self.waveform_opacity_handle.value)), (1.0, 1.0)],
+            duration_ms                = 350,
             easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
+            multiply_duration_by_speed = False,
+            finished                   = self.complete_waveform_fade
         )
-
-        QTimer.singleShot(350, self.complete_waveform_fade)
 
     def complete_waveform_fade(self) -> None:
         self.is_loading       = False

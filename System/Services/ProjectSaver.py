@@ -62,34 +62,6 @@ def get_audio_duration_ms(file_path: str) -> int:
 
     return int(duration_sec * 1000)
 
-def get_metadata(file_path: str) -> tuple[str | None, str]:
-    command = [
-        Constants.FFPROBE_PATH,
-        "-v", "error",
-        "-show_entries", "format_tags=title,artist,TITLE,ARTIST",
-        "-of", "json",
-        file_path
-    ]
-
-    try:
-        result = Utils.run_hidden(command)
-
-        if result.returncode != 0:
-            return None, "Unknown Artist"
-
-        data = json.loads(result.stdout)
-        tags = data.get("format", {}).get("tags", {})
-
-        title  = tags.get("title") or tags.get("TITLE")
-        artist = tags.get("artist") or tags.get("ARTIST") or "Unknown Artist"
-
-        return title, artist
-
-    except Exception:
-        logger.error("Unable to get metadata from the audio.")
-
-        return None, "Unknown Artist"
-
 # Synchronized Dictionary
 
 class SyncedDict(dict):
@@ -1011,10 +983,7 @@ class Composition(BaseComposition):
 
     def update_bunch_of_glyphs(self, data: dict[int, dict]) -> None:
         self.glyphs.update(data)
-
-    def delete_bunch_of_glyphs(self, keys: list[int]) -> None:
-        self.glyphs.delete_keys(keys)
-
+    
     def glyph_absolute_range(
             self,
             glyph:        dict,

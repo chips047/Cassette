@@ -9,7 +9,9 @@ from dataclasses import dataclass
 from OpenGL import GL
 
 from System.Services import Player
-from . import Constants, Geometry
+from System.Common   import Constants
+
+from . import Geometry
 from .GLMesh import GLMesh
 
 IDENTITY_MATRIX_4 = numpy.eye(4, dtype = numpy.float32)
@@ -965,9 +967,7 @@ class LaptopCollection:
             if distance < 2.0:
                 if not laptop.booted:
                     laptop.booted = True
-                    return Constants.LAPTOP_TEXTS[0]
-
-                return Constants.LAPTOP_TEXTS[1]
+                    return random.choice(Constants.LAPTOP_TEXTS)
 
         return None
 
@@ -1033,9 +1033,6 @@ class CornerShadowCollection:
 
         layout    = [(0, 3), (1, 3), (2, 2), (3, 1)]
         self.mesh = GLMesh(numpy.array(collected_vertices, dtype = numpy.float32), layout)
-
-    def update(self, player_position: numpy.ndarray) -> None:
-        pass
 
     def draw(self) -> None:
         if self.mesh is not None:

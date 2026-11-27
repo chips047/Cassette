@@ -1,48 +1,47 @@
 from __future__ import annotations
 
-import os
 import json
 import math
 import numpy
 import random
 import struct
 
-from OpenGL import GL
+from OpenGL    import GL
 from OpenGL.GL import shaders
 
 from PyQt6.QtCore import (
     Qt,
     QRect,
     QPointF,
-    pyqtSignal
+    pyqtSignal,
+    QElapsedTimer
 )
 
 from PyQt6.QtGui import (
     QImage,
     QCursor,
     QVector3D,
+    QHideEvent,
     QMatrix4x4,
+    QShowEvent,
     QMouseEvent,
     QWheelEvent,
     QResizeEvent,
     QSurfaceFormat
 )
 
-from PyQt6.QtWidgets import QWidget
+from PyQt6.QtWidgets       import QWidget
 from PyQt6.QtOpenGLWidgets import QOpenGLWidget
 
 from System.Common import (
     Dev,
-    Utils,
-    Constants
+    Utils
 )
 
 from System.Services import (
     Player,
     Haptics
 )
-
-from System.Interface import Timing
 
 from System.Interface.Animation import (
     Lifecycle,
@@ -391,7 +390,6 @@ class PortalInstance:
         self.scale            = 0.0
         self.alpha            = 1.0
         self.time_offset      = time_offset
-        self.opening_progress = 0.0
         self.is_closing       = False
         self.closing_progress = 0.0
         self.mode             = 0
@@ -399,6 +397,118 @@ class PortalInstance:
         self.spin_speed       = 0.20
         self.spin_phase       = time_offset
         self.instability      = 0.0
+        self.target_suction   = -1.0
+
+        self.setup_handles()
+
+    # Setup
+
+    def setup_handles(self) -> None:
+        self.scale_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "portal_scale",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_scale_changed
+        )
+
+        self.suction_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "portal_suction",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_suction_changed
+        )
+
+        self.spin_speed_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "portal_spin_speed",
+            base_value = 0.20,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_spin_speed_changed
+        )
+
+        self.closing_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "portal_closing",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_closing_changed
+        )
+
+    # Callbacks
+
+    def on_scale_changed(self, value: float) -> None:
+        self.scale = float(value)
+
+    def on_suction_changed(self, value: float) -> None:
+        self.suction_power = float(value)
+
+    def on_spin_speed_changed(self, value: float) -> None:
+        self.spin_speed = float(value)
+
+    def on_closing_changed(self, value: float) -> None:
+        self.closing_progress = float(value)
+
+    # State Transitions
+
+    def start_open(self) -> None:
+        self.scale_handle.play_curve(
+            keyframes                  = [(0.0, 0.0), (1.0, 1.0)],
+            duration_ms                = 400,
+            easing_function            = LoomEngine.Easing.smooth,
+            multiply_duration_by_speed = False
+        )
+
+        self.spin_speed_handle.set_target(
+            value                      = 0.65,
+            duration_ms                = 850,
+            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            multiply_duration_by_speed = False
+        )
+
+    def set_target_suction(self, target_suction: float) -> None:
+        if self.target_suction == target_suction:
+            return
+
+        self.target_suction = target_suction
+
+        self.suction_handle.set_target(
+            value                      = target_suction,
+            duration_ms                = 1200,
+            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            multiply_duration_by_speed = False
+        )
+
+    def start_close(self, on_finished: object) -> None:
+        self.is_closing = True
+        self.scale_handle.stop()
+        self.suction_handle.stop()
+
+        self.closing_handle.play_curve(
+            keyframes                  = [(0.0, 0.0), (1.0, 1.0)],
+            duration_ms                = 460,
+            easing_function            = LoomEngine.Easing.linear,
+            multiply_duration_by_speed = False,
+            finished                   = on_finished
+        )
+
+        self.scale_handle.play_curve(
+            keyframes                  = [(0.0, float(self.scale)), (1.0, 0.0)],
+            duration_ms                = 460,
+            easing_function            = LoomEngine.Easing.ease_in_quad,
+            multiply_duration_by_speed = False
+        )
+
+        self.suction_handle.set_target(
+            value                      = 0.0,
+            duration_ms                = 400,
+            easing_function            = LoomEngine.Easing.ease_out_quad,
+            multiply_duration_by_speed = False
+        )
+
+    def cleanup(self) -> None:
+        LoomEngine.ui_engine.unbind_owner(self)
 
 # Portal Gun Overlay Widget
 
@@ -409,30 +519,31 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
 
-        self.gun_position_x               = 0.0
-        self.gun_position_y               = -200.0
-        self.gun_velocity_x               = 0.0
-        self.gun_velocity_y               = 0.0
-        self.recoil_offset_x              = 0.0
-        self.recoil_offset_y              = 0.0
+        self.gun_position_x                = 0.0
+        self.gun_position_y                = -200.0
+        self.gun_velocity_x                = 0.0
+        self.gun_velocity_y                = 0.0
+        self.recoil_offset_x               = 0.0
+        self.recoil_offset_y               = 0.0
 
-        self.gun_rotation_x               = 0.0
-        self.gun_rotation_y               = 0.0
-        self.gun_rotation_z               = 0.0
+        self.gun_rotation_x                = 0.0
+        self.gun_rotation_y                = 0.0
+        self.gun_rotation_z                = 0.0
 
-        self.angular_velocity_x           = 0.0
-        self.angular_velocity_y           = 0.0
-        self.angular_velocity_z           = 0.0
+        self.angular_velocity_x            = 0.0
+        self.angular_velocity_y            = 0.0
+        self.angular_velocity_z            = 0.0
 
-        self.gun_is_falling               = True
-        self.gun_is_equipped              = False
-        self.gun_is_resting               = False
+        self.gun_is_falling                = True
+        self.gun_is_equipped               = False
+        self.gun_is_resting                = False
 
-        self.drop_played                  = False
+        self.drop_played                   = False
 
         self.portals: list[PortalInstance]         = []
         self.closing_portal: PortalInstance | None = None
         self.portal_time                           = 0.0
+        self.delta_seconds                         = 0.016
         self.is_capturing_scene                    = False
 
         self.merger_in_progress                    = False
@@ -443,41 +554,43 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.merger_center_x                       = 0.0
         self.merger_center_y                       = 0.0
 
-        self.clean_scene_array: numpy.ndarray | None      = None
-        self.damage_array: numpy.ndarray | None           = None
-        self.has_damage                            = False
-        self.transfer_step_accumulator             = 0
+        self.clean_scene_array: numpy.ndarray | None = None
+        self.damage_array:      numpy.ndarray | None = None
+        self.has_damage                              = False
+        self.transfer_timer_seconds                  = 0.0
 
-        self.projectile_active            = False
-        self.projectile_start             = QPointF()
-        self.projectile_end               = QPointF()
-        self.projectile_progress          = 0.0
-        self.projectile_hits_glass        = False
+        self.projectile_active             = False
+        self.projectile_start              = QPointF()
+        self.projectile_end                = QPointF()
+        self.projectile_progress           = 0.0
+        self.projectile_hits_glass         = False
 
-        self.muzzle_flash_alpha           = 0.0
-        self.bulb_glow_pulse              = 1.0
+        self.muzzle_flash_alpha            = 0.0
+        self.bulb_glow_pulse               = 1.0
 
         self.gun_mesh_vertex_array_object  = None
         self.gun_mesh_vertex_buffer_object = None
-        self.gun_vertex_count             = 0
+        self.gun_vertex_count              = 0
 
-        self.quad_vertex_array_object     = None
-        self.quad_vertex_buffer_object    = None
+        self.quad_vertex_array_object      = None
+        self.quad_vertex_buffer_object     = None
 
-        self.beam_vertex_array_object     = None
-        self.beam_vertex_buffer_object    = None
+        self.beam_vertex_array_object      = None
+        self.beam_vertex_buffer_object     = None
 
-        self.portal_shader                = None
-        self.damage_shader                = None
-        self.gun_shader                   = None
-        self.beam_shader                  = None
+        self.portal_shader                 = None
+        self.damage_shader                 = None
+        self.gun_shader                    = None
+        self.beam_shader                   = None
 
-        self.scene_texture_id             = None
-        self.damage_texture_id            = None
+        self.scene_texture_id              = None
+        self.damage_texture_id             = None
 
         self.setup_surface_format()
+        self.setup_simulation_handles()
         self.setup_widget_properties()
-        self.setup_simulation_timer()
+
+        self.destroyed.connect(self.clear_all_portals)
 
     # Setup Methods
 
@@ -498,19 +611,89 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
-        parent_rect = self.parentWidget().rect() if self.parentWidget() else QRect(0, 0, 1000, 640)
-        self.setGeometry(parent_rect)
+        parent_rectangle = self.parentWidget().rect() if self.parentWidget() else QRect(0, 0, 1000, 640)
+        self.setGeometry(parent_rectangle)
         self.show()
         self.raise_()
 
-    def setup_simulation_timer(self) -> None:
-        self.timer = Timing.Timer(
-            interval    = Constants.FPS_60,
-            callback    = self.advance_simulation_step,
-            parent      = self,
-            fps_managed = True,
-            auto_start  = True
+    def setup_simulation_handles(self) -> None:
+        self.simulation_connected = False
+        self.simulation_stopwatch = QElapsedTimer()
+        self.simulation_stopwatch.start()
+
+        self.projectile_progress_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "portal_projectile_progress",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_projectile_progress_changed
         )
+
+        self.muzzle_flash_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "portal_muzzle_flash",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_muzzle_flash_changed
+        )
+
+        self.merger_progress_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "portal_merger_progress",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_merger_progress_changed
+        )
+
+    # Animation Callbacks
+
+    def on_projectile_progress_changed(self, value: float) -> None:
+        self.projectile_progress = float(value)
+
+    def on_muzzle_flash_changed(self, value: float) -> None:
+        self.muzzle_flash_alpha = float(value)
+
+    def on_merger_progress_changed(self, value: float) -> None:
+        self.merger_progress = float(value)
+
+    def clear_all_portals(self) -> None:
+        for portal in self.portals:
+            portal.cleanup()
+
+        self.portals.clear()
+
+        if self.closing_portal is not None:
+            self.closing_portal.cleanup()
+            self.closing_portal = None
+
+    def finish_closing_portal(self) -> None:
+        if self.closing_portal is None:
+            return
+
+        self.closing_portal.cleanup()
+        self.closing_portal = None
+
+    def finish_projectile_flight(self) -> None:
+        self.projectile_active = False
+        self.on_projectile_impact()
+
+    # Lifecycle Events
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+
+        self.simulation_stopwatch.restart()
+
+        if not self.simulation_connected:
+            LoomEngine.ui_engine.updated.connect(self.advance_simulation_step)
+            self.simulation_connected = True
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        super().hideEvent(event)
+
+        if self.simulation_connected:
+            LoomEngine.ui_engine.updated.disconnect(self.advance_simulation_step)
+            self.simulation_connected = False
 
     # OpenGL Initialization
 
@@ -535,7 +718,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         beam_fragment_shader   = shaders.compileShader(BEAM_FRAGMENT_SHADER, GL.GL_FRAGMENT_SHADER)
         self.beam_shader       = shaders.compileProgram(beam_vertex_shader, beam_fragment_shader)
 
-        self.scene_texture_id  = GL.glGenTextures(1)
+        self.scene_texture_id = GL.glGenTextures(1)
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.scene_texture_id)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
@@ -597,7 +780,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         GL.glBindVertexArray(0)
 
     def setup_gun_mesh_buffers(self, vertex_data: numpy.ndarray) -> None:
-        flat_data = vertex_data.flatten()
+        flat_data             = vertex_data.flatten()
         self.gun_vertex_count = len(vertex_data)
 
         self.gun_mesh_vertex_array_object  = GL.glGenVertexArrays(1)
@@ -632,7 +815,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             file_bytes = file_handle.read()
 
         json_length   = struct.unpack("<I", file_bytes[12:16])[0]
-        parsed_json   = json.loads(file_bytes[20:20 + json_length].decode("utf-8"))
+        parsed_json   = json.loads(file_bytes[20 : 20 + json_length].decode("utf-8"))
 
         binary_offset = 20 + json_length + 8
         binary_data   = file_bytes[binary_offset:]
@@ -679,7 +862,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             result = numpy.empty((count, dimensions), dtype = component_type)
 
             for step_index in range(count):
-                start_byte = offset + step_index * stride
+                start_byte         = offset + step_index * stride
                 result[step_index] = numpy.frombuffer(binary_data[start_byte : start_byte + element_size], dtype = component_type)
 
             return result
@@ -707,15 +890,15 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                         normals = normals[indices]
 
                 if normals is None:
-                    triangle_count = len(positions) // 3
-                    triangles      = positions[: triangle_count * 3].reshape(-1, 3, 3)
-                    edge_one       = triangles[:, 1] - triangles[:, 0]
-                    edge_two       = triangles[:, 2] - triangles[:, 0]
-                    face_normals   = numpy.cross(edge_one, edge_two)
-                    lengths        = numpy.linalg.norm(face_normals, axis = 1, keepdims = True)
+                    triangle_count        = len(positions) // 3
+                    triangles             = positions[: triangle_count * 3].reshape(-1, 3, 3)
+                    edge_one              = triangles[:, 1] - triangles[:, 0]
+                    edge_two              = triangles[:, 2] - triangles[:, 0]
+                    face_normals          = numpy.cross(edge_one, edge_two)
+                    lengths               = numpy.linalg.norm(face_normals, axis = 1, keepdims = True)
                     lengths[lengths == 0] = 1.0
-                    face_normals   = face_normals / lengths
-                    normals        = numpy.repeat(face_normals, 3, axis = 0)
+                    face_normals          = face_normals / lengths
+                    normals               = numpy.repeat(face_normals, 3, axis = 0)
 
                 material_index = primitive.get("material", 0)
                 materials_list = parsed_json.get("materials", [])
@@ -726,11 +909,11 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                 base_color                             = physically_based_rendering_information.get("baseColorFactor", [0.86, 0.86, 0.88, 1.0])[:3]
 
                 is_glow = (
-                    "fluid" in material_name or
+                    "fluid"  in material_name or
                     "liquid" in material_name or
-                    "green" in material_name or
-                    "bulb" in material_name or
-                    "glass" in material_name
+                    "green"  in material_name or
+                    "bulb"   in material_name or
+                    "glass"  in material_name
                 )
 
                 if is_glow or (base_color[1] > 0.65 and base_color[0] < 0.4):
@@ -889,17 +1072,17 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         if carve_radius_px < 6:
             return
 
-        source_min_x = max(0, source_center_x - carve_radius_px)
-        source_max_x = min(width_px, source_center_x + carve_radius_px)
-        source_min_y = max(0, source_center_y - carve_radius_px)
-        source_max_y = min(height_px, source_center_y + carve_radius_px)
+        source_minimum_x = max(0, source_center_x - carve_radius_px)
+        source_maximum_x = min(width_px, source_center_x + carve_radius_px)
+        source_minimum_y = max(0, source_center_y - carve_radius_px)
+        source_maximum_y = min(height_px, source_center_y + carve_radius_px)
 
-        if source_max_x <= source_min_x or source_max_y <= source_min_y:
+        if source_maximum_x <= source_minimum_x or source_maximum_y <= source_minimum_y:
             return
 
         grid_y, grid_x = numpy.ogrid[
-            source_min_y - source_center_y : source_max_y - source_center_y,
-            source_min_x - source_center_x : source_max_x - source_center_x
+            source_minimum_y - source_center_y : source_maximum_y - source_center_y,
+            source_minimum_x - source_center_x : source_maximum_x - source_center_x
         ]
 
         distance_squared = grid_x * grid_x + grid_y * grid_y
@@ -909,43 +1092,43 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         if not numpy.any(inside_mask):
             return
 
-        source_damage_slice = self.damage_array[source_min_y : source_max_y, source_min_x : source_max_x]
-        source_clean_slice  = self.clean_scene_array[source_min_y : source_max_y, source_min_x : source_max_x]
+        source_damage_slice = self.damage_array[source_minimum_y : source_maximum_y, source_minimum_x : source_maximum_x]
+        source_clean_slice  = self.clean_scene_array[source_minimum_y : source_maximum_y, source_minimum_x : source_maximum_x]
 
         stolen_matter_sample = source_clean_slice[inside_mask].copy()
 
-        normalized_dist = numpy.sqrt(distance_squared[inside_mask]) / float(carve_radius_px)
-        void_alpha      = numpy.clip((1.0 - normalized_dist * 0.95) * 255.0, 0, 255).astype(numpy.uint8)
+        normalized_distance = numpy.sqrt(distance_squared[inside_mask]) / float(carve_radius_px)
+        void_alpha          = numpy.clip((1.0 - normalized_distance * 0.95) * 255.0, 0, 255).astype(numpy.uint8)
 
         source_damage_slice[inside_mask, 0] = numpy.clip(source_damage_slice[inside_mask, 0] * 0.92 + 2, 0, 255).astype(numpy.uint8)
         source_damage_slice[inside_mask, 1] = numpy.clip(source_damage_slice[inside_mask, 1] * 0.92 + 8, 0, 255).astype(numpy.uint8)
         source_damage_slice[inside_mask, 2] = numpy.clip(source_damage_slice[inside_mask, 2] * 0.92 + 3, 0, 255).astype(numpy.uint8)
         source_damage_slice[inside_mask, 3] = numpy.maximum(source_damage_slice[inside_mask, 3], void_alpha)
 
-        event_horizon_core = distance_squared <= (radius_squared * 0.22)
+        event_horizon_core                       = distance_squared <= (radius_squared * 0.22)
         source_damage_slice[event_horizon_core, 0:3] = 0
         source_damage_slice[event_horizon_core, 3]   = 255
 
-        self.update_damage_texture_region(source_min_x, source_min_y, source_max_x, source_max_y)
+        self.update_damage_texture_region(source_minimum_x, source_minimum_y, source_maximum_x, source_maximum_y)
 
-        target_min_x = max(0, target_center_x - carve_radius_px)
-        target_max_x = min(width_px, target_center_x + carve_radius_px)
-        target_min_y = max(0, target_center_y - carve_radius_px)
-        target_max_y = min(height_px, target_center_y + carve_radius_px)
+        target_minimum_x = max(0, target_center_x - carve_radius_px)
+        target_maximum_x = min(width_px, target_center_x + carve_radius_px)
+        target_minimum_y = max(0, target_center_y - carve_radius_px)
+        target_maximum_y = min(height_px, target_center_y + carve_radius_px)
 
-        if target_max_x <= target_min_x or target_max_y <= target_min_y:
+        if target_maximum_x <= target_minimum_x or target_maximum_y <= target_minimum_y:
             self.has_damage = True
             return
 
-        target_damage_slice = self.damage_array[target_min_y : target_max_y, target_min_x : target_max_x]
+        target_damage_slice = self.damage_array[target_minimum_y : target_maximum_y, target_minimum_x : target_maximum_x]
 
         target_grid_y, target_grid_x = numpy.ogrid[
-            target_min_y - target_center_y : target_max_y - target_center_y,
-            target_min_x - target_center_x : target_max_x - target_center_x
+            target_minimum_y - target_center_y : target_maximum_y - target_center_y,
+            target_minimum_x - target_center_x : target_maximum_x - target_center_x
         ]
 
-        target_dist_sq = target_grid_x * target_grid_x + target_grid_y * target_grid_y
-        target_mask    = target_dist_sq <= radius_squared
+        target_distance_squared = target_grid_x * target_grid_x + target_grid_y * target_grid_y
+        target_mask             = target_distance_squared <= radius_squared
 
         matching_elements = min(len(stolen_matter_sample), numpy.count_nonzero(target_mask))
 
@@ -973,7 +1156,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                 220
             )
 
-            self.update_damage_texture_region(target_min_x, target_min_y, target_max_x, target_max_y)
+            self.update_damage_texture_region(target_minimum_x, target_minimum_y, target_maximum_x, target_maximum_y)
 
         self.has_damage = True
 
@@ -1001,46 +1184,38 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.gun_is_equipped    = False
 
     def advance_simulation_step(self) -> None:
-        self.portal_time    += 0.016
+        delta_seconds      = min(0.05, max(0.001, float(self.simulation_stopwatch.restart()) / 1000.0))
+        frame_ratio        = min(2.5, delta_seconds * 60.0)
+        self.delta_seconds = delta_seconds
+
+        self.portal_time    += delta_seconds
         self.bulb_glow_pulse = 0.85 + 0.35 * math.sin(self.portal_time * 6.0)
 
         if self.gun_is_falling:
-            self.process_gun_fall_physics()
+            self.process_gun_fall_physics(frame_ratio)
 
         elif self.gun_is_equipped:
-            self.process_equipped_physics()
+            self.process_equipped_physics(frame_ratio)
 
         if self.merger_in_progress:
-            self.advance_merger_simulation_step()
+            self.advance_merger_simulation_step(delta_seconds)
 
         else:
+            target_suction = 1.0 if len(self.portals) >= 2 else 0.20
+
             for portal in self.portals:
-                portal.opening_progress = min(1.0, portal.opening_progress + 0.016)
-                progress_eased         = portal.opening_progress * portal.opening_progress * (3.0 - 2.0 * portal.opening_progress)
-                portal.scale           = progress_eased
+                portal.set_target_suction(target_suction)
+                portal.spin_phase += delta_seconds * portal.spin_speed
 
-                target_suction_power   = 1.0 if len(self.portals) >= 2 else 0.20
-                portal.suction_power  += (target_suction_power - portal.suction_power) * 0.012
+            self.transfer_timer_seconds += delta_seconds
 
-                target_spin_speed      = 0.65
-                portal.spin_speed     += (target_spin_speed - portal.spin_speed) * 0.018
-                portal.spin_phase     += 0.016 * portal.spin_speed
-
-            self.transfer_step_accumulator += 1
-
-            if self.transfer_step_accumulator >= 3:
-                self.transfer_step_accumulator = 0
+            if self.transfer_timer_seconds >= 0.048:
+                self.transfer_timer_seconds = 0.0
                 self.process_matter_transfer()
 
         if self.closing_portal is not None:
-            self.closing_portal.closing_progress += 0.035
-            progress_factor = self.closing_portal.closing_progress
-            self.closing_portal.scale = max(0.0, 1.0 - progress_factor ** 2.2)
-            self.closing_portal.suction_power = max(0.0, self.closing_portal.suction_power - 0.04)
-            self.closing_portal.spin_phase += 0.016 * (self.closing_portal.spin_speed * (1.0 + progress_factor * 2.0))
-
-            if self.closing_portal.closing_progress >= 1.0:
-                self.closing_portal = None
+            closing_speed_multiplier        = 1.0 + self.closing_portal.closing_progress * 2.0
+            self.closing_portal.spin_phase += delta_seconds * (self.closing_portal.spin_speed * closing_speed_multiplier)
 
         if len(self.portals) == 2:
             self.portals[0].mode = 1
@@ -1049,21 +1224,9 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         elif len(self.portals) == 1:
             self.portals[0].mode = 0
 
-        if self.projectile_active:
-            self.projectile_progress += 0.22
-
-            if self.projectile_progress >= 1.0:
-                self.projectile_active = False
-                self.on_projectile_impact()
-
-        if self.muzzle_flash_alpha > 0.0:
-            self.muzzle_flash_alpha = max(0.0, self.muzzle_flash_alpha - 0.14)
-
         self.update()
 
-    def advance_merger_simulation_step(self) -> None:
-        self.merger_progress += 0.019
-
+    def advance_merger_simulation_step(self, delta_seconds: float) -> None:
         if self.merger_primary_portal is None:
             self.merger_in_progress = False
             return
@@ -1083,13 +1246,13 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             0.0
         )
 
-        self.merger_primary_portal.scale        = min(1.85, 1.0 + self.merger_progress * 0.9)
+        self.merger_primary_portal.scale         = min(1.85, 1.0 + self.merger_progress * 0.9)
         self.merger_primary_portal.suction_power = min(1.9, 1.0 + self.merger_progress * 1.2)
         self.merger_primary_portal.spin_speed    = 0.65 + self.merger_progress * 2.8
-        self.merger_primary_portal.spin_phase   += 0.016 * self.merger_primary_portal.spin_speed
+        self.merger_primary_portal.spin_phase   += delta_seconds * self.merger_primary_portal.spin_speed
         self.merger_primary_portal.instability   = self.merger_progress
 
-        shake_amplitude = self.merger_progress * 14.0
+        shake_amplitude      = self.merger_progress * 14.0
         self.recoil_offset_x = float(random.uniform(-shake_amplitude, shake_amplitude))
         self.recoil_offset_y = float(random.uniform(-shake_amplitude, shake_amplitude))
 
@@ -1107,51 +1270,49 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                 LoomEngine.Easing.ease_out_cubic
             )
 
-        if self.merger_progress >= 1.0:
-            self.detonate_portal_collision()
-
     def detonate_portal_collision(self) -> None:
-        self.merger_in_progress = False
+        self.merger_in_progress    = False
+        self.merger_primary_portal = None
+
         detonation_x = self.merger_center_x
         detonation_y = self.merger_center_y
 
-        self.portals.clear()
-        self.closing_portal = None
+        self.clear_all_portals()
 
         if self.damage_array is not None:
             height_px, width_px, _ = self.damage_array.shape
             crater_radius_px       = 240
 
-            min_x = max(0, int(detonation_x) - crater_radius_px)
-            max_x = min(width_px, int(detonation_x) + crater_radius_px)
-            min_y = max(0, int(detonation_y) - crater_radius_px)
-            max_y = min(height_px, int(detonation_y) + crater_radius_px)
+            minimum_x = max(0, int(detonation_x) - crater_radius_px)
+            maximum_x = min(width_px, int(detonation_x) + crater_radius_px)
+            minimum_y = max(0, int(detonation_y) - crater_radius_px)
+            maximum_y = min(height_px, int(detonation_y) + crater_radius_px)
 
-            if max_x > min_x and max_y > min_y:
+            if maximum_x > minimum_x and maximum_y > minimum_y:
                 grid_y, grid_x = numpy.ogrid[
-                    min_y - int(detonation_y) : max_y - int(detonation_y),
-                    min_x - int(detonation_x) : max_x - int(detonation_x)
+                    minimum_y - int(detonation_y) : maximum_y - int(detonation_y),
+                    minimum_x - int(detonation_x) : maximum_x - int(detonation_x)
                 ]
 
-                distance_sq  = grid_x * grid_x + grid_y * grid_y
-                radius_sq    = float(crater_radius_px * crater_radius_px)
-                inside_blast = distance_sq <= radius_sq
+                distance_squared = grid_x * grid_x + grid_y * grid_y
+                radius_squared   = float(crater_radius_px * crater_radius_px)
+                inside_blast     = distance_squared <= radius_squared
 
-                damage_slice = self.damage_array[min_y : max_y, min_x : max_x]
-                normalized_r = numpy.sqrt(distance_sq[inside_blast]) / float(crater_radius_px)
+                damage_slice        = self.damage_array[minimum_y : maximum_y, minimum_x : maximum_x]
+                normalized_distance = numpy.sqrt(distance_squared[inside_blast]) / float(crater_radius_px)
 
-                burn_alpha   = numpy.clip((1.0 - normalized_r * 0.85) * 255.0, 0, 255).astype(numpy.uint8)
+                burn_alpha = numpy.clip((1.0 - normalized_distance * 0.85) * 255.0, 0, 255).astype(numpy.uint8)
 
                 damage_slice[inside_blast, 0] = numpy.clip(damage_slice[inside_blast, 0] * 0.5 + 2, 0, 255).astype(numpy.uint8)
                 damage_slice[inside_blast, 1] = numpy.clip(damage_slice[inside_blast, 1] * 0.5 + 8, 0, 255).astype(numpy.uint8)
                 damage_slice[inside_blast, 2] = numpy.clip(damage_slice[inside_blast, 2] * 0.5 + 3, 0, 255).astype(numpy.uint8)
                 damage_slice[inside_blast, 3] = numpy.maximum(damage_slice[inside_blast, 3], burn_alpha)
 
-                singularity_void = distance_sq <= (radius_sq * 0.28)
+                singularity_void                   = distance_squared <= (radius_squared * 0.28)
                 damage_slice[singularity_void, 0:3] = 0
                 damage_slice[singularity_void, 3]   = 255
 
-                self.update_damage_texture_region(min_x, min_y, max_x, max_y)
+                self.update_damage_texture_region(minimum_x, minimum_y, maximum_x, maximum_y)
                 self.has_damage = True
 
         animator = WindowAnimator.WindowAnimator.get(self.window())
@@ -1167,16 +1328,16 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.recoil_offset_y = 75.0
         self.gun_velocity_y += 18.0
 
-    def process_gun_fall_physics(self) -> None:
-        gravity = 1.03
-        self.gun_velocity_y += gravity
+    def process_gun_fall_physics(self, frame_ratio: float) -> None:
+        gravity              = 1.03
+        self.gun_velocity_y += gravity * frame_ratio
 
-        self.gun_position_x += self.gun_velocity_x
-        self.gun_position_y += self.gun_velocity_y
+        self.gun_position_x += self.gun_velocity_x * frame_ratio
+        self.gun_position_y += self.gun_velocity_y * frame_ratio
 
-        self.gun_rotation_x += self.angular_velocity_x
-        self.gun_rotation_y += self.angular_velocity_y
-        self.gun_rotation_z += self.angular_velocity_z
+        self.gun_rotation_x += self.angular_velocity_x * frame_ratio
+        self.gun_rotation_y += self.angular_velocity_y * frame_ratio
+        self.gun_rotation_z += self.angular_velocity_z * frame_ratio
 
         floor_level_px = float(self.height()) - 85.0
 
@@ -1184,8 +1345,8 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             self.gun_position_y = floor_level_px
 
             if abs(self.gun_velocity_y) > 2.0:
-                self.gun_velocity_y     = -self.gun_velocity_y * 0.40
-                self.gun_velocity_x    *= 0.60
+                self.gun_velocity_y  = -self.gun_velocity_y * 0.40
+                self.gun_velocity_x *= 0.60
 
                 self.angular_velocity_x = -self.angular_velocity_x * float(random.uniform(0.3, 0.6))
                 self.angular_velocity_y = -self.angular_velocity_y * float(random.uniform(0.3, 0.6))
@@ -1206,10 +1367,10 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                 self.gun_is_falling     = False
                 self.gun_is_resting     = True
 
-    def process_equipped_physics(self) -> None:
-        cursor_position   = self.mapFromGlobal(QCursor.pos())
-        current_cursor_x  = float(cursor_position.x())
-        current_cursor_y  = float(cursor_position.y())
+    def process_equipped_physics(self, frame_ratio: float) -> None:
+        cursor_position  = self.mapFromGlobal(QCursor.pos())
+        current_cursor_x = float(cursor_position.x())
+        current_cursor_y = float(cursor_position.y())
 
         target_position_x = current_cursor_x + self.recoil_offset_x
         target_position_y = current_cursor_y + self.recoil_offset_y
@@ -1217,32 +1378,38 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         cursor_distance_x = target_position_x - self.gun_position_x
         cursor_distance_y = target_position_y - self.gun_position_y
 
-        spring_linear_stiffness = 0.28
-        linear_damping          = 0.76
+        spring_linear_stiffness = 0.28 * frame_ratio
+        linear_damping          = 0.76 ** frame_ratio
 
         self.gun_velocity_x = (self.gun_velocity_x + cursor_distance_x * spring_linear_stiffness) * linear_damping
         self.gun_velocity_y = (self.gun_velocity_y + cursor_distance_y * spring_linear_stiffness) * linear_damping
 
-        self.gun_position_x += self.gun_velocity_x
-        self.gun_position_y += self.gun_velocity_y
+        self.gun_position_x += self.gun_velocity_x * frame_ratio
+        self.gun_position_y += self.gun_velocity_y * frame_ratio
 
-        recoil_damping_factor = 0.82
+        recoil_damping_factor = 0.82 ** frame_ratio
         self.recoil_offset_x *= recoil_damping_factor
         self.recoil_offset_y *= recoil_damping_factor
 
-        angular_damping = 0.86
+        angular_damping          = 0.86 ** frame_ratio
         self.angular_velocity_x *= angular_damping
         self.angular_velocity_y *= angular_damping
         self.angular_velocity_z *= angular_damping
 
-        self.gun_rotation_x += self.angular_velocity_x
-        self.gun_rotation_y += self.angular_velocity_y
-        self.gun_rotation_z += self.angular_velocity_z
+        self.gun_rotation_x += self.angular_velocity_x * frame_ratio
+        self.gun_rotation_y += self.angular_velocity_y * frame_ratio
+        self.gun_rotation_z += self.angular_velocity_z * frame_ratio
 
     # Weapon Actions
 
     def fire_portal_gun(self) -> None:
-        self.muzzle_flash_alpha = 1.0
+        self.muzzle_flash_handle.play_curve(
+            keyframes                  = [(0.0, 1.0), (1.0, 0.0)],
+            duration_ms                = 115,
+            easing_function            = LoomEngine.Easing.ease_out_quad,
+            multiply_duration_by_speed = False,
+            snap_to_start              = True
+        )
 
         Haptics.ui_haptics.snap()
 
@@ -1280,20 +1447,20 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
         if forward_direction_3d.z() > 0.28:
             self.projectile_hits_glass = True
-            impact_x = muzzle_x + forward_direction_3d.x() * 100.0
-            impact_y = muzzle_y + forward_direction_3d.y() * 100.0
+            impact_x                   = muzzle_x + forward_direction_3d.x() * 100.0
+            impact_y                   = muzzle_y + forward_direction_3d.y() * 100.0
 
         elif forward_direction_3d.z() < -0.22:
             self.projectile_hits_glass = False
-            depth_distance = 240.0
-            impact_x       = muzzle_x + forward_direction_3d.x() * depth_distance
-            impact_y       = muzzle_y + forward_direction_3d.y() * depth_distance
-            impact_x       = max(70.0, min(float(self.width()) - 70.0, impact_x))
-            impact_y       = max(70.0, min(float(self.height()) - 70.0, impact_y))
+            depth_distance             = 240.0
+            impact_x                   = muzzle_x + forward_direction_3d.x() * depth_distance
+            impact_y                   = muzzle_y + forward_direction_3d.y() * depth_distance
+            impact_x                   = max(70.0, min(float(self.width()) - 70.0, impact_x))
+            impact_y                   = max(70.0, min(float(self.height()) - 70.0, impact_y))
 
         else:
             self.projectile_hits_glass = False
-            impact_x, impact_y = self.raycast_window_bounds(
+            impact_x, impact_y         = self.raycast_window_bounds(
                 muzzle_x,
                 muzzle_y,
                 forward_direction_3d.x(),
@@ -1305,6 +1472,14 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.projectile_end      = QPointF(impact_x, impact_y)
         self.projectile_progress = 0.0
 
+        self.projectile_progress_handle.play_curve(
+            keyframes                  = [(0.0, 0.0), (1.0, 1.0)],
+            duration_ms                = 75,
+            easing_function            = LoomEngine.Easing.linear,
+            multiply_duration_by_speed = False,
+            finished                   = self.finish_projectile_flight
+        )
+
     def find_colliding_portal(
             self,
             target_x: float,
@@ -1312,7 +1487,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         ) -> PortalInstance | None:
 
         for portal in self.portals:
-            distance = math.hypot(target_x - portal.position.x(), target_y - portal.position.y())
+            distance         = math.hypot(target_x - portal.position.x(), target_y - portal.position.y())
             threshold_radius = 210.0 * max(0.2, portal.scale)
 
             if distance <= threshold_radius:
@@ -1322,22 +1497,33 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
     def trigger_portal_merger(
             self,
-            primary_portal:   PortalInstance,
-            impact_point_x:   float,
-            impact_point_y:   float
+            primary_portal: PortalInstance,
+            impact_point_x: float,
+            impact_point_y: float
         ) -> None:
 
-        self.merger_in_progress          = True
-        self.merger_progress             = 0.0
-        self.merger_primary_portal       = primary_portal
-        self.merger_start_position       = QVector3D(primary_portal.position)
-        self.merger_impact_position      = QVector3D(impact_point_x, impact_point_y, 0.0)
+        self.merger_in_progress     = True
+        self.merger_progress        = 0.0
+        self.merger_primary_portal  = primary_portal
+        self.merger_start_position  = QVector3D(primary_portal.position)
+        self.merger_impact_position = QVector3D(impact_point_x, impact_point_y, 0.0)
 
-        self.merger_center_x             = (primary_portal.position.x() + impact_point_x) * 0.5
-        self.merger_center_y             = (primary_portal.position.y() + impact_point_y) * 0.5
+        self.merger_center_x        = (primary_portal.position.x() + impact_point_x) * 0.5
+        self.merger_center_y        = (primary_portal.position.y() + impact_point_y) * 0.5
 
-        primary_portal.mode              = 1
-        primary_portal.suction_power     = 1.4
+        primary_portal.scale_handle.stop()
+        primary_portal.suction_handle.stop()
+        primary_portal.spin_speed_handle.stop()
+        primary_portal.mode          = 1
+        primary_portal.suction_power = 1.4
+
+        self.merger_progress_handle.play_curve(
+            keyframes                  = [(0.0, 0.0), (1.0, 1.0)],
+            duration_ms                = 600,
+            easing_function            = LoomEngine.Easing.linear,
+            multiply_duration_by_speed = False,
+            finished                   = self.detonate_portal_collision
+        )
 
         Player.ui_player.play_sound("Alerts/Errors/MegaCritical", volume = 0.7)
         Haptics.ui_haptics.snap()
@@ -1396,16 +1582,20 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         normal.normalize()
 
         if len(self.portals) >= 2:
-            displaced_portal                  = self.portals.pop(0)
-            displaced_portal.is_closing       = True
-            displaced_portal.closing_progress = 0.0
-            self.closing_portal               = displaced_portal
+            displaced_portal = self.portals.pop(0)
+
+            if self.closing_portal is not None:
+                self.closing_portal.cleanup()
+
+            self.closing_portal = displaced_portal
+            displaced_portal.start_close(self.finish_closing_portal)
 
         new_portal = PortalInstance(
             position    = QVector3D(position_x, position_y, 0.0),
             normal      = normal,
             time_offset = float(random.uniform(0.0, 50.0))
         )
+        new_portal.start_open()
 
         self.portals.append(new_portal)
 

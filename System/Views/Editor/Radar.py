@@ -19,7 +19,7 @@ from PyQt6.QtCore import (
     QPoint
 )
 
-from . import Constants
+from System.Common import Constants
 
 # Scanner Radar Generator
 

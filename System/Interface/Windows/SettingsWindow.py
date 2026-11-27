@@ -76,14 +76,6 @@ SETTING_WIDGET_REGISTRY: dict[str, tuple[Callable[[object, dict[str, object]], Q
     )
 }
 
-def register_setting_widget_type(
-        type_identifier: str,
-        factory:         Callable[[object, dict[str, object]], QWidget],
-        value_getter:    Callable[[QWidget], object]
-    ) -> None:
-
-    SETTING_WIDGET_REGISTRY[type_identifier] = (factory, value_getter)
-
 # Animated Page Track
 
 class AnimatedPageTrack(Lifecycle.LoomAnimationMixin, QWidget):
@@ -142,16 +134,6 @@ class AnimatedPageTrack(Lifecycle.LoomAnimationMixin, QWidget):
             easing_function = LoomEngine.Easing.ease_out_quint
         )
 
-    def set_current_index(self, index: int) -> None:
-        if not (0 <= index < len(self.pages)):
-            return
-
-        self.current_page_index = index
-        target_x_px             = float(index * self.page_width_px)
-
-        self.scroll_handle.set_base(target_x_px)
-        self.canvas.move(-int(round(target_x_px)), 0)
-
     def current_index(self) -> int:
         return self.current_page_index
 
@@ -163,15 +145,7 @@ class AnimatedPageTrack(Lifecycle.LoomAnimationMixin, QWidget):
 
         self.pages.append(page_widget)
         self.update_canvas_geometry()
-
-    def clear_pages(self) -> None:
-        for page in self.pages:
-            page.deleteLater()
-
-        self.pages.clear()
-        self.current_page_index = 0
-        self.update_canvas_geometry()
-
+    
     def set_page_width(self, width_px: int) -> None:
         self.page_width_px = width_px
 

@@ -60,22 +60,6 @@ def gaussian_filter1d_np(
 
     return numpy.convolve(data, kernel, mode = "same")
 
-def medfilt_np(
-        data:        numpy.ndarray,
-        kernel_size: int
-    ) -> numpy.ndarray:
-
-    if kernel_size % 2 == 0:
-        raise ValueError("kernel_size must be odd")
-
-    pad_width = kernel_size // 2
-    padded    = numpy.pad(data, pad_width, mode = "edge")
-    shape     = (data.size, kernel_size)
-    strides   = (padded.strides[0], padded.strides[0])
-    windows   = numpy.lib.stride_tricks.as_strided(padded, shape = shape, strides = strides)
-
-    return numpy.median(windows, axis = 1)
-
 def get_processes() -> list[str]:
     try:
         return [process.name() for process in psutil.process_iter(attrs = ["name"])]
@@ -329,12 +313,6 @@ def setup_exe_logging(
         sys.stdout = StreamToLogger("INFO")
 
     return log_file_path
-
-def run(*arguments: object, **keywords: object) -> subprocess.CompletedProcess:
-    if os.name == "nt":
-        keywords.setdefault("creationflags", subprocess.CREATE_NO_WINDOW)
-
-    return subprocess.run(*arguments, **keywords)
 
 # Value Conversion
 
@@ -613,12 +591,6 @@ class UpdateChecker(QObject):
     def fetch_latest_release(self) -> None:
         self.fetch("release")
 
-    def fetch_latest_songs_strings(self) -> None:
-        self.fetch("songs")
-
-    def fetch_latest_about_strings(self) -> None:
-        self.fetch("about")
-
     def on_request_finished(self, reply: object) -> None:
         reply.deleteLater()
 
@@ -678,3 +650,23 @@ def is_newer_version(
         return remote_numbers > local_numbers
 
     return clean_remote != clean_local
+
+def values_match(
+        first:  object,
+        second: object
+    ) -> bool:
+
+    if first == second:
+        return True
+
+    if first is None or second is None:
+        return False
+
+    try:
+        if float(first) == float(second):
+            return True
+
+    except (ValueError, TypeError):
+        pass
+
+    return str(first).strip().lower() == str(second).strip().lower()

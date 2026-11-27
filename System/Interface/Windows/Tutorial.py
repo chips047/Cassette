@@ -4,14 +4,13 @@ import time
 import platform
 
 from PyQt6.QtCore import QTimer
-from PyQt6.QtGui  import QCloseEvent
-
+from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtWidgets import (
     QWidget,
     QSizePolicy
 )
 
-from System.Common   import Constants
+from System.Common import Constants
 from System.Services import Player
 
 from System.Interface import (
@@ -22,22 +21,23 @@ from System.Interface import (
 from System.Interface.Animation import LoomEngine
 from System.Interface.Windows   import FloatingWindowGPU
 
-# Tutorial
+# Tutorial Window
 
 class Tutorial(FloatingWindowGPU):
     def __init__(
             self,
             path:      str,
-            conductor: object | None  = None,
+            conductor: object | None = None,
             parent:    QWidget | None = None
         ) -> None:
 
-        self.conductor  = conductor
-        self.audio_path = path
-        self.player     = Player.player
+        self.conductor                 = conductor
+        self.audio_path                = path
+        self.player                    = Player.player
 
         super().__init__("Tutorial", parent = parent, enable_audioplayer_effects = False)
 
+        self.is_torn_down             = False
         self.stage                     = 0
         self.audio_enabled             = False
         self.audio_wind_down_sent      = False
@@ -45,6 +45,7 @@ class Tutorial(FloatingWindowGPU):
         self.active_signal             = None
         self.active_signal_slot        = None
         self.play_pause_pause_slot     = None
+        self.original_set_bank         = None
         self.feedback_connections      = []
         self.loop_watchdog             = None
 
@@ -55,7 +56,7 @@ class Tutorial(FloatingWindowGPU):
         self.progress_speed_current    = 0.0
         self.progress_speed_target     = 0.0
 
-        self.playhead_progress_last    = None
+        self.vertical_zoom_last        = None
 
         self.active_cancel_hint_signal = None
         self.active_cancel_hint_slot   = None
@@ -79,10 +80,30 @@ class Tutorial(FloatingWindowGPU):
         self.make_page()
         self.arm_current_stage()
 
+    # Device Checks
+
+    def is_matrix_device(self) -> bool:
+        if self.conductor is None or self.conductor.composition is None:
+            return False
+
+        device = Constants.DEVICES.get(self.conductor.composition.model)
+
+        return bool(device and device.is_matrix)
+
+    def total_tracks_count(self) -> int:
+        if self.conductor is None:
+            return 0
+
+        return len(self.conductor.track_names)
+
     # Pages
 
     def build_pages(self) -> None:
-        self.pages = [
+        command_key = "Cmd" if platform.system() == "Darwin" else "Ctrl"
+        is_matrix   = self.is_matrix_device()
+        has_banks   = is_matrix and self.total_tracks_count() > 11
+
+        pages_list: list[dict] = [
             {
                 "label":      "Welcome to Cassette",
                 "text":       "Get ready. We'll learn everything hands - on.",
@@ -94,266 +115,417 @@ class Tutorial(FloatingWindowGPU):
                 "wait":  {"kind": "play_pause"}
             },
             {
+                "label": "Loop playback",
+                "text":  f"Press `{command_key} + Space` to start looping playback.",
+                "wait":  {"kind": "loop_playback"}
+            },
+            {
                 "label": "Placing a glyph",
-                "text":  "Press `1, 2, 3, 4, 5, 6, 7, 8, 9, 0` or `Minus` to place a glyph on a track.",
+                "text":  "Press `1` to `9`, `0`, or `Minus` to place a glyph on a track.",
                 "wait":  {
                     "kind":  "progress",
                     "steps": [
                         {
                             "identifier": "spawn",
                             "get":        lambda tutorial: tutorial.conductor.glyph_controller.glyph_spawned,
-                            "target":     5
-                        }
-                    ]
-                }
-            },
-            {
-                "label":    "Switching tracks",
-                "text":     "Press `Up` or `Down` arrow keys to move selected glyphs between tracks.",
-                "bpm_peak": 1.04,
-                "wait":     {
-                    "kind":  "progress",
-                    "steps": [
-                        {
-                            "identifier": "track",
-                            "get":        lambda tutorial: tutorial.conductor.glyph_controller.glyph_property_changed,
-                            "predicate":  lambda key: key == "track",
                             "target":     3
                         }
                     ]
                 }
             },
             {
-                "label":    "Nudging position",
-                "text":     "Press `Left` or `Right` arrow keys to nudge selected glyphs along the timeline.",
-                "bpm_peak": 1.04,
-                "wait":     {
-                    "kind":  "progress",
-                    "steps": [
-                        {
-                            "identifier": "nudge",
-                            "get":        lambda tutorial: tutorial.conductor.glyph_controller.glyph_property_changed,
-                            "predicate":  lambda key: key == "start",
-                            "target":     4
-                        }
-                    ]
-                }
-            },
-            {
-                "label":       "Duration",
-                "text":        "Press `D` to open the duration editor and set a new length.",
-                "bpm_peak":    1.04,
-                "wait":        {
-                    "kind":            "signal",
-                    "get":             lambda tutorial: tutorial.conductor.glyph_controller.glyph_property_changed,
-                    "predicate":       lambda key: key == "duration",
-                    "cancel_hint":     "Closed it without typing anything? Press `D` again and just type a number in.",
-                    "cancel_hint_key": "duration"
-                }
-            },
-            {
-                "label":    "Brightness",
-                "text":     "Press `B` for the brightness editor, or nudge it with `[` / `]`.",
-                "bpm_peak": 1.04,
-                "wait":     {
-                    "kind":  "progress",
-                    "steps": [
-                        {
-                            "identifier": "brightness",
-                            "get":        lambda tutorial: tutorial.conductor.glyph_controller.glyph_property_changed,
-                            "predicate":  lambda key: key == "brightness",
-                            "target":     Constants.COUNT_STAGE_TARGET
-                        }
-                    ],
-                    "cancel_hint":     "Closed the brightness editor empty - handed? No stress - type a number, or just tap `[` / `]` instead.",
-                    "cancel_hint_key": "brightness"
-                }
-            },
-            {
-                "label":        "Speed",
-                "text":         "Press `S` to cycle the playback speed, or use the `button` at the top of window.",
-                "bpm_peak":     1.04,
-                "resume_audio": True,
-                "wait":         {"kind": "speed", "target": Constants.SPEED_STAGE_TARGET}
-            },
-            {
-                "label":        "Resize or move",
-                "text":         "`Grab` the side of a glyph to resize it, or `hold` its body to move it. Try both.",
-                "bpm_peak":     1.05,
-                "resume_audio": False,
-                "wait":         {
-                    "kind":  "progress",
-                    "steps": [
-                        {
-                            "identifier":     "move",
-                            "get":            lambda tutorial: tutorial.conductor.glyph_controller.glyph_moved_or_resized,
-                            "predicate":      lambda mode: mode == "move",
-                            "target":         1,
-                            "live_get":       lambda tutorial: tutorial.conductor.glyph_controller.glyph_drag_progress,
-                            "live_predicate": lambda mode, delta_ms: mode == "move",
-                            "live_metric":    lambda mode, delta_ms: delta_ms,
-                            "live_scale":     Constants.DRAG_PROGRESS_TARGET_MS
-                        },
-                        {
-                            "identifier":     "resize",
-                            "get":            lambda tutorial: tutorial.conductor.glyph_controller.glyph_moved_or_resized,
-                            "predicate":      lambda mode: mode in ("resize_left", "resize_right"),
-                            "target":         1,
-                            "live_get":       lambda tutorial: tutorial.conductor.glyph_controller.glyph_drag_progress,
-                            "live_predicate": lambda mode, delta_ms: mode in ("resize_left", "resize_right"),
-                            "live_metric":    lambda mode, delta_ms: delta_ms,
-                            "live_scale":     Constants.DRAG_PROGRESS_TARGET_MS
-                        }
-                    ]
-                }
-            },
-            {
-                "label": "Keyframes",
-                "text":  "Keyframes - marker points that control brightness over time. Hold `Alt` to edit glyph keyframes. `Alt + Click` to create a brightness keyframe. `Alt + Drag` to move a keyframe. `Alt + Right Click` to delete a keyframe.",
-                "wait":  {
-                    "kind": "signal",
-                    "get":  lambda tutorial: tutorial.conductor.glyph_controller.glyph_keyframe_edited
-                }
-            },
-            {
-                "label":    "Undo",
-                "text":     f"Made a mistake? Press `{'Cmd' if platform.system() == 'Darwin' else 'Ctrl'} + Z` anytime to undo your last action.",
-                "bpm_peak": 1.04,
-                "wait":     {
-                    "kind": "signal",
-                    "get":  lambda tutorial: tutorial.conductor.keyboard_controller.undo_requested
-                }
-            },
-            {
-                "label": "Deleting a glyph",
-                "text":  "Select a glyph and press `Del` or `Backspace` to delete it.",
+                "label": "Mouse spawning",
+                "text":  "`Double - click` empty timeline space to place a glyph at the cursor, or click a track label on the left to spawn at the playhead.",
                 "wait":  {
                     "kind":  "progress",
                     "steps": [
                         {
-                            "identifier": "delete",
-                            "get":        lambda tutorial: tutorial.conductor.glyph_controller.glyph_deleted,
-                            "target":     5
+                            "identifier": "spawn_mouse",
+                            "get":        lambda tutorial: tutorial.conductor.glyph_controller.glyph_spawned,
+                            "target":     2
                         }
                     ]
                 }
-            },
-            {
-                "label": "Zoom",
-                "text":  f"Use `{'Cmd' if platform.system() == 'Darwin' else 'Ctrl'} + Plus / Minus`, or pinch on a trackpad, to zoom the timeline.",
-                "wait":  {
-                    "kind":  "progress",
-                    "steps": [
-                        {
-                            "identifier": "zoom",
-                            "get":        lambda tutorial: tutorial.conductor.zoom_changed,
-                            "amount":     lambda magnitude: magnitude,
-                            "target":     self.zoom_stage_target()
-                        }
-                    ]
-                }
-            },
-            {
-                "label":    "Zoom to fit",
-                "text":     "Press `F` to fit the whole timeline in view, or `Shift + F` to zoom straight to your selected glyphs.",
-                "bpm_peak": 1.04,
-                "wait":     {
-                    "kind": "signal",
-                    "get":  lambda tutorial: tutorial.conductor.keyboard_controller.zoom_fit_requested
-                }
-            },
-            {
-                "label":    "Select all",
-                "text":     f"Press `{'Cmd' if platform.system() == 'Darwin' else 'Ctrl'} + A` to select all glyphs on the timeline.",
-                "bpm_peak": 1.04,
-                "wait":     {
-                    "kind": "signal",
-                    "get":  lambda tutorial: tutorial.conductor.keyboard_controller.select_all_requested
-                }
-            },
-            {
-                "label": "Context menu",
-                "text":  "Click the `Right Mouse Button` on a glyph to open the context menu. Use this menu to create beautiful effects.",
-                "wait":  {
-                    "kind": "signal",
-                    "get":  lambda tutorial: tutorial.conductor.context_menu_opened
-                }
-            },
-            {
-                "label": "Playhead",
-                "text":  "Press on the waveform to set the playback position.",
-                "wait":  {
-                    "kind":  "progress",
-                    "steps": [
-                        {
-                            "identifier": "playhead",
-                            "get":        lambda tutorial: tutorial.conductor.playhead.playhead_pressed,
-                            "target":     Constants.PLAYHEAD_MOVE_TARGET
-                        }
-                    ]
-                }
-            },
-            {
-                "label": "Scrolling",
-                "text":  "Use `Wheel` to scroll horizontally, `Shift + Wheel` to scroll vertically.",
-                "wait":  {
-                    "kind":  "progress",
-                    "steps": [
-                        {
-                            "identifier": "scroll",
-                            "get":        lambda tutorial: tutorial.conductor.content_scrolled,
-                            "amount":     lambda magnitude: magnitude,
-                            "target":     Constants.SCROLL_TARGET_PX
-                        }
-                    ]
-                }
-            },
-            {
-                "label":        "Visualizator",
-                "text":         "Drag the visualizator with the `Left Mouse Button` to move it. Scroll `Wheel` over it to resize it.",
-                "resume_audio": True,
-                "keep_focus":   True
-            },
-            {
-                "label":      "Navigation",
-                "text":       "Click `Eject` to go back to the main menu whenever you like.",
-                "keep_focus": True
-            },
-            {
-                "label":      "Effects - Mixing",
-                "text":       "You can combine effects. Place glyphs on top of each other with different effects. Double click to expand the glyph stack.",
-                "keep_focus": True
-            },
-            {
-                "label":      "Shall we?",
-                "text":       "Now, try yourself in glyphtones creation.",
-                "keep_focus": True
             }
         ]
 
+        if is_matrix:
+            pages_list.append(
+                {
+                    "label":      "Glyph Matrix",
+                    "text":       "Each track represents a horizontal row of LEDs from top to bottom.\nTrack `A` is the Master track controlling the entire matrix.",
+                    "keep_focus": True
+                }
+            )
+
+        if has_banks:
+            pages_list.append(
+                {
+                    "label": "Track banks",
+                    "text":  "Press `=` (or `Page Up` / `Page Down`) to switch number hotkeys to the next bank of rows.",
+                    "wait":  {"kind": "bank"}
+                }
+            )
+
+        pages_list.extend(
+            [
+                {
+                    "label":    "Switching tracks",
+                    "text":     "Press `Up` or `Down` arrow keys to move selected glyphs between tracks.\nIncompatible effects or out - of - range segments adapt automatically.",
+                    "bpm_peak": 1.04,
+                    "wait":     {
+                        "kind":  "progress",
+                        "steps": [
+                            {
+                                "identifier": "track",
+                                "get":        lambda tutorial: tutorial.conductor.glyph_controller.glyph_property_changed,
+                                "predicate":  lambda key: key == "track",
+                                "target":     3
+                            }
+                        ]
+                    }
+                },
+                {
+                    "label":    "Nudging position",
+                    "text":     "Press `Left` or `Right` arrow keys to nudge selected glyphs along the timeline.",
+                    "bpm_peak": 1.04,
+                    "wait":     {
+                        "kind":  "progress",
+                        "steps": [
+                            {
+                                "identifier": "nudge",
+                                "get":        lambda tutorial: tutorial.conductor.glyph_controller.glyph_property_changed,
+                                "predicate":  lambda key: key == "start",
+                                "target":     3
+                            }
+                        ]
+                    }
+                },
+                {
+                    "label":    "Align to playhead",
+                    "text":     f"Press `{command_key} + S` to snap selected glyph starts to the playhead, or `{command_key} + E` to snap ends.",
+                    "bpm_peak": 1.04,
+                    "wait":     {"kind": "align"}
+                },
+                {
+                    "label":       "Duration",
+                    "text":        "Press `D` to open the duration editor, or hold `Shift + Left / Right` to stretch.",
+                    "bpm_peak":    1.04,
+                    "wait":        {
+                        "kind":            "signal",
+                        "get":             lambda tutorial: tutorial.conductor.glyph_controller.glyph_property_changed,
+                        "predicate":       lambda key: key == "duration",
+                        "cancel_hint":     "Closed it without typing anything? Press `D` again and just type a number in.",
+                        "cancel_hint_key": "duration"
+                    }
+                },
+                {
+                    "label":    "Brightness",
+                    "text":     "Press `B` for the brightness editor, or nudge it with `[` / `]`.",
+                    "bpm_peak": 1.04,
+                    "wait":     {
+                        "kind":  "progress",
+                        "steps": [
+                            {
+                                "identifier": "brightness",
+                                "get":        lambda tutorial: tutorial.conductor.glyph_controller.glyph_property_changed,
+                                "predicate":  lambda key: key == "brightness",
+                                "target":     Constants.COUNT_STAGE_TARGET
+                            }
+                        ],
+                        "cancel_hint":     "Closed the brightness editor empty - handed? No stress - type a number, or just tap `[` / `]` instead.",
+                        "cancel_hint_key": "brightness"
+                    }
+                },
+                {
+                    "label":        "Speed",
+                    "text":         "Press `S` to cycle the playback speed, or use the `button` at the top of window.",
+                    "bpm_peak":     1.04,
+                    "resume_audio": True,
+                    "wait":         {"kind": "speed", "target": Constants.SPEED_STAGE_TARGET}
+                },
+                {
+                    "label":        "Resize or move",
+                    "text":         "`Grab` the side of a glyph to resize it, or `hold` its body to move it. Try both.",
+                    "bpm_peak":     1.05,
+                    "resume_audio": False,
+                    "wait":         {
+                        "kind":  "progress",
+                        "steps": [
+                            {
+                                "identifier":     "move",
+                                "get":            lambda tutorial: tutorial.conductor.glyph_controller.glyph_moved_or_resized,
+                                "predicate":      lambda mode: mode == "move",
+                                "target":         1,
+                                "live_get":       lambda tutorial: tutorial.conductor.glyph_controller.glyph_drag_progress,
+                                "live_predicate": lambda mode, delta_ms: mode == "move",
+                                "live_metric":    lambda mode, delta_ms: delta_ms,
+                                "live_scale":     Constants.DRAG_PROGRESS_TARGET_MS
+                            },
+                            {
+                                "identifier":     "resize",
+                                "get":            lambda tutorial: tutorial.conductor.glyph_controller.glyph_moved_or_resized,
+                                "predicate":      lambda mode: mode in ("resize_left", "resize_right"),
+                                "target":         1,
+                                "live_get":       lambda tutorial: tutorial.conductor.glyph_controller.glyph_drag_progress,
+                                "live_predicate": lambda mode, delta_ms: mode in ("resize_left", "resize_right"),
+                                "live_metric":    lambda mode, delta_ms: delta_ms,
+                                "live_scale":     Constants.DRAG_PROGRESS_TARGET_MS
+                            }
+                        ]
+                    }
+                },
+                {
+                    "label": "Keyframes",
+                    "text":  "Keyframes control brightness over time.\n1. `Alt + Click` to add a point.\n2. `Alt + Drag` to move it.\n3. `Alt + Right Click` to delete it.",
+                    "wait":  {
+                        "kind":  "progress",
+                        "steps": [
+                            {
+                                "identifier": "keyframe_add",
+                                "get":        lambda tutorial: tutorial.conductor.glyph_controller.glyph_keyframe_action,
+                                "predicate":  lambda action: action == "add",
+                                "target":     1
+                            },
+                            {
+                                "identifier": "keyframe_move",
+                                "get":        lambda tutorial: tutorial.conductor.glyph_controller.glyph_keyframe_action,
+                                "predicate":  lambda action: action == "move",
+                                "target":     1
+                            },
+                            {
+                                "identifier": "keyframe_delete",
+                                "get":        lambda tutorial: tutorial.conductor.glyph_controller.glyph_keyframe_action,
+                                "predicate":  lambda action: action == "delete",
+                                "target":     1
+                            }
+                        ]
+                    }
+                },
+                {
+                    "label":    "Undo & Redo",
+                    "text":     f"Made a mistake? Press `{command_key} + Z` to undo, or `{command_key} + Shift + Z` to redo.",
+                    "bpm_peak": 1.04,
+                    "wait":     {
+                        "kind": "signal",
+                        "get":  lambda tutorial: tutorial.conductor.keyboard_controller.undo_requested
+                    }
+                },
+                {
+                    "label": "Deleting a glyph",
+                    "text":  "Select a glyph and press `Del` or `Backspace` to delete it.",
+                    "wait":  {
+                        "kind":  "progress",
+                        "steps": [
+                            {
+                                "identifier": "delete",
+                                "get":        lambda tutorial: tutorial.conductor.glyph_controller.glyph_deleted,
+                                "target":     3
+                            }
+                        ]
+                    }
+                },
+                {
+                    "label": "Horizontal zoom",
+                    "text":  f"Use `{command_key} + Plus / Minus`, or pinch on a trackpad, to zoom horizontally.",
+                    "wait":  {
+                        "kind":  "progress",
+                        "steps": [
+                            {
+                                "identifier": "zoom",
+                                "get":        lambda tutorial: tutorial.conductor.zoom_changed,
+                                "amount":     lambda magnitude: magnitude,
+                                "target":     self.zoom_stage_target()
+                            }
+                        ]
+                    }
+                },
+                {
+                    "label": "Vertical zoom",
+                    "text":  f"Hold `{command_key} + Shift` and scroll `Wheel` (or press `{command_key} + Shift + +/-`) to scale track heights. `{command_key} + Shift + 0` resets.",
+                    "wait":  {
+                        "kind":  "progress",
+                        "steps": [
+                            {
+                                "identifier": "vertical_zoom",
+                                "get":        lambda tutorial: tutorial.conductor.scale_controller.vertical_scale_changed,
+                                "amount":     lambda value: self.vertical_zoom_delta(value),
+                                "target":     0.4
+                            }
+                        ]
+                    }
+                },
+                {
+                    "label":    "Zoom to fit",
+                    "text":     "Press `F` to fit the whole timeline in view, or `Shift + F` to zoom straight to selected glyphs.",
+                    "bpm_peak": 1.04,
+                    "wait":     {"kind": "zoom_fit_selection"}
+                },
+                {
+                    "label":    "Select all",
+                    "text":     f"Press `{command_key} + A` to select all glyphs on the timeline.",
+                    "bpm_peak": 1.04,
+                    "wait":     {
+                        "kind": "signal",
+                        "get":  lambda tutorial: tutorial.conductor.keyboard_controller.select_all_requested
+                    }
+                },
+                {
+                    "label": "Context menu",
+                    "text":  "Click `Right Mouse Button` on a glyph to open the context menu.",
+                    "wait":  {
+                        "kind": "signal",
+                        "get":  lambda tutorial: tutorial.conductor.context_menu_opened
+                    }
+                },
+                {
+                    "label": "Applying an effect",
+                    "text":  "Right - click a glyph, choose an effect in the `Effect` submenu, and click `Apply` to attach it.",
+                    "wait":  {
+                        "kind": "signal",
+                        "get":  lambda tutorial: tutorial.conductor.context_menu_controller.apply_effect_requested
+                    }
+                }
+            ]
+        )
+
+        if is_matrix:
+            pages_list.append(
+                {
+                    "label":       "Matrix Segment Editor",
+                    "text":        "Press `Shift + S` on a glyph to open the Matrix Segment Editor.\nPaint with LMB, erase with RMB, dim with Wheel, or drop an image. Pick a custom pattern and click `Apply`.",
+                    "cancel_hint": "Closed without picking segments? Press `Shift + S` and choose a custom pattern before clicking Apply.",
+                    "wait":        {
+                        "kind":            "custom_segments",
+                        "cancel_hint":     "Closed without picking segments? Press `Shift + S` and choose a custom pattern before clicking Apply.",
+                        "cancel_hint_key": "segments"
+                    }
+                }
+            )
+
+        else:
+            pages_list.append(
+                {
+                    "label":       "Segment Editor",
+                    "text":        "Press `Shift + S` on a segmented glyph to open the Segment Editor.\nToggle segments or dim with Wheel. Pick a custom pattern and click `Apply`.",
+                    "cancel_hint": "Closed without picking segments? Press `Shift + S` and choose a custom pattern before clicking Apply.",
+                    "wait":        {
+                        "kind":            "custom_segments",
+                        "cancel_hint":     "Closed without picking segments? Press `Shift + S` and choose a custom pattern before clicking Apply.",
+                        "cancel_hint_key": "segments"
+                    }
+                }
+            )
+
+        pages_list.append(
+            {
+                "label": "Shifting segments",
+                "text":  "Press `Alt + Left` or `Alt + Right` arrow keys to shift your active segments along the track.",
+                "wait":  {
+                    "kind":  "progress",
+                    "steps": [
+                        {
+                            "identifier": "shift_segments",
+                            "get":        lambda tutorial: tutorial.conductor.keyboard_controller.shift_segments_requested,
+                            "target":     2
+                        }
+                    ]
+                }
+            }
+        )
+
+        if is_matrix:
+            pages_list.append(
+                {
+                    "label":      "2D Matrix Effects",
+                    "text":       "Right - click a glyph on track `A` to apply full - matrix 2D effects: `Wave`, `Radar`, `Spiral`, `Scan`, `Diamond`, `Clock`, and `Noise`.",
+                    "keep_focus": True
+                }
+            )
+
+        pages_list.extend(
+            [
+                {
+                    "label": "Playhead",
+                    "text":  "Press on the waveform to set the playback position.",
+                    "wait":  {
+                        "kind":  "progress",
+                        "steps": [
+                            {
+                                "identifier": "playhead",
+                                "get":        lambda tutorial: tutorial.conductor.playhead.playhead_pressed,
+                                "target":     Constants.PLAYHEAD_MOVE_TARGET
+                            }
+                        ]
+                    }
+                },
+                {
+                    "label": "Scrolling",
+                    "text":  "Use `Wheel` to scroll horizontally, `Shift + Wheel` to scroll vertically.",
+                    "wait":  {
+                        "kind":  "progress",
+                        "steps": [
+                            {
+                                "identifier": "scroll",
+                                "get":        lambda tutorial: tutorial.conductor.content_scrolled,
+                                "amount":     lambda magnitude: magnitude,
+                                "target":     Constants.SCROLL_TARGET_PX
+                            }
+                        ]
+                    }
+                },
+                {
+                    "label":        "Visualizator",
+                    "text":         "Drag the visualizator with `Left Mouse Button` to move it. Scroll `Wheel` over it to resize it.",
+                    "resume_audio": True,
+                    "keep_focus":   True
+                },
+                {
+                    "label":      "Effects - Stacking",
+                    "text":       "Combine effects by stacking glyphs on the same track. Double - click an overlapping glyph to expand the stack.",
+                    "keep_focus": True
+                },
+                {
+                    "label":      "Navigation",
+                    "text":       "Click `Eject` to go back to the main menu whenever you like.",
+                    "keep_focus": True
+                },
+                {
+                    "label":      "Shall we?",
+                    "text":       "Now, try yourself in glyphtones creation.",
+                    "keep_focus": True
+                }
+            ]
+        )
+
+        self.pages     = pages_list
         self.max_stage = len(self.pages)
+
+    # Layout Sizing
 
     def zoom_stage_target(self) -> float:
         if self.conductor is not None:
             zoom_step = float(self.conductor.scroll_controller.zoom_step)
-            return zoom_step * Constants.ZOOM_TARGET_MULTIPLIER
+            return zoom_step * 25.0
 
-        zoom_step = zoom_step = 20 * (Constants.current_settings["zoom_step_percent"] / 100.0)
-        return zoom_step * Constants.ZOOM_TARGET_MULTIPLIER
+        zoom_step = 20 * (Constants.current_settings["zoom_step_percent"] / 100.0)
+        return zoom_step * 25.0
 
-    def playhead_progress_delta(self, normalized: float) -> float:
-        last_progress               = self.playhead_progress_last
-        self.playhead_progress_last = normalized
+    def vertical_zoom_delta(self, current_zoom: float) -> float:
+        last                    = self.vertical_zoom_last
+        self.vertical_zoom_last = current_zoom
 
-        if last_progress is None:
+        if last is None:
             return 0.0
 
-        return abs(normalized - last_progress)
+        return abs(current_zoom - last)
+
+    # User Interface
 
     def initialize_ui(self) -> None:
         self.text_label = Widgets.DescriptionLabel("Hello.")
         self.text_label.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Minimum)
-        self.text_label.setMinimumWidth(320)
+        self.text_label.setMinimumWidth(340)
 
         self.progress_bar = Widgets.TutorialProgressBar()
         self.progress_bar.setVisible(False)
@@ -397,7 +569,7 @@ class Tutorial(FloatingWindowGPU):
 
         return not self.pages[self.stage].get("wait")
 
-    # Focus
+    # Focus Management
 
     def return_focus_to_main_window(self) -> None:
         window = self.conductor.window()
@@ -442,9 +614,13 @@ class Tutorial(FloatingWindowGPU):
         self.stop_tutorial_audio()
 
     def finish_tutorial(self) -> None:
-        if not self.player.is_playing:
+        if self.player.is_playing:
+            self.player.reset_effects(duration_ms = 400, reset_speed = False, reset_volume = True)
+        
+        else:
             self.stop_tutorial_audio()
             self.apply_cycle_button_speed()
+            self.player.reset_effects(duration_ms = 0, reset_speed = False, reset_volume = True)
 
         self.on_ok()
 
@@ -456,7 +632,7 @@ class Tutorial(FloatingWindowGPU):
     def on_action_completed(self) -> None:
         self.advance_stage()
 
-    # Waiting
+    # Stage Waiting
 
     def current_page_wait(self) -> dict | None:
         if not (0 <= self.stage < self.max_stage):
@@ -479,8 +655,36 @@ class Tutorial(FloatingWindowGPU):
             self.arm_play_pause_stage()
             return
 
+        if wait["kind"] == "loop_playback":
+            self.arm_loop_playback_stage()
+            return
+
         if wait["kind"] == "speed":
             self.arm_speed_stage(wait)
+            return
+
+        if wait["kind"] == "align":
+            self.arm_any_signal_stage(
+                self.conductor.keyboard_controller.align_glyph_starts_requested,
+                self.conductor.keyboard_controller.align_glyph_ends_requested
+            )
+            
+            return
+
+        if wait["kind"] == "zoom_fit_selection":
+            self.arm_any_signal_stage(
+                self.conductor.keyboard_controller.zoom_fit_requested,
+                self.conductor.keyboard_controller.zoom_selection_requested
+            )
+
+            return
+
+        if wait["kind"] == "bank":
+            self.arm_bank_stage()
+            return
+
+        if wait["kind"] == "custom_segments":
+            self.arm_custom_segments_stage(wait)
             return
 
         if wait["kind"] == "progress":
@@ -501,7 +705,11 @@ class Tutorial(FloatingWindowGPU):
         self.active_signal      = signal
         self.active_signal_slot = slot
 
-    def arm_progress_stage(self, steps: list) -> None:
+    def arm_progress_stage(
+            self,
+            steps: list
+        ) -> None:
+
         self.progress_steps = {
             step["identifier"]: {
                 "current":   0.0,
@@ -517,13 +725,17 @@ class Tutorial(FloatingWindowGPU):
         self.progress_bar.set_completed(0.0)
         self.progress_bar.setVisible(True)
 
-        self.playhead_progress_last = None
+        self.vertical_zoom_last     = None
 
         for step in steps:
             self.arm_progress_completion_signal(step)
             self.arm_progress_live_signal(step)
 
-    def arm_progress_completion_signal(self, step: dict) -> None:
+    def arm_progress_completion_signal(
+            self,
+            step: dict
+        ) -> None:
+
         signal     = step["get"](self)
         predicate  = step.get("predicate")
         identifier = step["identifier"]
@@ -533,9 +745,9 @@ class Tutorial(FloatingWindowGPU):
 
         def slot(
                 *arguments:      object,
-                predicate:       object | None   = predicate,
-                amount_function: object          = amount_function,
-                identifier:      str             = identifier
+                predicate:       object | None = predicate,
+                amount_function: object        = amount_function,
+                identifier:      str           = identifier
             ) -> None:
 
             if predicate and not predicate(*arguments):
@@ -552,7 +764,11 @@ class Tutorial(FloatingWindowGPU):
         signal.connect(slot)
         self.progress_connections.append((signal, slot))
 
-    def arm_progress_live_signal(self, step: dict) -> None:
+    def arm_progress_live_signal(
+            self,
+            step: dict
+        ) -> None:
+
         live_get = step.get("live_get")
 
         if live_get is None:
@@ -566,10 +782,10 @@ class Tutorial(FloatingWindowGPU):
 
         def slot(
                 *arguments:     object,
-                live_predicate: object | None   = live_predicate,
-                live_function:  object          = live_function,
-                live_scale:     float           = live_scale,
-                identifier:     str             = identifier
+                live_predicate: object | None = live_predicate,
+                live_function:  object        = live_function,
+                live_scale:     float         = live_scale,
+                identifier:     str           = identifier
             ) -> None:
 
             if live_predicate and not live_predicate(*arguments):
@@ -595,7 +811,11 @@ class Tutorial(FloatingWindowGPU):
     def update_progress_display(self) -> None:
         self.progress_bar.set_completed(sum(entry["current"] for entry in self.progress_steps.values()))
 
-    def arm_speed_stage(self, wait: dict) -> None:
+    def arm_speed_stage(
+            self,
+            wait: dict
+        ) -> None:
+
         self.progress_speed_current = 0.0
         self.progress_speed_target  = float(wait.get("target", Constants.SPEED_STAGE_TARGET))
 
@@ -603,7 +823,79 @@ class Tutorial(FloatingWindowGPU):
         self.progress_bar.set_completed(0.0)
         self.progress_bar.setVisible(True)
 
-    def arm_dialog_cancel_hint(self, wait: dict) -> None:
+    def arm_any_signal_stage(self, *signals: object) -> None:
+        def slot(*arguments: object) -> None:
+            for signal in signals:
+                self.safe_disconnect(signal, slot)
+
+            self.on_action_completed()
+
+        for signal in signals:
+            signal.connect(slot)
+            self.progress_connections.append((signal, slot))
+    
+    def arm_bank_stage(self) -> None:
+        if self.conductor is None or self.conductor.keyboard_controller is None:
+            return
+
+        self.original_set_bank = self.conductor.keyboard_controller.set_bank
+
+        def wrapped_set_bank(bank_index: int) -> None:
+            self.disarm_bank_stage()
+            self.conductor.keyboard_controller.set_bank(bank_index)
+            self.on_action_completed()
+
+        self.conductor.keyboard_controller.set_bank = wrapped_set_bank
+
+    def disarm_bank_stage(self) -> None:
+        if self.original_set_bank is None:
+            return
+
+        if self.conductor is not None and self.conductor.keyboard_controller is not None:
+            self.conductor.keyboard_controller.set_bank = self.original_set_bank
+
+        self.original_set_bank = None
+
+    def arm_custom_segments_stage(
+            self,
+            wait: dict
+        ) -> None:
+
+        signal = self.conductor.context_menu_controller.apply_segments_requested
+
+        def slot(
+                selected_ids: list,
+                segments:     list
+            ) -> None:
+
+            has_active = any(level > 0.0 for level in segments)
+            all_full   = all(level >= 0.999 for level in segments)
+            is_custom  = has_active and not all_full
+
+            if not is_custom:
+                self.return_focus_to_tutorial()
+                QTimer.singleShot(0, self.adjustSize)
+                QTimer.singleShot(1500, self.return_focus_to_main_window)
+
+                base_text = self.pages[self.stage]["text"]
+                self.text_label.setText(
+                    f"{base_text}\n\nDo it now to continue.\n\n"
+                    "Select a few segments, but not all of them, to create a custom pattern."
+                )
+                return
+
+            self.safe_disconnect(signal, slot)
+            self.on_action_completed()
+
+        signal.connect(slot)
+        self.active_signal      = signal
+        self.active_signal_slot = slot
+
+    def arm_dialog_cancel_hint(
+            self,
+            wait: dict
+        ) -> None:
+
         hint = wait.get("cancel_hint")
 
         if not hint or self.conductor is None:
@@ -632,6 +924,8 @@ class Tutorial(FloatingWindowGPU):
         self.active_cancel_hint_slot   = slot
 
     def disarm_current_stage(self) -> None:
+        self.disarm_bank_stage()
+
         if self.active_signal is not None:
             self.safe_disconnect(self.active_signal, self.active_signal_slot)
 
@@ -668,7 +962,7 @@ class Tutorial(FloatingWindowGPU):
         except (TypeError, RuntimeError):
             pass
 
-    # Playback
+    # Playback Control
 
     def prepare_playback_for_pickup(self) -> None:
         self.disarm_play_pause_watch()
@@ -704,6 +998,36 @@ class Tutorial(FloatingWindowGPU):
 
         self.active_signal      = self.player.playback_state_changed
         self.active_signal_slot = slot
+
+    def arm_loop_playback_stage(self) -> None:
+        self.prepare_playback_for_pickup()
+
+        def slot(started: bool) -> None:
+            if not started or not self.player.loop:
+                return
+
+            self.safe_disconnect(self.player.playback_state_changed, slot)
+
+            self.active_signal      = None
+            self.active_signal_slot = None
+
+            self.on_loop_playback_started()
+
+        self.player.playback_state_changed.connect(slot)
+
+        self.active_signal      = self.player.playback_state_changed
+        self.active_signal_slot = slot
+
+    def on_loop_playback_started(self) -> None:
+        self.return_focus_to_tutorial()
+        self.text_label.setText("Loop playback active.")
+
+        def finish_loop() -> None:
+            self.player.stop()
+            self.player.loop = False
+            self.on_action_completed()
+
+        QTimer.singleShot(1000, finish_loop)
 
     def on_play_pause_started(self) -> None:
         self.return_focus_to_tutorial()
@@ -837,7 +1161,7 @@ class Tutorial(FloatingWindowGPU):
 
         self.player.set_speed(value, duration_ms, on_finish = on_finish, **keywords)
 
-    # Audio
+    # Audio Control
 
     def initialize_audio(self) -> None:
         self.player.load_audio(self.audio_path)
@@ -850,10 +1174,9 @@ class Tutorial(FloatingWindowGPU):
         self.animate_speed(0.0)
 
         self.player.play()
-        self.player.set_passes([Constants.UNDERWATER_FREQUENCY_HZ], q = Constants.UNDERWATER_Q, mix = 1.0)
+        self.update_stage_audio_effects(is_ducked = True)
 
         self.animate_speed(self.target_speed_baseline(), Constants.INTRO_RAMP_MS)
-        self.player.set_passes([Constants.UNDERWATER_FREQUENCY_HZ], mix = 0.0, duration_ms = Constants.INTRO_RAMP_MS)
 
         self.loop_watchdog = Timing.Timer(
             interval   = Constants.LOOP_WATCHDOG_MS,
@@ -875,8 +1198,62 @@ class Tutorial(FloatingWindowGPU):
         QTimer.singleShot(120, self.restart_loop)
 
     def restart_loop(self) -> None:
+        if self.is_torn_down:
+            return
+
         self.player.play(0.0)
         self.player.set_volume(1.0, 220)
+
+    def teardown(self) -> None:
+        if self.is_torn_down:
+            return
+
+        self.is_torn_down = True
+
+        self.disarm_current_stage()
+        self.disconnect_feedback_audio()
+        self.safe_disconnect(self.player.speed_changed, self.on_external_speed_change)
+
+        self.player.loop = False
+
+        if self.loop_watchdog is not None:
+            self.loop_watchdog.stop()
+
+        if self.player.is_stopping:
+            self.player.stop()
+
+        if not self.player.is_playing:
+            self.stop_tutorial_audio()
+            self.apply_cycle_button_speed()
+
+        self.player.reset_effects(duration_ms = 0, reset_speed = False, reset_volume = True)
+
+        if self.conductor is not None:
+            self.safe_disconnect(self.conductor.destroyed, self.on_conductor_destroyed)
+            self.safe_disconnect(self.conductor.speed_control_used, self.on_speed_control_used)
+
+        self.conductor = None
+
+    def update_stage_audio_effects(self, is_ducked: bool = False) -> None:
+        if not self.audio_enabled:
+            return
+
+        total_stages = max(1, self.max_stage - 1)
+        progress     = min(1.0, max(0.0, self.stage / total_stages))
+
+        min_frequency = 280.0
+        max_frequency = 16000.0
+        frequency     = min_frequency * ((max_frequency / min_frequency) ** progress)
+
+        base_mix   = max(0.0, 0.95 * (1.0 - progress))
+        filter_mix = min(1.0, base_mix + 0.15) if is_ducked else base_mix
+
+        self.player.set_passes(
+            [frequency],
+            q           = Constants.UNDERWATER_Q,
+            mix         = filter_mix,
+            duration_ms = Constants.RELEASE_RAMP_MS
+        )
 
     def release_stage_effects(self) -> None:
         if not self.audio_enabled:
@@ -889,21 +1266,13 @@ class Tutorial(FloatingWindowGPU):
         if peak:
             self.set_bpm_peak_size(peak)
 
-        if wait and wait["kind"] == "play_pause":
+        if wait and wait["kind"] in ("play_pause", "loop_playback"):
             return
 
         baseline = self.target_speed_baseline()
-
         self.animate_speed(baseline, Constants.RELEASE_RAMP_MS)
 
-        filter_mix = 0.35 if wait else 0.0
-
-        self.player.set_passes(
-            [Constants.UNDERWATER_FREQUENCY_HZ],
-            q           = Constants.UNDERWATER_Q,
-            mix         = filter_mix,
-            duration_ms = Constants.RELEASE_RAMP_MS
-        )
+        self.update_stage_audio_effects(is_ducked = bool(wait))
 
     def resume_tutorial_audio(self) -> None:
         if not self.audio_enabled:
@@ -926,12 +1295,7 @@ class Tutorial(FloatingWindowGPU):
         self.player.set_volume(1.0, Constants.RESUME_AUDIO_RAMP_MS)
 
         self.animate_speed(speed, Constants.RESUME_AUDIO_RAMP_MS)
-
-        self.player.set_passes(
-            [Constants.UNDERWATER_FREQUENCY_HZ],
-            mix         = 0.0,
-            duration_ms = Constants.RESUME_AUDIO_RAMP_MS
-        )
+        self.update_stage_audio_effects(is_ducked = False)
 
     def stop_tutorial_audio(self) -> None:
         if self.audio_wind_down_sent:
@@ -957,7 +1321,7 @@ class Tutorial(FloatingWindowGPU):
 
         wait = self.current_page_wait()
 
-        if wait and wait["kind"] == "play_pause":
+        if wait and wait["kind"] in ("play_pause", "loop_playback"):
             return
 
         baseline = self.target_speed_baseline()
@@ -999,40 +1363,19 @@ class Tutorial(FloatingWindowGPU):
             duration_ms = 0
         )
 
-        self.player.set_passes(
-            [Constants.UNDERWATER_FREQUENCY_HZ],
-            q           = Constants.UNDERWATER_Q,
-            mix         = 0.0,
-            duration_ms = Constants.UNDERWATER_BLIP_MS
-        )
+        self.update_stage_audio_effects(is_ducked = bool(self.current_page_wait()))
 
-    # Cleanup
+    # Teardown
 
     def on_conductor_destroyed(self, *arguments: object) -> None:
         self.teardown()
         self.close()
 
-    def teardown(self) -> None:
-        self.disarm_current_stage()
-        self.disconnect_feedback_audio()
-        self.safe_disconnect(self.player.speed_changed, self.on_external_speed_change)
-
-        if not self.player.is_playing:
-            self.stop_tutorial_audio()
-            self.apply_cycle_button_speed()
-
-        if self.conductor is not None:
-            self.safe_disconnect(self.conductor.destroyed, self.on_conductor_destroyed)
-            self.safe_disconnect(self.conductor.speed_control_used, self.on_speed_control_used)
-
-        self.conductor = None
-
-        if self.loop_watchdog is not None:
-            self.loop_watchdog.stop()
-
     def eject_close(self) -> None:
         self.text_label.setText("Oh well, see ya.")
         self.close()
+
+    # Events
 
     def closeEvent(self, event: QCloseEvent) -> None:
         Constants.current_settings.set_value("_tutorial_shown", True)

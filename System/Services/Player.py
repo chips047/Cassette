@@ -26,6 +26,8 @@ from System.Common import (
     Constants
 )
 
+from System.Services import Audio
+
 from System.Interface           import Timing
 from System.Accelerated         import PlayerFunctions
 from System.Interface.Animation import LoomEngine
@@ -93,8 +95,9 @@ class PlaybackManager(QObject):
         self.scrub_last_target_position_ms  = 0.0
         self.scrub_last_event_time          = 0.0
         self.scrub_speed_filtered           = 0.0
-        self.scrub_friction_timer           = None
         self.supports_reverse_resampling    = False
+        self.scrub_speed                    = 0.0
+        self.scrub_gain                     = 0.0
 
         self.defaults                       = []
         self.eq_low_states                  = None
@@ -194,12 +197,6 @@ class PlaybackManager(QObject):
 
             setattr(self, f"{name}_property", property_handle)
 
-        self.scrub_friction_timer = Timing.Timer(
-            interval = 25,
-            callback = self.process_scrub_friction_tick,
-            parent   = self
-        )
-
         self.supports_reverse_resampling = self.detect_reverse_support()
 
     def cancel_property_timer(self, property_name: str) -> None:
@@ -290,15 +287,14 @@ class PlaybackManager(QObject):
             self.pulse_timer.deleteLater()
             self.pulse_timer = None
 
-        if self.scrub_friction_timer is not None and self.scrub_friction_timer.isActive():
-            self.scrub_friction_timer.stop()
-
         self.is_scrubbing                   = False
         self.was_playing_before_scrub       = False
         self.scrub_target_position_ms       = 0.0
         self.scrub_last_target_position_ms  = 0.0
         self.scrub_last_event_time          = 0.0
         self.scrub_speed_filtered           = 0.0
+        self.scrub_speed                    = 0.0
+        self.scrub_gain                     = 0.0
 
         self.base_speed                     = 1.0
         self.is_stopping                    = False
@@ -369,23 +365,19 @@ class PlaybackManager(QObject):
             return
 
         self.was_playing_before_scrub = self.is_playing
-        self.is_scrubbing             = True
-
-        self.scrub_target_position_ms      = max(0.0, min(self.duration_ms, float(start_position_ms)))
-        self.scrub_last_target_position_ms = self.scrub_target_position_ms
-        self.scrub_last_event_time         = time.perf_counter()
-        self.scrub_speed_filtered          = 0.0
+        self.scrub_target_position_ms = max(0.0, min(self.duration_ms, float(start_position_ms)))
+        self.scrub_last_event_time    = time.perf_counter()
+        self.scrub_speed              = 0.0
+        self.scrub_gain               = 0.0
 
         self.ensure_stream_opened()
 
         with self.lock:
-            self.position   = (self.scrub_target_position_ms * self.sample_rate) / 1000.0
-            self.is_playing = True
+            self.position     = (self.scrub_target_position_ms * self.sample_rate) / 1000.0
+            self.is_scrubbing = True
+            self.is_playing   = True
 
-        self.speed_property.set_base(0.0)
-
-        if not self.scrub_friction_timer.isActive():
-            self.scrub_friction_timer.start()
+        bpm_informer.set_speed(0.01)
 
     def update_scrubbing(self, target_position_ms: float) -> None:
         if self.data is None:
@@ -393,125 +385,97 @@ class PlaybackManager(QObject):
 
         if not self.is_scrubbing:
             self.start_scrubbing(target_position_ms)
-
             return
 
-        current_time   = time.perf_counter()
-        delta_time_sec = current_time - self.scrub_last_event_time
-
-        if delta_time_sec <= 0.001:
-            return
-
-        clamped_target_ms = max(0.0, min(self.duration_ms, float(target_position_ms)))
-        delta_audio_ms    = clamped_target_ms - self.scrub_last_target_position_ms
-
-        self.scrub_target_position_ms      = clamped_target_ms
-        self.scrub_last_target_position_ms = clamped_target_ms
-        self.scrub_last_event_time         = current_time
-
-        instant_speed = (delta_audio_ms / 1000.0) / delta_time_sec
-
-        if not self.supports_reverse_resampling:
-            instant_speed = abs(instant_speed)
-
-            with self.lock:
-                self.position = (clamped_target_ms * self.sample_rate) / 1000.0
-
-        clamped_speed             = max(-2.5, min(2.5, instant_speed))
-        self.scrub_speed_filtered = self.scrub_speed_filtered * 0.35 + clamped_speed * 0.65
-
-        speed_magnitude = abs(self.scrub_speed_filtered)
-
-        self.speed_property.set_base(self.scrub_speed_filtered)
-        self.apply_scrub_audio_shaping(speed_magnitude)
+        clamped_target_ms             = max(0.0, min(self.duration_ms, float(target_position_ms)))
+        self.scrub_target_position_ms = clamped_target_ms
+        self.scrub_last_event_time    = time.perf_counter()
 
     def stop_scrubbing(self) -> None:
         if not self.is_scrubbing:
             return
 
-        self.is_scrubbing = False
+        self.finalize_scrub_stop()
 
-        if self.scrub_friction_timer.isActive():
-            self.scrub_friction_timer.stop()
+    def finalize_scrub_stop(self) -> None:
+        target_position_ms = self.scrub_target_position_ms
 
-        self.set_eq(low = 1.0, mid = 1.0, high = 1.0, duration_ms = 120)
-        self.set_background_noise(mix = 0.0, duration_ms = 120)
+        with self.lock:
+            if self.data is not None and self.sample_rate > 0:
+                max_sample  = float(len(self.data) - 1)
+                target_sample = max(
+                    0.0,
+                    min(max_sample, (target_position_ms * self.sample_rate) / 1000.0)
+                )
+                self.position = target_sample
+
+            self.is_scrubbing            = False
+            self.scrub_speed             = 0.0
+            self.scrub_gain              = 0.0
+            self.playback_start_audio_ms = target_position_ms
+            self.playback_start_wall_time = time.time()
+
+        bpm_informer.set_speed(self.base_speed if self.was_playing_before_scrub else 1.0)
 
         if self.was_playing_before_scrub:
-            with self.lock:
-                self.playback_start_audio_ms  = self.get_position()
-                self.playback_start_wall_time = time.time()
-
-            self.set_speed(
-                self.base_speed,
-                duration_ms           = 180,
-                easing                = LoomEngine.Easing.ease_out_quad,
-                use_engine_multiplier = False
-            )
             self.playback_state_changed.emit(True)
-
             return
 
-        def on_finish_stop() -> None:
-            self.stop()
-            self.speed_property.set_base(self.base_speed)
+        self.stop()
 
-        self.set_speed(
-            0.0,
-            duration_ms           = 60,
-            easing                = LoomEngine.Easing.ease_out_quad,
-            on_finish             = on_finish_stop,
-            use_engine_multiplier = False
-        )
+    def update_scrub_servo(self, frames: int) -> float:
+        if self.sample_rate <= 0 or self.data is None or len(self.data) == 0:
+            return 0.0
 
-    def process_scrub_friction_tick(self) -> None:
-        if not self.is_scrubbing:
-            self.scrub_friction_timer.stop()
+        chunk_duration_sec = frames / float(self.sample_rate)
 
-            return
+        max_sample    = float(len(self.data) - 1)
+        target_sample = max(0.0, min(max_sample, (self.scrub_target_position_ms * self.sample_rate) / 1000.0))
 
-        elapsed_since_event_sec = time.perf_counter() - self.scrub_last_event_time
+        error_samples = target_sample - self.position
+        error_sec     = error_samples / float(self.sample_rate)
 
-        if elapsed_since_event_sec < 0.04:
-            return
+        if abs(error_sec) > 2.5:
+            lead_samples    = min(max_sample, 0.25 * float(self.sample_rate))
+            self.position   = max(0.0, min(max_sample, target_sample - math.copysign(lead_samples, error_samples)))
+            self.scrub_gain = min(self.scrub_gain, 0.15)
+            error_samples   = target_sample - self.position
+            error_sec       = error_samples / float(self.sample_rate)
 
-        self.scrub_speed_filtered *= 0.70
+        catchup_time_sec = max(0.055, chunk_duration_sec * 1.8)
+        desired_speed    = error_sec / catchup_time_sec
 
-        if abs(self.scrub_speed_filtered) < 0.03:
-            self.scrub_speed_filtered = 0.0
+        if abs(error_samples) < 4.0 and abs(self.scrub_speed) < 0.02:
+            desired_speed = 0.0
 
-        speed_magnitude = abs(self.scrub_speed_filtered)
+        if not self.supports_reverse_resampling and desired_speed < 0.0:
+            if error_samples < -(self.sample_rate * 0.05):
+                self.position    = target_sample
+                self.scrub_speed = 0.0
+                self.scrub_gain  = 0.0
+                return 0.0
 
-        self.speed_property.set_base(self.scrub_speed_filtered)
-        self.apply_scrub_audio_shaping(speed_magnitude)
+            desired_speed = 0.0
 
-    def apply_scrub_audio_shaping(self, speed_magnitude: float) -> None:
-        if speed_magnitude < 0.8:
-            high_gain = max(0.15, speed_magnitude * 1.25)
-            low_gain  = min(1.7, 1.0 + (1.0 - speed_magnitude) * 0.7)
-            noise_mix = min(0.03, speed_magnitude * 0.02)
+        desired_speed = max(-4.0, min(4.0, desired_speed))
 
-        else:
-            high_gain = 1.0
-            low_gain  = 1.0
-            noise_mix = 0.0
+        alpha_speed       = 1.0 - math.exp(-chunk_duration_sec / 0.025)
+        self.scrub_speed += (desired_speed - self.scrub_speed) * alpha_speed
 
-        self.set_eq(low = low_gain, mid = 1.0, high = high_gain, duration_ms = 40)
-        self.set_background_noise(mix = noise_mix, duration_ms = 40)
+        if self.scrub_speed < 0.0 and (self.position + frames * self.scrub_speed) < 0.0:
+            self.scrub_speed = -self.position / max(1, frames)
 
-    def synchronize_scrub_position(self, frames: int) -> None:
-        if self.sample_rate <= 0:
-            return
+        elif self.scrub_speed > 0.0 and (self.position + frames * self.scrub_speed) > max_sample:
+            self.scrub_speed = (max_sample - self.position) / max(1, frames)
 
-        target_sample = (self.scrub_target_position_ms * self.sample_rate) / 1000.0
-        discrepancy   = abs(self.position - target_sample)
+        start_gain       = self.scrub_gain
+        target_gain      = min(1.0, abs(self.scrub_speed) / 0.08)
+        alpha_gain       = 1.0 - math.exp(-chunk_duration_sec / 0.012)
+        self.scrub_gain += (target_gain - self.scrub_gain) * alpha_gain
 
-        if discrepancy > (self.sample_rate * 0.5):
-            self.position = target_sample
+        bpm_informer.set_speed(abs(self.scrub_speed))
 
-            return
-
-        self.position = self.position * 0.80 + target_sample * 0.20
+        return start_gain
 
     # Beat Detection
 
@@ -572,7 +536,7 @@ class PlaybackManager(QObject):
             on_ready: object = None
         ) -> None:
 
-        data, sample_rate = soundfile.read(path, dtype = "float32")
+        data, sample_rate = Audio.load_audio(path)
         self.load_audio_from_data(data, sample_rate, on_ready = on_ready)
 
     def open_stream(self) -> None:
@@ -1065,7 +1029,7 @@ class PlaybackManager(QObject):
     def build_processing_context(self) -> dict[str, object]:
         return {
             "position":               self.position,
-            "speed":                  self.speed,
+            "speed": self.scrub_speed if self.is_scrubbing else self.speed,
             "volume":                 self.volume,
             "sample_rate":            self.sample_rate,
             "max_index":              len(self.data) - 1,
@@ -1099,29 +1063,30 @@ class PlaybackManager(QObject):
         }
 
     def process_audio_chunk(self, frames: int) -> numpy.ndarray:
-        context = self.build_processing_context()
+        start_scrub_gain = 1.0
 
         if self.is_scrubbing:
-            self.synchronize_scrub_position(frames)
+            start_scrub_gain = self.update_scrub_servo(frames)
+
+        context = self.build_processing_context()
 
         self.check_start_radio_noise(float(context["radio_noise_intensity"]))
 
         block = self.generate_audio_block(frames, context)
 
         if self.is_scrubbing:
-            speed_magnitude = abs(float(context["speed"]))
+            self.position = max(0.0, min(float(len(self.data) - 1), self.position))
+            gain_ramp     = numpy.linspace(start_scrub_gain, self.scrub_gain, frames, dtype = numpy.float32)[:, None]
+            block         = block * gain_ramp
 
-            if speed_magnitude < 0.05:
-                block *= (speed_magnitude / 0.05)
-
-        self.process_beat_detection(block)
-
-        block = self.apply_eq(block, context)
-        block = self.apply_reverb_and_noise(block, context)
-        block = self.apply_passes(block, context)
-        block = self.apply_echo(block, context)
-        block = self.apply_bitcrush(block, context)
-        block = self.apply_radio_noise_effect(block, context)
+        else:
+            self.process_beat_detection(block)
+            block = self.apply_eq(block, context)
+            block = self.apply_reverb_and_noise(block, context)
+            block = self.apply_passes(block, context)
+            block = self.apply_echo(block, context)
+            block = self.apply_bitcrush(block, context)
+            block = self.apply_radio_noise_effect(block, context)
 
         block *= float(context["volume"])
 
@@ -1761,6 +1726,35 @@ class PlaybackManager(QObject):
             easing
         )
 
+    def reset_effects(
+            self,
+            duration_ms:  int  = 0,
+            reset_speed:  bool = False,
+            reset_volume: bool = True
+        ) -> None:
+
+        if reset_speed:
+            self.set_speed(self.base_speed, duration_ms = duration_ms, update_base = False)
+
+        if reset_volume:
+            self.set_volume(1.0, duration_ms = duration_ms)
+
+        self.set_passes([], q = 1.0, mix = 0.0, gain = 1.0, duration_ms = duration_ms)
+        self.set_eq(low = 1.0, mid = 1.0, high = 1.0, duration_ms = duration_ms)
+        self.set_reverb(mix = 0.0, duration_ms = duration_ms)
+        self.set_background_noise(mix = 0.0, duration_ms = duration_ms)
+        self.set_bitcrush(bits = 16, downsample = 1, mix = 0.0, duration_ms = duration_ms)
+        self.set_echo(mix = 0.0, delay_ms = 180.0, feedback = 0.25, duration_ms = duration_ms)
+        self.set_noise(intensity = 0.0, mix = 0.0, permanent = False, duration_ms = duration_ms)
+        self.set_channel_delay(left_to_ms = 0.0, right_to_ms = 0.0, duration_ms = duration_ms)
+
+        if duration_ms <= 0:
+            self.set_property("pass_q", 1.0)
+            self.set_property("pass_gain", 1.0)
+            self.echo_mode          = "constant"
+            self.echo_focus         = "all"
+            self.radio_noise_active = False
+
     def full_shutdown(self) -> None:
         self.reset_playback_state()
 
@@ -2095,9 +2089,9 @@ class UISoundManager:
 # Byte Beat Synthesis
 
 def shift_right_unsigned(
-            value:  int,
-            amount: int
-        ) -> int:
+        value:  int | numpy.ndarray,
+        amount: int | numpy.ndarray
+    ) -> int | numpy.ndarray:
 
     return (value % 0x100000000) >> (amount & 0x1F)
 
@@ -2107,7 +2101,8 @@ class ByteBeatPlayer:
         self.channels          = 1
         self.device            = None
         self.lock              = threading.RLock()
-        self.formula_bytecode  = None
+        self.compiled_func     = None
+        self.is_vectorized     = False
         self.generator         = None
         self.time_index        = 0
         self.volume            = 0.3
@@ -2150,16 +2145,29 @@ class ByteBeatPlayer:
     def set_formula(self, formula_string: str) -> None:
         try:
             processed_formula = self.preprocess_formula(formula_string)
-            compiled_formula  = compile(processed_formula, "<string>", "eval")
+            func = eval(f"lambda t: ({processed_formula})", self.execution_context)
+
+            _ = func(0)
+
+            is_vectorized = False
+
+            try:
+                test_t = numpy.array([0, 1, 2, 3], dtype = numpy.int64)
+                test_out = func(test_t)
+                if isinstance(test_out, numpy.ndarray) and test_out.shape == test_t.shape:
+                    is_vectorized = True
+            
+            except Exception:
+                is_vectorized = False
 
         except Exception:
             logger.error("Formula incorrect: {}", formula_string)
-
             return
 
         with self.lock:
-            self.formula_bytecode = compiled_formula
-            self.time_index       = 0
+            self.compiled_func = func
+            self.is_vectorized = is_vectorized
+            self.time_index    = 0
 
     def ensure_device(self) -> None:
         if self.device is not None:
@@ -2185,10 +2193,12 @@ class ByteBeatPlayer:
         return silence_buffer.tobytes()
 
     def calculate_single_sample(self, time_value: int) -> int:
-        self.execution_context["t"] = time_value
+        func = self.compiled_func
+        if func is None:
+            return 0
 
         try:
-            calculation_result = eval(self.formula_bytecode, self.execution_context)
+            calculation_result = func(time_value)
             byte_value         = int(calculation_result) & 255
 
             return int((byte_value - 128) * 254 * self.volume)
@@ -2197,14 +2207,41 @@ class ByteBeatPlayer:
             return 0
 
     def process_audio_block(self, number_of_frames: int) -> bytes:
-        output_buffer = numpy.zeros(number_of_frames, dtype = numpy.int16)
+        with self.lock:
+            func          = self.compiled_func
+            is_vectorized = self.is_vectorized
+            time_index    = self.time_index
+            time_scale    = self.time_scale
+            gain          = 254.0 * self.volume
+
+        if func is None:
+            return self.generate_silence_block(number_of_frames)
+
+        if is_vectorized:
+            try:
+                t_array = ((time_index + numpy.arange(number_of_frames)) * time_scale).astype(numpy.int64)
+                raw     = func(t_array)
+                raw_b   = raw.astype(numpy.int64) & 255
+                output_buffer = ((raw_b - 128) * gain).astype(numpy.int16)
+            
+            except Exception:
+                output_buffer = numpy.zeros(number_of_frames, dtype = numpy.int16)
+        
+        else:
+            output_buffer = numpy.zeros(number_of_frames, dtype = numpy.int16)
+        
+            for frame_index in range(number_of_frames):
+                scaled_time = int((time_index + frame_index) * time_scale)
+        
+                try:
+                    res = int(func(scaled_time)) & 255
+                    output_buffer[frame_index] = int((res - 128) * gain)
+        
+                except Exception:
+                    output_buffer[frame_index] = 0
 
         with self.lock:
-            for frame_index in range(number_of_frames):
-                scaled_time                = int(self.time_index * self.time_scale)
-                output_buffer[frame_index] = self.calculate_single_sample(scaled_time)
-                self.time_index            += 1
-
+            self.time_index += number_of_frames
             self.update_intensity(output_buffer, number_of_frames)
 
         return output_buffer.tobytes()
@@ -2226,9 +2263,8 @@ class ByteBeatPlayer:
         number_of_frames = yield b""
 
         while True:
-            if self.formula_bytecode is None:
+            if self.compiled_func is None:
                 number_of_frames = yield self.generate_silence_block(number_of_frames)
-
                 continue
 
             number_of_frames = yield self.process_audio_block(number_of_frames)
@@ -2241,11 +2277,10 @@ class ByteBeatPlayer:
             self.device.stop()
             self.device.close()
 
-        self.device                 = None
-        self.formula_bytecode       = None
-        self.generator              = None
-        self.time_index             = 0
-        self.execution_context["t"] = 0
+        self.device        = None
+        self.compiled_func = None
+        self.generator     = None
+        self.time_index    = 0
 
 # Tempo Animation
 
@@ -2262,7 +2297,6 @@ class BPMAnimator(QObject):
         self.counter          = 0
         self.current_bpm      = 120
         self.current_speed    = 1.0
-        self.next_tick_ms     = 0
 
         self.last_time        = 0
         self.time_accumulator = 0.0
@@ -2276,7 +2310,7 @@ class BPMAnimator(QObject):
 
     def beat16_interval(self) -> int:
         bpm   = max(1, self.current_bpm)
-        speed = max(0.01, self.current_speed)
+        speed = max(0.01, abs(self.current_speed))
 
         return max(1, int(60000 / (bpm * speed * 4)))
 

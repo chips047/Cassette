@@ -153,9 +153,6 @@ class WaveformController(QObject):
         self.tile_generation_id += 1
         self.clear()
 
-    def get_tiles_snapshot(self) -> dict[int, QPixmap]:
-        return dict(self.waveform_tiles)
-
     def compute_tile_image(
             self,
             tile_index:         int,

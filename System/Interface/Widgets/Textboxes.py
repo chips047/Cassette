@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import time
 import random
 import string
 import webbrowser
@@ -680,6 +681,21 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
             multiply_duration_by_speed = False
         )
 
+# Megalovania Scale Mapping
+
+MEGALOVANIA_NOTE_SPEEDS: dict[str, float] = {
+    "0": 0.7127,
+    "1": 0.8000,
+    "2": 0.8980,
+    "3": 0.9514,
+    "4": 1.0679,
+    "5": 1.1314,
+    "6": 1.1986,
+    "7": 1.4254,
+    "8": 1.6000,
+    "9": 1.9027
+}
+
 # Search Textbox
 
 @Dev.track_ram
@@ -746,6 +762,9 @@ class SearchTextbox(Textbox):
 
         self.search_box_glitch_count = 0
         self.random_quote_enabled: bool = True
+        self.megalovania_active: bool = False
+        self.last_typed_symbol: str = ""
+        self.recent_digit_taps: list[tuple[str, float]] = []
 
         self.setStyleSheet(Styles.Controls.FloatingSearchTextBox)
         self.setMinimumHeight(35)
@@ -765,8 +784,17 @@ class SearchTextbox(Textbox):
             single_shot = True
         )
 
+        self.megalovania_reset_timer = Timer(
+            interval    = 5000,
+            callback    = self.deactivate_megalovania_mode,
+            single_shot = True,
+            parent      = self
+        )
+
         if random.random() > 0.9:
             QTimer.singleShot(30000, self.set_random_quote)
+
+    # Quotes and Glitches
 
     def set_random_quote(self) -> None:
         if not self.random_quote_enabled:
@@ -811,6 +839,103 @@ class SearchTextbox(Textbox):
 
         self.random_title_timer.start(random.randint(30, 400))
 
+    # Megalovania Easter Egg
+
+    def deactivate_megalovania_mode(self) -> None:
+        self.megalovania_active = False
+        self.recent_digit_taps.clear()
+        self.megalovania_reset_timer.stop()
+
+    def process_digit_input(
+            self,
+            digit: str
+        ) -> None:
+
+        current_timestamp = time.monotonic()
+        self.recent_digit_taps.append((digit, current_timestamp))
+
+        if len(self.recent_digit_taps) > 10:
+            self.recent_digit_taps.pop(0)
+
+        if self.megalovania_active:
+            self.megalovania_reset_timer.start(5000)
+            return
+
+        if len(self.recent_digit_taps) < 3:
+            return
+
+        first_digit, first_time   = self.recent_digit_taps[-3]
+        second_digit, second_time = self.recent_digit_taps[-2]
+        third_digit, third_time   = self.recent_digit_taps[-1]
+
+        if first_digit != second_digit:
+            return
+
+        if int(third_digit) <= int(second_digit):
+            return
+
+        interval_first  = second_time - first_time
+        interval_second = third_time - second_time
+
+        if not (0.05 <= interval_first <= 0.40):
+            return
+
+        if not (0.08 <= interval_second <= 1.20):
+            return
+
+        rhythm_ratio = interval_second / max(0.001, interval_first)
+
+        if not (1.20 <= rhythm_ratio <= 4.00):
+            return
+
+        self.megalovania_active = True
+        self.megalovania_reset_timer.start(5000)
+
+    # Sound Playback
+
+    def schedule_input_animation(self) -> None:
+        if not self.megalovania_active or self.last_typed_symbol not in MEGALOVANIA_NOTE_SPEEDS:
+            super().schedule_input_animation()
+            return
+
+        note_speed             = MEGALOVANIA_NOTE_SPEEDS[self.last_typed_symbol]
+        cursor_global_position = self.get_cursor_global_position()
+        current_pan            = self.calculate_screen_pan(cursor_global_position)
+
+        Player.ui_player.play_sound(
+            "Controls/Textbox/Symbol",
+            speed                  = note_speed,
+            setting_key            = "textbox_sounds",
+            volume                 = 0.75,
+            pan                    = current_pan,
+            enable_tone_randomizer = False
+        )
+
+        if not self.animations_enabled:
+            return
+
+        self.position_handle.set_base(QPoint(0, -6))
+        self.position_handle.set_target(
+            value                      = QPoint(0, 0),
+            duration_ms                = 200,
+            easing_function            = LoomEngine.Easing.ease_out_expo,
+            multiply_duration_by_speed = False
+        )
+
+    # Event Handlers
+
+    def keyPressEvent(self, event: QEvent) -> None:
+        typed_character        = event.text()
+        self.last_typed_symbol = typed_character
+
+        if typed_character.isdigit():
+            self.process_digit_input(typed_character)
+
+        elif self.megalovania_active and typed_character:
+            self.deactivate_megalovania_mode()
+
+        super().keyPressEvent(event)
+
     def get_easter_response(self, text: str) -> str | None:
         match = re.fullmatch(r"[38](=+)3", text)
 
@@ -833,19 +958,30 @@ class SearchTextbox(Textbox):
 
         ParryGameWindow(parent = self.window()).exec()
 
+    def open_dodge_game(self) -> None:
+        self.clear()
+
+        from System.Interface.Windows import HeartDodgeWindow
+
+        HeartDodgeWindow(parent = self.window()).exec()
+
     def on_text_changed(self, text: str) -> None:
         normalized_text = (text or "").lower().strip().replace(" ", "")
+
+        if not normalized_text and self.megalovania_active:
+            self.deactivate_megalovania_mode()
+
         easter_response = self.get_easter_response(normalized_text)
 
         if easter_response:
             self.setText(easter_response)
-
             return
 
         easter_eggs = {
-            "subject106": lambda: self.random_title_timer.start(),
-            "chips047":   lambda: webbrowser.open("https://github.com/chips047"),
-            "tamashika":  self.open_parry_game
+            "subject106":    lambda: self.random_title_timer.start(),
+            "chips047":      lambda: webbrowser.open("https://github.com/chips047"),
+            "tamashika":     self.open_parry_game,
+            "determination": self.open_dodge_game
         }
 
         if normalized_text in easter_eggs:

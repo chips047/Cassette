@@ -3,8 +3,7 @@ from __future__ import annotations
 from PyQt6.QtCore import (
     Qt,
     QSize,
-    pyqtProperty,
-    QPropertyAnimation
+    QElapsedTimer
 )
 
 from PyQt6.QtGui import (
@@ -35,6 +34,11 @@ from System.Common import (
 
 from System.Interface import Timing
 
+from System.Interface.Animation import (
+    Lifecycle,
+    LoomEngine
+)
+
 # Content Canvas
 
 @Dev.track_ram
@@ -57,7 +61,7 @@ class ContentCanvas(QWidget):
 # Fade Overlay Widget
 
 @Dev.track_ram
-class FadeOverlay(QWidget):
+class FadeOverlay(Lifecycle.LoomAnimationMixin, QWidget):
     def __init__(
             self,
             color:             QColor,
@@ -69,16 +73,47 @@ class FadeOverlay(QWidget):
 
         self.overlay_color     = color
         self.is_top_positioned = is_top_positioned
-        self.opacity_value     = 0.0
+        self.target_opacity    = 0.0
+
+        self.opacity_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "opacity",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_opacity_changed
+        )
 
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.hide()
 
+    def on_opacity_changed(self, value: float) -> None:
+        self.update()
+
+    def fade_to(self, should_be_visible: bool) -> None:
+        target_opacity = 1.0 if should_be_visible else 0.0
+
+        if self.target_opacity == target_opacity:
+            return
+
+        self.target_opacity = target_opacity
+        current_opacity     = float(self.opacity_handle.value)
+
+        if should_be_visible:
+            self.show()
+
+        self.opacity_handle.play_curve(
+            keyframes                  = [(0.0, current_opacity), (1.0, target_opacity)],
+            duration_ms                = 175,
+            easing_function            = LoomEngine.Easing.linear,
+            multiply_duration_by_speed = False,
+            finished                   = None if should_be_visible else self.hide
+        )
+
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setOpacity(self.opacity_value)
+        painter.setOpacity(float(self.opacity_handle.value))
 
         gradient = QLinearGradient(0, 0, 0, self.height())
 
@@ -99,19 +134,10 @@ class FadeOverlay(QWidget):
         painter.setBrush(QBrush(gradient))
         painter.drawRect(self.rect())
 
-    @pyqtProperty(float)
-    def opacity(self) -> float:
-        return self.opacity_value
-
-    @opacity.setter
-    def opacity(self, value: float) -> None:
-        self.opacity_value = value
-        self.update()
-
 # Elastic Scroll Area
 
 @Dev.track_ram
-class ElasticScrollArea(QScrollArea):
+class ElasticScrollArea(Lifecycle.LoomAnimationMixin, QScrollArea):
     def __init__(
             self,
             parent:      QWidget | None = None,
@@ -121,12 +147,13 @@ class ElasticScrollArea(QScrollArea):
 
         super().__init__(parent)
 
-        self.raw_scroll_position = 0.0
-        self.velocity_speed      = 0.0
-        self.scrolling_is_active = False
-        self.fade_height         = fade_height
-        self.animations          = {}
-        self.scroll_sensitivity  = 0.175 * (Constants.current_settings["wheel_scroll_sensitivity_percent"] / 100.0)
+        self.raw_scroll_position      = 0.0
+        self.velocity_speed           = 0.0
+        self.scrolling_is_active      = False
+        self.animation_connected      = False
+        self.fade_height              = fade_height
+        self.scroll_sensitivity       = 0.175 * (Constants.current_settings["wheel_scroll_sensitivity_percent"] / 100.0)
+        self.tick_elapsed_timer       = QElapsedTimer()
 
         self.setStyleSheet(Styles.Other.Transparent)
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -160,12 +187,6 @@ class ElasticScrollArea(QScrollArea):
             interval    = Constants.USER_SCROLL_IDLE_TIMEOUT,
             callback    = self.handle_scroll_finished,
             single_shot = True,
-            parent      = self
-        )
-
-        self.animation_timer = Timing.Timer(
-            interval    = Constants.ANIMATION_TICK_INTERVAL,
-            callback    = self.process_animation_tick,
             parent      = self
         )
 
@@ -212,32 +233,47 @@ class ElasticScrollArea(QScrollArea):
         self.update_fade_visibility()
 
     def wheelEvent(self, event: QWheelEvent) -> None:
-        delta_y         = event.angleDelta().y()
-        limit_px        = self.calculate_maximum_scroll()
-        resistance      = self.calculate_resistance(limit_px, float(delta_y))
-        sensitivity     = self.scroll_sensitivity
+        delta_y     = event.angleDelta().y()
+        limit_px    = self.calculate_maximum_scroll()
+        resistance  = self.calculate_resistance(limit_px, float(delta_y))
+        sensitivity = self.scroll_sensitivity
 
         self.velocity_speed     -= (delta_y * sensitivity / 8.0) * resistance
         self.scrolling_is_active = True
 
         self.idle_timer.start(Constants.USER_SCROLL_IDLE_TIMEOUT)
-
-        if not self.animation_timer.isActive():
-            self.animation_timer.start()
+        self.start_scroll_animation()
 
         event.accept()
 
     def hideEvent(self, event: QHideEvent) -> None:
-        self.animation_timer.stop()
+        self.stop_scroll_animation()
         super().hideEvent(event)
 
     # Animation
 
+    def start_scroll_animation(self) -> None:
+        if self.animation_connected:
+            return
+
+        self.tick_elapsed_timer.restart()
+        LoomEngine.ui_engine.updated.connect(self.process_animation_tick)
+        self.animation_connected = True
+
+    def stop_scroll_animation(self) -> None:
+        if not self.animation_connected:
+            return
+
+        LoomEngine.ui_engine.updated.disconnect(self.process_animation_tick)
+        self.animation_connected = False
+
     def process_animation_tick(self) -> None:
+        elapsed_ms        = float(self.tick_elapsed_timer.restart())
+        delta_ratio       = min(3.0, max(0.1, elapsed_ms / 16.0))
         limit_px          = self.calculate_maximum_scroll()
         previous_position = self.raw_scroll_position
 
-        self.raw_scroll_position += self.velocity_speed
+        self.raw_scroll_position += self.velocity_speed * delta_ratio
 
         if not self.scrolling_is_active:
             if previous_position < 0.0 and self.raw_scroll_position >= 0.0:
@@ -250,7 +286,7 @@ class ElasticScrollArea(QScrollArea):
 
         overshoot_px = self.calculate_overshoot(limit_px)
 
-        self.update_velocity(overshoot_px)
+        self.update_velocity(overshoot_px, delta_ratio)
         self.apply_content_position()
 
         should_stop = (
@@ -262,7 +298,7 @@ class ElasticScrollArea(QScrollArea):
         if should_stop:
             self.raw_scroll_position = max(0.0, min(limit_px, self.raw_scroll_position))
             self.apply_content_position()
-            self.animation_timer.stop()
+            self.stop_scroll_animation()
 
     # Fades
 
@@ -294,43 +330,8 @@ class ElasticScrollArea(QScrollArea):
         can_scroll_up   = self.raw_scroll_position > 1.0 and is_scrollable
         can_scroll_down = self.raw_scroll_position < (limit_px - 1.0) and is_scrollable
 
-        self.animate_fade(self.top_fade,    can_scroll_up)
-        self.animate_fade(self.bottom_fade, can_scroll_down)
-
-    def animate_fade(
-            self,
-            widget:            FadeOverlay,
-            should_be_visible: bool
-        ) -> None:
-
-        target_opacity  = 1.0 if should_be_visible else 0.0
-        current_opacity = widget.opacity
-
-        if widget in self.animations:
-            existing_animation = self.animations[widget]
-
-            if existing_animation.state() == QPropertyAnimation.State.Running:
-                if existing_animation.endValue() == target_opacity:
-                    return
-
-            existing_animation.stop()
-
-        if current_opacity == target_opacity:
-            return
-
-        animation = QPropertyAnimation(widget, b"opacity")
-        animation.setDuration(175)
-        animation.setStartValue(current_opacity)
-        animation.setEndValue(target_opacity)
-
-        if should_be_visible:
-            widget.show()
-
-        else:
-            animation.finished.connect(lambda target_widget = widget: target_widget.hide())
-
-        animation.start()
-        self.animations[widget] = animation
+        self.top_fade.fade_to(can_scroll_up)
+        self.bottom_fade.fade_to(can_scroll_down)
 
     # Calculation
 
@@ -397,15 +398,22 @@ class ElasticScrollArea(QScrollArea):
 
         return max(0.05, 1.0 / (1.0 + excess_px / (resistance_base * 0.5))) * 0.3
 
-    def update_velocity(self, overshoot_px: float) -> None:
+    def update_velocity(
+            self,
+            overshoot_px: float,
+            delta_ratio:  float = 1.0
+        ) -> None:
+
         if overshoot_px == 0.0:
             inertia_percent      = Constants.current_settings.get("inertia_deceleration_percent", 100.0)
             deceleration_rate    = 0.93 * (inertia_percent / 100.0)
-            self.velocity_speed *= deceleration_rate
+            self.velocity_speed *= deceleration_rate ** delta_ratio
+
             return
 
         elif self.scrolling_is_active:
-            self.velocity_speed *= 0.8
+            self.velocity_speed *= 0.8 ** delta_ratio
+
             return
 
         stiffness_percent = Constants.current_settings.get("scroll_spring_stiffness_percent", 100.0)
@@ -415,9 +423,9 @@ class ElasticScrollArea(QScrollArea):
         d = 0.50 * (damping_percent / 100.0)
         d = max(0.01, min(0.95, d))
 
-        spring_force         = -overshoot_px * k
+        spring_force         = -overshoot_px * k * delta_ratio
         self.velocity_speed += spring_force
-        self.velocity_speed *= (1.0 - d)
+        self.velocity_speed *= (1.0 - d) ** delta_ratio
 
     def calculate_position(
             self,

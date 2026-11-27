@@ -63,7 +63,7 @@ PHONE2 = DeviceConfig(
         "size":      (177, 385),
         "thickness": 6
     },
-    port_variants      = ["1"],
+    port_variants      = ["1", "3", "4ap"],
     port_map           = {
         "PHONE1": {
             "1":  ["1"],

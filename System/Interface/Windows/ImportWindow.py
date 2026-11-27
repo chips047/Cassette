@@ -3,10 +3,7 @@ from __future__ import annotations
 import random
 import mimetypes
 
-from PyQt6.QtGui import (
-    QDropEvent,
-    QDragEnterEvent
-)
+from PyQt6.QtGui import QDropEvent
 
 from PyQt6.QtWidgets import (
     QWidget,
@@ -26,9 +23,11 @@ from System.Interface.Windows import (
     BPMEditorBase
 )
 
+from System.Interface.Windows.Helpers import FloatingWindowDropMixin
+
 # Import Window Layout
 
-class ImportWindow(BPMEditorBase):
+class ImportWindow(FloatingWindowDropMixin, BPMEditorBase):
     def __init__(self, parent: QWidget | None = None) -> None:
         self.audio_path      = None
         self.save_path       = None
@@ -37,7 +36,7 @@ class ImportWindow(BPMEditorBase):
         self.prepare_thread  = None
         self.load_thread     = None
 
-        self.drag_loop_sound = None
+        self.init_drop_feedback()
 
         super().__init__(
             "Import",
@@ -149,49 +148,8 @@ class ImportWindow(BPMEditorBase):
             self.save_path is not None
         )
 
-    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        Player.ui_player.play_sound(
-            "Controls/DragDrop/Drop",
-            speed       = 1.03,
-            setting_key = "drag_drop_sounds"
-        )
-
-        if not self.drag_loop_sound:
-            self.drag_loop_sound = Player.ui_player.play_sound(
-                "Controls/DragDrop/Loop",
-                loop        = True,
-                setting_key = "drag_drop_sounds"
-            )
-
-        self.move_start_animation()
-        self.start_shake()
-
-        event.acceptProposedAction()
-
-    def dragLeaveEvent(self, event: object) -> None:
-        Player.ui_player.play_sound(
-            "Controls/DragDrop/Drop",
-            speed       = 0.94,
-            setting_key = "drag_drop_sounds"
-        )
-
-        if self.drag_loop_sound:
-            self.drag_loop_sound.stop()
-            self.drag_loop_sound = None
-
-        self.move_end_animation()
-        self.stop_shake()
-
     def dropEvent(self, event: QDropEvent) -> None:
-        Player.ui_player.play_sound(
-            "Controls/DragDrop/Drop",
-            speed       = 0.94,
-            setting_key = "drag_drop_sounds"
-        )
-
-        if self.drag_loop_sound:
-            self.drag_loop_sound.stop()
-            self.drag_loop_sound = None
+        self.finish_drop_feedback()
 
         found_valid_file = False
 
@@ -239,9 +197,8 @@ class ImportWindow(BPMEditorBase):
 
         else:
             self.title_label.setText("Import")
+            event.acceptProposedAction()
 
-        self.move_end_animation()
-        self.stop_shake()
         self.refresh_import_button()
 
     def accept_callback(self) -> None:
@@ -279,8 +236,8 @@ class ImportWindow(BPMEditorBase):
             "audio": {
                 "bpm":           bpm_settings["bpm"],
                 "beats":         bpm_settings["beats"],
-                "start_ms":      self.trim_widget.start_time_sec * 1000,
-                "end_ms":        self.trim_widget.end_time_sec   * 1000,
+                "start_ms":      int(round(self.trim_widget.start_time_sec * 1000.0)),
+                "end_ms":        int(round(self.trim_widget.end_time_sec   * 1000.0)),
                 "fade_in":       self.fade_in_textbox.text(),
                 "fade_out":      self.fade_out_textbox.text(),
                 "fade_in_type":  self.fade_in_selector.current_text().lower(),
@@ -291,3 +248,7 @@ class ImportWindow(BPMEditorBase):
 
         self.cleanup_audio()
         super().on_ok()
+
+    def really_close(self) -> None:
+        self.stop_drag_loop_sound()
+        super().really_close()

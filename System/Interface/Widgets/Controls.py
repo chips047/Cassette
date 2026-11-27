@@ -89,7 +89,7 @@ class BaseControlContainer(QWidget):
 
 # Base Control Widget
 
-class BaseControlWidget(QWidget):
+class BaseControlWidget(Lifecycle.LoomAnimationMixin, QWidget):
     def __init__(
             self,
             icon:              QIcon   | None = None,
@@ -105,7 +105,36 @@ class BaseControlWidget(QWidget):
         self.icon_label        = None
         self.value_label       = None
 
+        self.setup_flash_animation()
         self.setup_user_interface()
+
+    # Setup
+
+    def setup_flash_animation(self) -> None:
+        self.flash_opacity_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "flash_opacity",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_flash_opacity_changed
+        )
+
+    def on_flash_opacity_changed(self, value: float) -> None:
+        self.update()
+
+    def trigger_background_flash(
+            self,
+            peak_opacity: float = 0.22,
+            duration_ms:  int   = 240
+        ) -> None:
+
+        self.flash_opacity_handle.play_curve(
+            keyframes                  = [(0.0, peak_opacity), (1.0, 0.0)],
+            duration_ms                = duration_ms,
+            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            multiply_duration_by_speed = False,
+            snap_to_start              = True
+        )
 
     def setup_user_interface(self) -> None:
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -173,8 +202,29 @@ class BaseControlWidget(QWidget):
 
         self.main_layout.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
+    # Painting
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+
+        flash_opacity = float(self.flash_opacity_handle.value)
+
+        if flash_opacity <= 0.001:
+            return
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 255, 255, max(0, min(255, int(255.0 * flash_opacity)))))
+
+        flash_rectangle = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
+        painter.drawRoundedRect(flash_rectangle, 8.0, 8.0)
+        painter.end()
+
     def sizeHint(self) -> QSize:
         return QSize(self.minimumWidth(), Styles.Metrics.ElementHeight)
+
+# Draggable Value Control
 
 @Dev.track_ram
 class DraggableValueControl(BaseControlWidget):
@@ -213,8 +263,6 @@ class DraggableValueControl(BaseControlWidget):
         self.update_value_label()
         self.setStyleSheet(Styles.Controls.ValueControl)
 
-    # Audio Feedback
-
     # Audio & Haptic Feedback
 
     def play_tick_sound(self) -> None:
@@ -249,7 +297,7 @@ class DraggableValueControl(BaseControlWidget):
 
         self.current_value = clamped_value
         self.update_value_label()
-
+        self.trigger_background_flash()
         self.play_tick_sound()
 
         self.valueChanged.emit(self.current_value)
@@ -341,6 +389,8 @@ class DraggableValueControl(BaseControlWidget):
     def reset(self) -> None:
         self.current_value = self.initial_value
         self.update_value_label()
+
+# Rolling Text Label
 
 @Dev.track_ram
 class RollingTextLabel(Lifecycle.LoomAnimationMixin, QWidget):
@@ -532,6 +582,7 @@ class CycleButton(BaseControlWidget):
     def next_state(self) -> None:
         self.cycle_state()
         self.show_state(emit = True, animated = True)
+        self.trigger_background_flash(0.18, 220)
 
         Player.ui_player.play_sound("Alerts/Clicks/Toggle3")
 

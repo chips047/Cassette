@@ -252,16 +252,11 @@ class PulseStatusWidget(Lifecycle.LoomAnimationMixin, QWidget):
         self.last_update_time_sec     = time.perf_counter()
         self.manual_beat_mode         = False
         self.manual_beat_active       = False
+        self.simulation_connected     = False
 
         self.target_contour             = numpy.empty(0, dtype = numpy.float32)
         self.cached_resampled_contour   = None
         self.cached_contour_source_size = 0
-
-        self.simulation_timer = Timing.Timer(
-            interval = Constants.FPS_60,
-            callback = self.advance_simulation,
-            parent   = self
-        )
 
         self.setup_user_interface()
         self.setup_animations()
@@ -394,12 +389,17 @@ class PulseStatusWidget(Lifecycle.LoomAnimationMixin, QWidget):
         super().showEvent(event)
 
         self.last_update_time_sec = time.perf_counter()
-        self.simulation_timer.start()
+
+        if not self.simulation_connected:
+            LoomEngine.ui_engine.updated.connect(self.advance_simulation)
+            self.simulation_connected = True
 
     def hideEvent(self, event: QHideEvent) -> None:
         super().hideEvent(event)
 
-        self.simulation_timer.stop()
+        if self.simulation_connected:
+            LoomEngine.ui_engine.updated.disconnect(self.advance_simulation)
+            self.simulation_connected = False
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)

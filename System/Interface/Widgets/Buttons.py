@@ -9,6 +9,9 @@ from PyQt6.QtGui import (
     QIcon,
     QColor,
     QPainter,
+    QHideEvent,
+    QEnterEvent,
+    QFocusEvent,
     QMouseEvent,
     QPaintEvent,
     QFontMetrics
@@ -20,6 +23,7 @@ from PyQt6.QtCore import (
     QEvent,
     QPoint,
     QRectF,
+    QPointF,
     QObject,
     pyqtSignal,
     QElapsedTimer
@@ -30,6 +34,7 @@ from PyQt6.QtWidgets import (
     QWidget,
     QPushButton,
     QHBoxLayout,
+    QApplication,
     QStyleOptionButton
 )
 
@@ -39,7 +44,6 @@ from System.Common import (
     Styles,
     Constants
 )
-
 
 from System.Services import (
     Player,
@@ -84,6 +88,8 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
         self.original_size        = None
         self.glitch_sound_locked  = not enable_glitch_effect
         self.is_glitching         = False
+        self.press_corrupted      = False
+        self.external_scale       = 1.0
 
         self.press_scale_handle = LoomEngine.ui_engine.bind(
             owner      = self,
@@ -93,10 +99,20 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
             on_change  = self.on_press_scale_changed
         )
 
+        self.hover_scale_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "hover_scale",
+            base_value = 1.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_hover_scale_changed
+        )
+
         self.setup_glitch_effect()
 
         self.pressed.connect(self.animate_press)
         self.released.connect(self.animate_release)
+
+    # Setup
 
     def setup_glitch_effect(self) -> None:
         self.original_button_text = super().text()
@@ -111,12 +127,21 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
 
         self.installEventFilter(self)
 
+    # Animation Callbacks
+
     def on_press_scale_changed(self, value: float) -> None:
+        self.update()
+
+    def on_hover_scale_changed(self, value: float) -> None:
+        self.update()
+
+    def set_external_scale(self, scale: float) -> None:
+        self.external_scale = float(scale)
         self.update()
 
     def animate_press(self) -> None:
         self.press_scale_handle.set_target(
-            value           = 0.97,
+            value           = 0.95,
             duration_ms     = 100,
             easing_function = LoomEngine.Easing.ease_out_cubic
         )
@@ -139,6 +164,81 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
             duration_ms     = 100,
             easing_function = LoomEngine.Easing.ease_out_cubic
         )
+
+    # Press Text Corruption
+
+    def build_pressed_corrupted_text(self, click_position: QPointF) -> str | None:
+        text = self.original_button_text
+
+        if not text:
+            return None
+
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+
+        contents_rectangle = self.style().subElementRect(
+            QStyle.SubElement.SE_PushButtonContents,
+            option,
+            self
+        )
+
+        if not contents_rectangle.contains(click_position.toPoint()):
+            return None
+
+        metrics     = QFontMetrics(self.font())
+        text_width  = float(metrics.horizontalAdvance(text))
+        icon_offset = float(self.iconSize().width() + 4) if not self.icon().isNull() else 0.0
+        total_width = icon_offset + text_width
+        start_x     = float(contents_rectangle.center().x()) - (total_width / 2.0) + icon_offset
+
+        click_x          = float(click_position.x())
+        characters       = string.ascii_letters + string.digits
+        corrupted_chars  = list(text)
+        changed_anything = False
+
+        for index, character in enumerate(text):
+            if character.isspace():
+                continue
+
+            left_x     = start_x + float(metrics.horizontalAdvance(text[:index]))
+            right_x    = start_x + float(metrics.horizontalAdvance(text[:index + 1]))
+            center_x   = (left_x + right_x) * 0.5
+            hit_radius = max(10.0, (right_x - left_x) * 0.85)
+
+            if abs(click_x - center_x) > hit_radius:
+                continue
+
+            candidates             = [candidate for candidate in characters if candidate != character]
+            corrupted_chars[index] = random.choice(candidates)
+            changed_anything       = True
+
+        if not changed_anything:
+            return None
+
+        return "".join(corrupted_chars)
+
+    def apply_press_text_corruption(self, click_position: QPointF) -> None:
+        if self.is_glitching:
+            return
+
+        corrupted_text = self.build_pressed_corrupted_text(click_position)
+
+        if corrupted_text is None:
+            return
+
+        self.press_corrupted = True
+        super().setText(corrupted_text)
+
+    def restore_press_text(self) -> None:
+        if not self.press_corrupted:
+            return
+
+        self.press_corrupted = False
+
+        if not self.is_glitching:
+            super().setText(self.original_button_text)
+
+    # Glitch
 
     def on_glitch_frame_changed(self, frame: tuple[str, QPoint, QSize]) -> None:
         text, position_offset, size_offset = frame
@@ -182,6 +282,7 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
         if self.is_glitching:
             return
 
+        self.press_corrupted   = False
         self.is_glitching      = True
         self.original_position = self.pos()
         self.original_size     = self.size()
@@ -207,14 +308,62 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
     def unblock_glitch_sound(self) -> None:
         self.glitch_sound_locked = False
 
+    # Events
+
+    def enterEvent(self, event: QEnterEvent) -> None:
+        super().enterEvent(event)
+
+        if not self.isEnabled():
+            return
+
+        self.hover_scale_handle.set_target(
+            value           = 0.97,
+            duration_ms     = 140,
+            easing_function = LoomEngine.Easing.ease_out_cubic
+        )
+
+    def leaveEvent(self, event: QEvent) -> None:
+        super().leaveEvent(event)
+
+        self.restore_press_text()
+        self.hover_scale_handle.set_target(
+            value           = 1.0,
+            duration_ms     = 160,
+            easing_function = LoomEngine.Easing.ease_out_cubic
+        )
+
+    def focusOutEvent(self, event: QFocusEvent) -> None:
+        self.restore_press_text()
+        super().focusOutEvent(event)
+
+    def changeEvent(self, event: QEvent) -> None:
+        if event.type() in (QEvent.Type.WindowDeactivate, QEvent.Type.EnabledChange, QEvent.Type.ActivationChange):
+            self.restore_press_text()
+
+            if self.fast_clicked:
+                self.setDown(False)
+                self.fast_clicked = False
+
+        super().changeEvent(event)
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        self.restore_press_text()
+        self.hover_scale_handle.stop_targeting()
+        self.hover_scale_handle.set_base(1.0)
+        super().hideEvent(event)
+
     def paintEvent(self, event: QPaintEvent) -> None:
         painter     = QPainter(self)
-        press_scale = self.press_scale_handle.value
+        total_scale = (
+            float(self.press_scale_handle.value) *
+            float(self.hover_scale_handle.value) *
+            self.external_scale
+        )
 
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         painter.translate(self.width() / 2, self.height() / 2)
-        painter.scale(press_scale, press_scale)
+        painter.scale(total_scale, total_scale)
         painter.translate(-self.width() / 2, -self.height() / 2)
 
         option = QStyleOptionButton()
@@ -237,25 +386,37 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
 
             return
 
-        if event.button() == Qt.MouseButton.LeftButton and Constants.current_settings["mouse_click_behavior"] == "fast":
-            self.setDown(True)
-            self.pressed.emit()
-            self.clicked.emit()
-            self.fast_clicked = True
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.apply_press_text_corruption(event.position())
 
-            return
+            if Constants.current_settings["mouse_click_behavior"] == "fast":
+                self.setDown(True)
+                self.pressed.emit()
+                self.clicked.emit()
+                self.fast_clicked = True
+
+                if not (QApplication.mouseButtons() & Qt.MouseButton.LeftButton):
+                    self.restore_press_text()
+                    self.setDown(False)
+                    self.released.emit()
+                    self.fast_clicked = False
+
+                return
 
         self.fast_clicked = False
 
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self.fast_clicked:
-            self.setDown(False)
-            self.released.emit()
-            self.fast_clicked = False
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.restore_press_text()
 
-            return
+            if self.fast_clicked:
+                self.setDown(False)
+                self.released.emit()
+                self.fast_clicked = False
+
+                return
 
         super().mouseReleaseEvent(event)
 
@@ -286,11 +447,14 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
 
     def setText(self, text: str) -> None:
         self.original_button_text = text
+        self.press_corrupted      = False
         super().setText(text)
 
     def random_ass_text(self, length: int) -> str:
         characters = string.ascii_letters + string.digits
         return "".join(random.choices(characters, k = length))
+
+# Rectangular Button
 
 class RectangularButton(BaseButton):
     default_style_sheet: str   | None = None
@@ -383,11 +547,11 @@ class ConfirmButton(ButtonWithOutline):
             enable_glitch_effect = enable_glitch_effect
         )
 
-        self.idle_text             = text
-        self.confirm_text          = confirm_text
-        self.awaiting_confirm      = False
-        self.is_connected_to_beat  = False
-        self.cached_border_radius  = self.resolve_border_radius()
+        self.idle_text            = text
+        self.confirm_text         = confirm_text
+        self.awaiting_confirm     = False
+        self.is_connected_to_beat = False
+        self.cached_border_radius = self.resolve_border_radius()
 
         self.border_pulse_handle = LoomEngine.ui_engine.bind(
             owner      = self,
@@ -482,23 +646,25 @@ class ConfirmButton(ButtonWithOutline):
             easing_function = LoomEngine.Easing.ease_out_cubic
         )
 
-        tone = (self.elapsed_timer.elapsed() / self.confirmation_timer.interval()) + 0.7
-
     def paintEvent(self, event: QPaintEvent) -> None:
         super().paintEvent(event)
 
-        pulse_value = self.border_pulse_handle.value
+        pulse_value = float(self.border_pulse_handle.value)
 
         if pulse_value <= 0.0:
             return
 
         painter     = QPainter(self)
-        press_scale = self.press_scale_handle.value
+        total_scale = (
+            float(self.press_scale_handle.value) *
+            float(self.hover_scale_handle.value) *
+            self.external_scale
+        )
 
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         painter.translate(self.width() / 2, self.height() / 2)
-        painter.scale(press_scale, press_scale)
+        painter.scale(total_scale, total_scale)
         painter.translate(-self.width() / 2, -self.height() / 2)
 
         border_color = QColor(Styles.Colors.NothingAccent)
@@ -523,35 +689,6 @@ class ConfirmButton(ButtonWithOutline):
         )
 
         painter.end()
-
-@Dev.track_ram
-class NavButton(BaseButton):
-    def __init__(
-            self,
-            text:   str,
-            parent: QWidget | None = None
-        ) -> None:
-
-        super().__init__(text = text, parent = parent)
-
-        self.setText(text)
-        self.setFont(Utils.NType(10))
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setCheckable(True)
-        self.setFixedHeight(32)
-
-        self.active_style   = Styles.Buttons.Settings.CategoryActiveButton
-        self.inactive_style = Styles.Buttons.Settings.CategoryInactiveButton
-
-        self.set_active(False)
-
-    def set_active(self, is_active: bool) -> None:
-        self.setChecked(is_active)
-
-        style = self.active_style if is_active else self.inactive_style
-        self.setStyleSheet(style)
-
-    setActive = set_active
 
 @Dev.track_ram
 class OptionButton(BaseButton):
@@ -608,11 +745,7 @@ class ButtonRow(QHBoxLayout):
 
             self.buttons[text] = button
 
-    def unpack_button_item(
-            self,
-            item: tuple
-        ) -> tuple:
-
+    def unpack_button_item(self, item: tuple) -> tuple:
         if len(item) == 4:
             return item
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import time
 import random
 
@@ -19,8 +20,10 @@ from PyQt6.QtCore import (
 
 from System.Common import Constants
 
-from System.Services          import Player
-from System.Interface         import Timing
+from System.Services import Player
+
+from System.Interface import Timing
+
 from System.Interface.Windows import ErrorWindow
 
 from .. import Timeline
@@ -56,26 +59,13 @@ class KeyboardController(QObject):
     zoom_selection_requested     = pyqtSignal()
     zoom_fit_requested           = pyqtSignal()
 
-    TRACK_KEY_MAPPINGS: dict[Qt.Key, str] = {
-        Qt.Key.Key_A:     Constants.MASTER_TRACK_IDENTIFIER,
-        Qt.Key.Key_1:     "1",
-        Qt.Key.Key_2:     "2",
-        Qt.Key.Key_3:     "3",
-        Qt.Key.Key_4:     "4",
-        Qt.Key.Key_5:     "5",
-        Qt.Key.Key_6:     "6",
-        Qt.Key.Key_7:     "7",
-        Qt.Key.Key_8:     "8",
-        Qt.Key.Key_9:     "9",
-        Qt.Key.Key_0:     "10",
-        Qt.Key.Key_Minus: "11"
-    }
-
     def __init__(self, conductor: Timeline.ScrollableContent) -> None:
         super().__init__(conductor)
 
-        self.conductor        = conductor
-        self.playback_manager = conductor.playback_manager
+        self.conductor          = conductor
+        self.playback_manager   = conductor.playback_manager
+        self.current_bank_index = 0
+        self.bank_mode_active   = False
 
         self.conductor.installEventFilter(self)
 
@@ -85,15 +75,186 @@ class KeyboardController(QObject):
         self.space_press_times: list[float] = []
         self.easter_egg_active: bool        = False
 
-        self.space_hold_timer = Timing.Timer(
-            interval    = 800,
-            callback    = self.trigger_space_easter_egg,
-            single_shot = True,
-            parent      = self
-        )
-
         self.setup_track_hotkeys()
         self.setup_hotkeys()
+
+    # Track Keys and Banks
+
+    def total_banks(self) -> int:
+        numbered_tracks = [
+            track for track in self.conductor.track_names
+            if track != Constants.MASTER_TRACK_IDENTIFIER
+        ]
+
+        if len(numbered_tracks) <= 11:
+            return 1
+
+        return max(1, int(math.ceil(len(numbered_tracks) / 10.0)))
+
+    def cycle_bank(self) -> None:
+        total = self.total_banks()
+
+        if total <= 1:
+            return
+
+        self.bank_mode_active = True
+        next_bank_index       = (self.current_bank_index + 1) % total
+
+        self.set_bank(next_bank_index)
+
+    def next_bank(self) -> None:
+        total = self.total_banks()
+
+        if total <= 1:
+            return
+
+        self.bank_mode_active = True
+        next_bank_index       = (self.current_bank_index + 1) % total
+
+        self.set_bank(next_bank_index)
+
+    def previous_bank(self) -> None:
+        total = self.total_banks()
+
+        if total <= 1:
+            return
+
+        self.bank_mode_active = True
+        previous_bank_index   = (self.current_bank_index - 1) % total
+
+        self.set_bank(previous_bank_index)
+
+    def set_bank(self, bank_index: int) -> None:
+        self.bank_mode_active   = True
+        self.current_bank_index = bank_index
+
+        numbered_tracks = [
+            track for track in self.conductor.track_names
+            if track != Constants.MASTER_TRACK_IDENTIFIER
+        ]
+
+        total_numbered = len(numbered_tracks)
+
+        start_number = bank_index * 10 + 1
+        end_number   = min(total_numbered, (bank_index + 1) * 10)
+
+        Player.ui_player.play_sound("Controls/Selector/Page")
+
+        self.conductor.tooltip.show_tooltip_at(
+            f"Bank {bank_index + 1}: Tracks {start_number} -- {end_number}",
+            plan_hide          = True,
+            attach_to_selected = False
+        )
+
+        self.conductor.viewport().update()
+
+    def is_track_dimmed(self, track_name: str) -> bool:
+        if not self.bank_mode_active:
+            return False
+
+        if track_name == Constants.MASTER_TRACK_IDENTIFIER:
+            return False
+
+        numbered_tracks = [
+            track for track in self.conductor.track_names
+            if track != Constants.MASTER_TRACK_IDENTIFIER
+        ]
+        total_numbered = len(numbered_tracks)
+
+        if total_numbered <= 11:
+            return False
+
+        if track_name not in numbered_tracks:
+            return False
+
+        track_index = numbered_tracks.index(track_name)
+        bank_start  = self.current_bank_index * 10
+        bank_end    = bank_start + 10
+
+        return not (bank_start <= track_index < bank_end or track_index == bank_start + 10)
+
+    def get_track_for_key(self, key: Qt.Key) -> str | None:
+        if key == Qt.Key.Key_A:
+            return Constants.MASTER_TRACK_IDENTIFIER
+
+        numbered_tracks = [
+            track for track in self.conductor.track_names
+            if track != Constants.MASTER_TRACK_IDENTIFIER
+        ]
+        total_numbered = len(numbered_tracks)
+
+        digit_slots = {
+            Qt.Key.Key_1:     0,
+            Qt.Key.Key_2:     1,
+            Qt.Key.Key_3:     2,
+            Qt.Key.Key_4:     3,
+            Qt.Key.Key_5:     4,
+            Qt.Key.Key_6:     5,
+            Qt.Key.Key_7:     6,
+            Qt.Key.Key_8:     7,
+            Qt.Key.Key_9:     8,
+            Qt.Key.Key_0:     9,
+            Qt.Key.Key_Minus: 10
+        }
+
+        if key not in digit_slots:
+            return None
+
+        slot_offset = digit_slots[key]
+
+        if total_numbered <= 11:
+            if slot_offset < total_numbered:
+                return numbered_tracks[slot_offset]
+
+            return None
+
+        target_index = self.current_bank_index * 10 + slot_offset
+
+        if target_index < total_numbered:
+            return numbered_tracks[target_index]
+
+        return None
+
+    def handle_track_key(self, key: Qt.Key) -> None:
+        target_track = self.get_track_for_key(key)
+
+        if target_track:
+            self.spawn_track_glyph_requested.emit(target_track)
+
+    def get_key_hint_for_track(self, track_name: str) -> str | None:
+        if not self.bank_mode_active:
+            return None
+
+        if track_name == Constants.MASTER_TRACK_IDENTIFIER:
+            return None
+
+        numbered_tracks = [
+            track for track in self.conductor.track_names
+            if track != Constants.MASTER_TRACK_IDENTIFIER
+        ]
+        total_numbered = len(numbered_tracks)
+
+        if total_numbered <= 11:
+            return None
+
+        if track_name not in numbered_tracks:
+            return None
+
+        track_index = numbered_tracks.index(track_name)
+        bank_start  = self.current_bank_index * 10
+        bank_end    = bank_start + 10
+
+        digit_labels = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
+
+        if bank_start <= track_index < bank_end:
+            slot_offset = track_index - bank_start
+
+            return digit_labels[slot_offset]
+
+        if track_index == bank_start + 10:
+            return "-"
+
+        return None
 
     # Hotkey Setup
 
@@ -118,21 +279,29 @@ class KeyboardController(QObject):
             (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Y,                                     self.redo_requested.emit,               True),
             (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_Z, self.redo_requested.emit,               True),
 
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_C,     self.copy_requested.emit,            False),
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_V,     self.paste_requested.emit,           True),
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_X,     self.cut_requested.emit,              False),
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_D,     self.handle_duplicate,               False),
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_E,     self.handle_align_glyph_ends,        False),
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_S,     self.handle_align_glyph_starts,      False),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_C,     self.copy_requested.emit,               False),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_V,     self.paste_requested.emit,              True),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_X,     self.cut_requested.emit,                False),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_D,     self.handle_duplicate,                  False),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_E,     self.handle_align_glyph_ends,           False),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_S,     self.handle_align_glyph_starts,         False),
             (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Left,  lambda: self.handle_navigate_glyph(-1), False),
             (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Right, lambda: self.handle_navigate_glyph(1),  False),
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_F11,   self.playground_requested.emit,      False),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_F11,   self.playground_requested.emit,         False),
 
             (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_A,                                     self.handle_select_all,   False),
             (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_A, self.handle_select_track, False),
 
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Equal, lambda: self.scale_requested.emit(100.0),  True),
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Minus, lambda: self.scale_requested.emit(-100.0), True),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Equal, lambda: self.scale_requested.emit(self.conductor.scroll_controller.zoom_step * 5.0),  True),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Minus, lambda: self.scale_requested.emit(-self.conductor.scroll_controller.zoom_step * 5.0), True),
+
+            (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_Equal, lambda: self.conductor.scale_controller.zoom_vertical(0.05),  True),
+            (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_Minus, lambda: self.conductor.scale_controller.zoom_vertical(-0.05), True),
+            (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_0,     self.conductor.scale_controller.reset_vertical_zoom,         False),
+
+            (Qt.Key.Key_Equal,    self.cycle_bank,    False),
+            (Qt.Key.Key_PageDown, self.next_bank,     False),
+            (Qt.Key.Key_PageUp,   self.previous_bank, False),
 
             (Qt.Key.Key_F,                                     self.handle_zoom_fit,       False),
             (Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_F, self.handle_zoom_selection, False),
@@ -170,8 +339,23 @@ class KeyboardController(QObject):
             self.bind(key_combination, callback, auto_repeat = auto_repeat)
 
     def setup_track_hotkeys(self) -> None:
-        for key, track_identifier in self.TRACK_KEY_MAPPINGS.items():
-            self.bind(key, partial(self.spawn_track_glyph_requested.emit, track_identifier), auto_repeat = False)
+        track_keys = [
+            Qt.Key.Key_A,
+            Qt.Key.Key_1,
+            Qt.Key.Key_2,
+            Qt.Key.Key_3,
+            Qt.Key.Key_4,
+            Qt.Key.Key_5,
+            Qt.Key.Key_6,
+            Qt.Key.Key_7,
+            Qt.Key.Key_8,
+            Qt.Key.Key_9,
+            Qt.Key.Key_0,
+            Qt.Key.Key_Minus
+        ]
+
+        for key in track_keys:
+            self.bind(key, partial(self.handle_track_key, key), auto_repeat = False)
 
     # Event Filter
 
@@ -181,19 +365,7 @@ class KeyboardController(QObject):
             event:   QEvent
         ) -> bool:
 
-        event_type = event.type()
-
-        if event_type == QEvent.Type.KeyPress:
-            if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
-                self.space_hold_timer.start(800)
-
-        elif event_type == QEvent.Type.KeyRelease:
-            if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
-                self.space_hold_timer.stop()
-
-            if event.isAutoRepeat():
-                return super().eventFilter(watched, event)
-
+        if event.type() == QEvent.Type.KeyRelease and not event.isAutoRepeat():
             key_code = event.key()
 
             if key_code == Qt.Key.Key_Home:
@@ -215,6 +387,9 @@ class KeyboardController(QObject):
             elif key_code in (Qt.Key.Key_Up, Qt.Key.Key_Down):
                 Player.ui_player.release_sound("warning_move_track")
 
+                if self.conductor.glyph_controller:
+                    self.conductor.glyph_controller.reset_vertical_refusal_lock()
+
             elif key_code in (Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight):
                 Player.ui_player.release_sound("warning_brightness")
 
@@ -232,7 +407,6 @@ class KeyboardController(QObject):
             return
 
         self.easter_egg_active = True
-        self.space_hold_timer.stop()
         self.space_press_times.clear()
 
         if self.playback_manager.is_playing:
@@ -244,7 +418,6 @@ class KeyboardController(QObject):
         finally:
             self.easter_egg_active = False
             self.space_press_times.clear()
-            self.space_hold_timer.stop()
 
     # Arrow Navigation and Nudge Handlers
 
@@ -300,12 +473,22 @@ class KeyboardController(QObject):
         if self.playback_manager.is_playing:
             self.playback_manager.loop = not self.playback_manager.loop
             status = "enabled" if self.playback_manager.loop else "disabled"
-            self.conductor.tooltip.show_tooltip_at(f"Loop {status}", plan_hide = True)
+
+            self.conductor.tooltip.show_tooltip_at(
+                f"Loop {status}",
+                plan_hide          = True,
+                attach_to_selected = False
+            )
 
             return
 
         self.playback_manager.loop = True
-        self.conductor.tooltip.show_tooltip_at("Loop playback started", plan_hide = True)
+
+        self.conductor.tooltip.show_tooltip_at(
+            "Loop playback started",
+            plan_hide          = True,
+            attach_to_selected = False
+        )
 
         position_ms = self.conductor.get_playhead_position_ms()
         duration_ms = self.playback_manager.duration_ms
@@ -321,7 +504,7 @@ class KeyboardController(QObject):
     def handle_playback_toggle(self) -> None:
         if not self.playback_manager.is_playing:
             self.playback_manager.loop = False
-        
+
         current_time           = time.time()
         self.space_press_times = [press_time for press_time in self.space_press_times if current_time - press_time <= 1.5]
         self.space_press_times.append(current_time)
@@ -396,7 +579,7 @@ class KeyboardController(QObject):
         )
 
         self.conductor.set_playhead_position_ms(position_ms, True)
-        self.conductor.scroll_to_playhead()
+        self.conductor.scroll_to_playhead(animate = True)
 
     def go_to_start(self) -> None:
         self.jump_to_position(0.0, "Controls/Playhead/Forward", "playhead_home")
@@ -484,7 +667,11 @@ class KeyboardController(QObject):
                 else "Selection contains non - segmented glyphs."
             )
 
-            self.conductor.tooltip.show_tooltip_at(message, plan_hide = True)
+            self.conductor.tooltip.show_tooltip_at(
+                message,
+                plan_hide          = True,
+                attach_to_selected = True
+            )
 
             return
 
@@ -498,7 +685,11 @@ class KeyboardController(QObject):
                 lock_tag = "warning_segments"
             )
 
-            self.conductor.tooltip.show_tooltip_at("Selected glyphs must be on the same track.", plan_hide = True)
+            self.conductor.tooltip.show_tooltip_at(
+                "Selected glyphs must be on the same track.",
+                plan_hide          = True,
+                attach_to_selected = True
+            )
 
             return
 
@@ -525,7 +716,11 @@ class KeyboardController(QObject):
                 lock_tag = lock_tag
             )
 
-            self.conductor.tooltip.show_tooltip_at("No glyphs selected.", plan_hide = True)
+            self.conductor.tooltip.show_tooltip_at(
+                "No glyphs selected.",
+                plan_hide          = True,
+                attach_to_selected = False
+            )
 
             return False
 
@@ -535,7 +730,6 @@ class KeyboardController(QObject):
 
     def cleanup_shortcuts(self) -> None:
         self.conductor.removeEventFilter(self)
-        self.space_hold_timer.stop()
 
         for shortcut in self.shortcuts:
             shortcut.activated.disconnect()

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import math
-
 from enum import Enum
 
 from loguru import logger
@@ -50,22 +48,30 @@ class DeviceConfig:
 
     legacy_tracks: dict[int, dict[str, list[str]]] = field(default_factory = dict)
 
+    matrix_width:              int                       = field(init = False, default = 0)
+    matrix_height:             int                       = field(init = False, default = 0)
+    total_matrix_leds:         int                       = field(init = False, default = 0)
     matrix_led_coordinates:    list[tuple[float, float]] = field(init = False, default_factory = list)
     matrix_led_to_row_segment: list[tuple[str, int]]     = field(init = False, default_factory = list)
+    matrix_led_to_grid_index:  list[int]                 = field(init = False, default_factory = list)
 
     def __post_init__(self) -> None:
         if self.matrix_rows:
-            self.glyph_indexes = make_ranges(*self.matrix_rows)
-            total_matrix_leds  = sum(self.matrix_rows)
-            self.zone_indexes  = [[index] for index in range(total_matrix_leds)]
-            self.segments_map  = {
+            self.matrix_height     = len(self.matrix_rows)
+            self.matrix_width      = max(self.matrix_rows)
+            self.total_matrix_leds = sum(self.matrix_rows)
+            self.segments_map      = {
                 str(row_index + 1): count
                 for row_index, count in enumerate(self.matrix_rows)
             }
 
             self.build_matrix_geometry()
 
-        self.columns               = sum(len(group) for group in self.glyph_indexes)
+        self.columns = (
+            self.matrix_width * self.matrix_height
+            if self.is_matrix
+            else sum(len(group) for group in self.glyph_indexes)
+        )
         self.base_tracks           = len(self.glyph_indexes)
         self.custom_two_string     = f"{self.columns}cols"
         self.master_track_mode     = self.compute_master_track_mode()
@@ -87,49 +93,40 @@ class DeviceConfig:
         radius_x        = (maximum_columns - 1) / 2.0 if maximum_columns > 1 else 1.0
         radius_y        = (row_count - 1) / 2.0 if row_count > 1 else 1.0
 
-        coordinates: list[tuple[float, float]] = []
-        mapping:     list[tuple[str, int]]     = []
+        coordinates:       list[tuple[float, float]] = []
+        mapping:           list[tuple[str, int]]     = []
+        grid_indices:      list[int]                 = []
+        row_glyph_indexes: list[list[int]]           = []
 
         for row_index, row_width in enumerate(self.matrix_rows):
-            start_column = (maximum_columns - row_width) // 2
-            row_track    = str(row_index + 1)
-            y_normalized = (row_index - radius_y) / radius_y
+            start_column           = (maximum_columns - row_width) // 2
+            row_track              = str(row_index + 1)
+            y_normalized           = (row_index - radius_y) / radius_y
+            row_columns: list[int] = []
 
             for segment_index in range(row_width):
                 column_index = start_column + segment_index
                 x_normalized = (column_index - radius_x) / radius_x
+                grid_index   = row_index * maximum_columns + column_index
 
                 coordinates.append((round(x_normalized, 4), round(y_normalized, 4)))
                 mapping.append((row_track, segment_index))
+                grid_indices.append(grid_index)
+                row_columns.append(grid_index)
 
+            row_glyph_indexes.append(row_columns)
+
+        self.glyph_indexes             = row_glyph_indexes
+        self.zone_indexes              = [[grid_index] for grid_index in grid_indices]
         self.matrix_led_coordinates    = coordinates
         self.matrix_led_to_row_segment = mapping
+        self.matrix_led_to_grid_index  = grid_indices
+
+    # Properties
 
     @property
     def is_matrix(self) -> bool:
         return bool(self.matrix_rows)
-
-    def calculate_zone_offset(
-            self,
-            glyph_index: int
-        ) -> int:
-
-        if not self.segments_map:
-            return 0
-
-        offset = 0
-
-        for position_string, segment_count in sorted(self.segments_map.items()):
-            if glyph_index < int(position_string):
-                continue
-
-            offset += (segment_count - 1)
-
-        return offset
-
-    @property
-    def total_tracks(self) -> int:
-        return self.base_tracks
 
     @property
     def total_tracks_with_segments(self) -> int:
@@ -144,6 +141,26 @@ class DeviceConfig:
             return [MASTER_TRACK_IDENTIFIER] + [str(index) for index in range(1, self.master_track_segments + 1)]
 
         return [MASTER_TRACK_IDENTIFIER] + [str(index) for index in range(1, self.base_tracks + 1)]
+
+    # Track Resolution
+
+    def calculate_zone_offset(
+            self,
+            glyph_index: int
+        ) -> int:
+
+        if not self.segments_map:
+            return 0
+
+        offset = 0
+
+        for position_string, segment_count in sorted(self.segments_map.items(), key = lambda item: int(item[0])):
+            if glyph_index < int(position_string):
+                continue
+
+            offset += (segment_count - 1)
+
+        return offset
 
     def compute_master_track_mode(self) -> MasterTrackMode:
         if self.is_matrix:
@@ -164,7 +181,7 @@ class DeviceConfig:
 
     def compute_master_track_segments(self) -> int | None:
         if self.master_track_mode is MasterTrackMode.MATRIX:
-            return self.columns
+            return self.total_matrix_leds
 
         if self.master_track_mode is MasterTrackMode.MIRROR_ZONES:
             return self.segments_map["1"]
@@ -274,7 +291,7 @@ class DeviceConfig:
 
             active_segments = segments if segments is not None else range(self.master_track_segments)
 
-            zones_by_real_track: dict[str, list[int]] = {}
+            zones_by_real_track = {}
 
             for virtual_zone in active_segments:
                 real_track, real_zone = self.resolve_master_zone(virtual_zone)
@@ -378,9 +395,13 @@ class DeviceConfig:
 
         if self.master_track_mode is MasterTrackMode.MATRIX:
             if active_segments is None:
-                return list(range(self.columns))
+                return list(self.matrix_led_to_grid_index)
 
-            return [index for index in active_segments if 0 <= index < self.columns]
+            return [
+                self.matrix_led_to_grid_index[index]
+                for index in active_segments
+                if 0 <= index < len(self.matrix_led_to_grid_index)
+            ]
 
         if active_segments is None:
             active_segments = range(self.master_track_segments)

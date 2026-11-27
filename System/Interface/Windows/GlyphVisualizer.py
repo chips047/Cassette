@@ -187,7 +187,14 @@ class GlyphVisualizer(FloatingWindowGPU):
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         delta             = 0.07 if event.angleDelta().y() > 0 else -0.07
-        self.target_scale = numpy.clip(self.target_scale + delta, 0.3, 4.0)
+        self.target_scale = float(numpy.clip(self.target_scale + delta, 0.3, 4.0))
+
+        self.visual_scale_property.set_target(
+            value                      = self.target_scale,
+            duration_ms                = 220,
+            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            multiply_duration_by_speed = False
+        )
 
         self.resize_timer.start()
 
@@ -203,15 +210,20 @@ class GlyphVisualizer(FloatingWindowGPU):
             parent      = self
         )
 
-        self.timer = Timing.Timer(
-            interval = Constants.FPS_30,
-            callback = self.process_schedule,
-            parent   = self
+        self.schedule_connected = False
+        self.elapsed            = QElapsedTimer()
+
+        self.visual_scale_property = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "visual_scale",
+            base_value = 1.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_visual_scale_changed
         )
 
-        self.elapsed = QElapsedTimer()
-
-        LoomEngine.ui_engine.updated.connect(self.update_visual_scale)
+    def on_visual_scale_changed(self, value: float) -> None:
+        self.visual_scale = float(value)
+        self.update()
 
     def initialize_geometry(self) -> None:
         current_global_offset = 0
@@ -455,12 +467,18 @@ class GlyphVisualizer(FloatingWindowGPU):
         self.last_process_time = 0
 
         self.elapsed.start()
-        self.timer.start()
+
+        if not self.schedule_connected:
+            LoomEngine.ui_engine.updated.connect(self.process_schedule)
+            self.schedule_connected = True
 
     def stop_all(self) -> None:
         self.is_playing = False
 
-        self.timer.stop()
+        if self.schedule_connected:
+            LoomEngine.ui_engine.updated.disconnect(self.process_schedule)
+            self.schedule_connected = False
+
         self.virtual_time      = 0
         self.last_process_time = 0
 
@@ -518,14 +536,6 @@ class GlyphVisualizer(FloatingWindowGPU):
         self.set_schedule(composition.glyphs.visualizator_data)
         self.update_levels_for_time(self.last_scrubbed_ms)
         self.update()
-
-    def update_visual_scale(self) -> None:
-        if abs(self.target_scale - self.visual_scale) > 0.001:
-            self.visual_scale += (self.target_scale - self.visual_scale) * self.scale_smoothing
-            self.update()
-        
-        else:
-            self.visual_scale = self.target_scale
 
     def get_item_brightness(
             self,
@@ -587,13 +597,6 @@ class GlyphVisualizer(FloatingWindowGPU):
     # Utilities
 
     def exit(self, cleanup: bool = True) -> None:
-        if self.animations_active:
-            try:
-                LoomEngine.ui_engine.updated.disconnect(self.update_visual_scale)
-            
-            except (TypeError, RuntimeError):
-                pass
-
         self.allow_exit = True
         self.stop_all()
         self.resize_timer.stop()

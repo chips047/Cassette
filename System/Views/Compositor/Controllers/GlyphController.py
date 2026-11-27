@@ -7,19 +7,16 @@ import random
 from collections import deque
 
 from PyQt6.QtCore import (
-    Qt,
     QTimer,
     QObject,
     pyqtSignal
 )
 
-from System.Common import (
-    Styles,
-    Constants
-)
+from System.Common import Constants
 
 from System.Services import (
     Player,
+    Haptics,
     GlyphEffects
 )
 
@@ -48,6 +45,7 @@ class GlyphController(QObject):
     glyph_deleted          = pyqtSignal()
     glyph_property_changed = pyqtSignal(str)
     glyph_keyframe_edited  = pyqtSignal()
+    glyph_keyframe_action  = pyqtSignal(str)
     drag_state_changed     = pyqtSignal(bool)
 
     def __init__(self, conductor: Timeline.ScrollableContent) -> None:
@@ -62,9 +60,9 @@ class GlyphController(QObject):
         self.expanded_stack  = None
         self.caching_active  = True
 
+        self.collapsing_stack       = []
         self.expand_animations      = []
         self.collapse_animations    = []
-        self.collapse_refresh_timer = None
 
         self.hovered_item = None
         self.hover_timer  = Timing.Timer(
@@ -75,21 +73,10 @@ class GlyphController(QObject):
         )
 
         self.occlusion_controller = OcclusionController()
-
-        self.track_map = {
-            Qt.Key.Key_A:     Constants.MASTER_TRACK_IDENTIFIER,
-            Qt.Key.Key_1:     "1",
-            Qt.Key.Key_2:     "2",
-            Qt.Key.Key_3:     "3",
-            Qt.Key.Key_4:     "4",
-            Qt.Key.Key_5:     "5",
-            Qt.Key.Key_6:     "6",
-            Qt.Key.Key_7:     "7",
-            Qt.Key.Key_8:     "8",
-            Qt.Key.Key_9:     "9",
-            Qt.Key.Key_0:     "10",
-            Qt.Key.Key_Minus: "11"
-        }
+        self.pending_occlusion_tracks: set[str] = set()
+        self.occlusion_refresh_scheduled = False
+        self.bulk_selection_depth = 0
+        self.vertical_refusal_lock_direction: int | None = None
 
         self.undo_stack        = []
         self.redo_stack        = []
@@ -143,15 +130,54 @@ class GlyphController(QObject):
 
         target_track = selected[0].track
 
-        for item in self.glyph_items.values():
-            item.setSelected(item.track == target_track)
+        self.begin_bulk_selection()
+
+        try:
+            for item in self.glyph_items.values():
+                item.setSelected(item.track == target_track)
+
+        finally:
+            self.end_bulk_selection()
 
     def select_all_glyphs(self) -> None:
         if self.conductor.playback_manager.is_playing:
             return
 
-        for item in self.glyph_items.values():
-            item.setSelected(True)
+        self.begin_bulk_selection()
+
+        try:
+            for item in self.glyph_items.values():
+                item.setSelected(True)
+
+        finally:
+            self.end_bulk_selection()
+
+    def begin_bulk_selection(self) -> None:
+        self.bulk_selection_depth += 1
+
+    def end_bulk_selection(self) -> None:
+        if self.bulk_selection_depth == 0:
+            return
+
+        self.bulk_selection_depth -= 1
+
+        if self.bulk_selection_depth > 0:
+            return
+
+        self.pending_occlusion_tracks.clear()
+        self.refresh_all_occlusion()
+
+    def clear_selection(self) -> None:
+        if not self.conductor.scene.selectedItems():
+            return
+
+        self.begin_bulk_selection()
+
+        try:
+            self.conductor.scene.clearSelection()
+
+        finally:
+            self.end_bulk_selection()
 
     # Modification and History
 
@@ -214,6 +240,10 @@ class GlyphController(QObject):
         try:
             self.push_action(Actions.ActionModify(self, before_state, after_state))
             self.composition.update_bunch_of_glyphs(after_state)
+
+            if property_name == "track":
+                self.reconcile_expanded_stack_after_track_change(set(after_state))
+
             self.update_glyphs(after_state, animate_movement = animate_movement)
 
             self.elements_changed.emit()
@@ -226,7 +256,8 @@ class GlyphController(QObject):
             if removed_effects_count > 0:
                 self.conductor.tooltip.show_tooltip_at(
                     "Removed incompatible effect.",
-                    plan_hide = True
+                    plan_hide          = True,
+                    attach_to_selected = True
                 )
 
         finally:
@@ -277,11 +308,11 @@ class GlyphController(QObject):
             for glyph_id in selected_ids
         }
 
-        levels         = [max(0.0, min(1.0, float(value))) for value in segments]
+        levels         = [round(max(0.0, min(1.0, float(value))), 3) for value in segments]
         turned_on      = [index for index, level in enumerate(levels) if level > 0.0]
-        turned_levels  = [round(levels[index], 3) for index in turned_on]
-        all_turned_on  = len(turned_on) == len(levels) and all(level >= 0.999 for level in turned_levels)
-        all_binary     = all(level >= 0.999 for level in turned_levels)
+        turned_levels  = [levels[index] for index in turned_on]
+        all_turned_on  = len(turned_on) == len(levels) and all(level == 1.0 for level in turned_levels)
+        all_binary     = all(level in (0.0, 1.0) for level in levels)
 
         before_state = {
             glyph_id: copy.deepcopy(original_glyphs[glyph_id])
@@ -404,16 +435,22 @@ class GlyphController(QObject):
         before_state:   dict[int, dict] = {}
         after_state:    dict[int, dict] = {}
         deleted_glyphs: dict[int, dict] = {}
+        skipped_glyph_count = 0
 
         for glyph_id in self.get_selected_glyph_ids():
             glyph_data = self.composition.get_glyph(glyph_id)
 
-            if not glyph_data or "segments" not in glyph_data:
+            if not glyph_data:
+                continue
+
+            if "segments" not in glyph_data:
+                skipped_glyph_count += 1
                 continue
 
             segment_count = device.get_track_segment_count(glyph_data["track"])
 
             if not segment_count:
+                skipped_glyph_count += 1
                 continue
 
             existing_levels = glyph_data.get("segment_levels")
@@ -457,6 +494,18 @@ class GlyphController(QObject):
                 deleted_glyphs[glyph_id] = copy.deepcopy(glyph_data)
 
         if not before_state:
+            if skipped_glyph_count:
+                Player.ui_player.play_sound(
+                    f"Alerts/Warnings/Warning{random.randint(1, 4)}",
+                    lock_tag = "warning_shift_segments"
+                )
+                self.conductor.tooltip.show_tooltip_at(
+                    f"Cannot shift segments: {skipped_glyph_count} selected glyph"
+                    f"{'s have' if skipped_glyph_count != 1 else ' has'} no segments to shift.",
+                    plan_hide          = True,
+                    attach_to_selected = True
+                )
+
             return
 
         self.composition.start_batching()
@@ -495,7 +544,40 @@ class GlyphController(QObject):
                     "Controls/Glyphs/Delete",
                     setting_key = "glyph_deletion_sound"
                 )
-                self.conductor.tooltip.show_tooltip_at(message, plan_hide = True)
+
+                if skipped_glyph_count:
+                    Player.ui_player.play_sound(
+                        f"Alerts/Warnings/Warning{random.randint(1, 4)}",
+                        lock_tag = "warning_shift_segments"
+                    )
+                    message += (
+                        f" Skipped {skipped_glyph_count} selected glyph"
+                        f"{'s' if skipped_glyph_count != 1 else ''} with no segments to shift."
+                    )
+
+                self.conductor.tooltip.show_tooltip_at(
+                    message,
+                    plan_hide          = True,
+                    attach_to_selected = False
+                )
+
+            elif skipped_glyph_count:
+                Player.ui_player.play_sound(
+                    name        = "Alerts/Clicks/Toggle3",
+                    speed       = 1.1 if delta > 0 else 0.9,
+                    setting_key = "other_glyph_sounds"
+                )
+                Player.ui_player.play_sound(
+                    f"Alerts/Warnings/Warning{random.randint(1, 4)}",
+                    lock_tag = "warning_shift_segments"
+                )
+                self.conductor.tooltip.show_tooltip_at(
+                    f"Shifted segments for {len(after_state)} glyphs. Skipped "
+                    f"{skipped_glyph_count} selected glyph"
+                    f"{'s with' if skipped_glyph_count != 1 else ' with'} no segments to shift.",
+                    plan_hide          = True,
+                    attach_to_selected = True
+                )
 
             else:
                 Player.ui_player.play_sound(
@@ -522,7 +604,8 @@ class GlyphController(QObject):
                 else:
                     self.conductor.tooltip.show_tooltip_at(
                         f"Shifted segments for {len(after_state)} glyphs.",
-                        plan_hide = True
+                        plan_hide          = True,
+                        attach_to_selected = True
                     )
 
         finally:
@@ -750,7 +833,7 @@ class GlyphController(QObject):
 
     def undo(self) -> None:
         if not self.undo_stack:
-            self.conductor.tooltip.show_tooltip_at("Nothing to undo.", plan_hide = True)
+            self.conductor.tooltip.show_tooltip_at("Nothing to undo.", plan_hide = True, attach_to_selected = False)
             return
 
         is_pingpong = self.check_indecisive_pingpong("undo")
@@ -778,7 +861,7 @@ class GlyphController(QObject):
 
     def redo(self) -> None:
         if not self.redo_stack:
-            self.conductor.tooltip.show_tooltip_at("Nothing to redo.", plan_hide = True)
+            self.conductor.tooltip.show_tooltip_at("Nothing to redo.", plan_hide = True, attach_to_selected = False)
             return
 
         is_pingpong = self.check_indecisive_pingpong("redo")
@@ -847,6 +930,7 @@ class GlyphController(QObject):
 
             self.elements_changed.emit()
             self.glyph_property_changed.emit("start")
+            self.refresh_stack_indicators(force = True)
             self.refresh_all_occlusion()
 
             Player.ui_player.play_sound(
@@ -900,6 +984,7 @@ class GlyphController(QObject):
 
             self.elements_changed.emit()
             self.glyph_property_changed.emit("duration")
+            self.refresh_stack_indicators(force = True)
             self.refresh_all_occlusion()
 
             Player.ui_player.play_sound(
@@ -911,66 +996,7 @@ class GlyphController(QObject):
         finally:
             self.composition.stop_batching()
 
-    def align_selected_glyph_ends_to_playhead(self) -> None:
-        selected_glyph_ids = self.get_selected_glyph_ids()
-
-        if not selected_glyph_ids:
-            return
-
-        playhead_ms = int(round(self.conductor.get_playhead_position_ms()))
-
-        if playhead_ms < 10:
-            self.conductor.tooltip.show_tooltip_at(
-                "Move the playhead to at least 10 ms to align glyph ends.",
-                plan_hide = True
-            )
-
-            return
-
-        before_state: dict[int, dict] = {}
-        after_state:  dict[int, dict] = {}
-
-        for glyph_id in selected_glyph_ids:
-            glyph_data = self.composition.get_glyph(glyph_id)
-
-            if not glyph_data:
-                continue
-
-            new_start    = min(glyph_data["start"], playhead_ms - 10)
-            new_duration = playhead_ms - new_start
-
-            if (
-                glyph_data["start"] == new_start and
-                glyph_data["duration"] == new_duration
-            ):
-                continue
-
-            before_state[glyph_id] = copy.deepcopy(glyph_data)
-
-            new_glyph_data             = copy.deepcopy(glyph_data)
-            new_glyph_data["start"]    = new_start
-            new_glyph_data["duration"] = new_duration
-            after_state[glyph_id]      = new_glyph_data
-
-        if not after_state:
-            return
-
-        self.composition.start_batching()
-
-        try:
-            self.push_action(Actions.ActionModify(self, before_state, after_state))
-            self.composition.update_bunch_of_glyphs(after_state)
-            self.update_glyphs(after_state, animate_movement = True)
-
-            self.elements_changed.emit()
-            self.glyph_property_changed.emit("start")
-            self.glyph_property_changed.emit("duration")
-            self.refresh_all_occlusion()
-
-        finally:
-            self.composition.stop_batching()
-
-    def align_selected_glyph_starts_to_playhead(self) -> None:
+    def align_selected_glyphs_to_playhead(self, align_end: bool) -> None:
         selected_glyph_ids = self.get_selected_glyph_ids()
 
         if not selected_glyph_ids:
@@ -979,12 +1005,20 @@ class GlyphController(QObject):
         playhead_ms       = int(round(self.conductor.get_playhead_position_ms()))
         audio_duration_ms = self.conductor.playback_manager.duration_ms
 
-        if playhead_ms > audio_duration_ms - 10:
+        if align_end and playhead_ms < 10:
+            self.conductor.tooltip.show_tooltip_at(
+                "Move the playhead to at least 10 ms to align glyph ends.",
+                plan_hide          = True,
+                attach_to_selected = False
+            )
+            return
+
+        if not align_end and playhead_ms > audio_duration_ms - 10:
             self.conductor.tooltip.show_tooltip_at(
                 "Move the playhead at least 10 ms before the end of the audio.",
-                plan_hide = True
+                plan_hide          = True,
+                attach_to_selected = False
             )
-
             return
 
         before_state: dict[int, dict] = {}
@@ -996,18 +1030,19 @@ class GlyphController(QObject):
             if not glyph_data:
                 continue
 
-            old_end      = glyph_data["start"] + glyph_data["duration"]
-            new_start    = playhead_ms
-            new_duration = max(10, old_end - new_start)
-            new_duration = min(new_duration, audio_duration_ms - new_start)
+            if align_end:
+                new_start    = min(glyph_data["start"], playhead_ms - 10)
+                new_duration = playhead_ms - new_start
 
-            if (
-                glyph_data["start"] == new_start and
-                glyph_data["duration"] == new_duration
-            ):
+            else:
+                old_end      = glyph_data["start"] + glyph_data["duration"]
+                new_start    = playhead_ms
+                new_duration = min(max(10, old_end - new_start), audio_duration_ms - new_start)
+
+            if glyph_data["start"] == new_start and glyph_data["duration"] == new_duration:
                 continue
 
-            before_state[glyph_id] = copy.deepcopy(glyph_data)
+            before_state[glyph_id]     = copy.deepcopy(glyph_data)
             new_glyph_data             = copy.deepcopy(glyph_data)
             new_glyph_data["start"]    = new_start
             new_glyph_data["duration"] = new_duration
@@ -1020,16 +1055,23 @@ class GlyphController(QObject):
 
         try:
             self.push_action(Actions.ActionModify(self, before_state, after_state))
-            self.composition.update_bunch_of_glyphs(after_state)
+            self.composition.update_glyphs(after_state) if hasattr(self.composition, "update_glyphs") else self.composition.update_bunch_of_glyphs(after_state)
             self.update_glyphs(after_state, animate_movement = True)
 
             self.elements_changed.emit()
             self.glyph_property_changed.emit("start")
             self.glyph_property_changed.emit("duration")
+            self.refresh_stack_indicators(force = True)
             self.refresh_all_occlusion()
 
         finally:
             self.composition.stop_batching()
+
+    def align_selected_glyph_ends_to_playhead(self) -> None:
+        self.align_selected_glyphs_to_playhead(align_end = True)
+
+    def align_selected_glyph_starts_to_playhead(self) -> None:
+        self.align_selected_glyphs_to_playhead(align_end = False)
 
     def navigate_glyph(self, direction: int) -> None:
         if self.conductor.playback_manager.is_playing:
@@ -1086,7 +1128,7 @@ class GlyphController(QObject):
             return
 
         start_ms, _, target_item = ordered_glyphs[target_index]
-        self.conductor.scene.clearSelection()
+        self.clear_selection()
         target_item.setSelected(True)
 
         if self.conductor.total_content_width <= 0:
@@ -1105,7 +1147,8 @@ class GlyphController(QObject):
         self.caching_active = active
 
         for item in self.glyph_items.values():
-            item.set_caching_active(active)
+            if not item.is_occluded:
+                item.set_caching_active(active)
 
     def update_glyphs(
             self,
@@ -1123,8 +1166,15 @@ class GlyphController(QObject):
         for glyph in self.glyph_items.values():
             glyph.update_geometry(animate_movement = animate_movement)
 
-    def update_all_glyphs(self) -> None:
-        self.update_glyphs()
+    def update_all_glyphs(self, animate_movement: bool = False) -> None:
+        if self.conductor.scale_anim_active or self.conductor.scale_controller.vertical_anim_active:
+            for glyph in self.glyph_items.values():
+                if not glyph.is_occluded:
+                    glyph.update_geometry(animate_movement = animate_movement)
+
+            return
+
+        self.update_glyphs(animate_movement = animate_movement)
 
     def clear_glyphs(self) -> None:
         for item in self.glyph_items.values():
@@ -1164,7 +1214,7 @@ class GlyphController(QObject):
         for item in deleted_items:
             item.remove_glyph()
 
-        self.composition.delete_bunch_of_glyphs(glyph_ids)
+        self.composition.delete_glyphs(glyph_ids)
 
         if push_undo and deleted_batch:
             self.push_action(Actions.ActionDelete(self, deleted_batch))
@@ -1177,30 +1227,46 @@ class GlyphController(QObject):
             self.refresh_occlusion_for_track(track)
 
     def spawn_glyph_on_track(self, track_index: str) -> None:
-        if track_index not in self.composition.track_names:
-            return
-
         current_playhead_ms = int(self.conductor.get_playhead_position_ms())
         audio_delay_ms      = Constants.current_settings.get("audio_delay_ms", 0)
 
         if self.conductor.playback_manager.is_playing and audio_delay_ms != 0:
             current_playhead_ms = max(0, current_playhead_ms + audio_delay_ms)
 
-        remaining_time  = max(0, Player.player.duration_ms - current_playhead_ms)
-        actual_duration = min(self.composition.duration_ms, remaining_time)
+        self.spawn_glyph_at(track_index, current_playhead_ms)
+
+    def spawn_glyph_at(
+            self,
+            track_name: str,
+            start_ms:   int
+        ) -> None:
+
+        if track_name not in self.composition.track_names:
+            return
+
+        audio_duration_ms = self.conductor.playback_manager.duration_ms
+        remaining_time    = max(0, int(audio_duration_ms - start_ms)) if audio_duration_ms > 0 else self.composition.duration_ms
+        actual_duration   = min(self.composition.duration_ms, remaining_time)
 
         if actual_duration <= 0:
             return
 
-        new_id, new_data = self.composition.new_glyph(track_index, current_playhead_ms, actual_duration)
+        new_id, new_data = self.composition.new_glyph(
+            track_name,
+            start_ms,
+            actual_duration
+        )
 
         self.create_glyph_items([new_id])
         self.push_action(Actions.ActionAdd(self, {new_id: new_data}))
 
-        self.composition.syncer.pulse_track(track_index)
+        self.composition.syncer.pulse_track(track_name)
 
         self.glyph_spawned.emit()
         self.elements_changed.emit()
+
+    def reset_vertical_refusal_lock(self) -> None:
+        self.vertical_refusal_lock_direction = None
 
     def move_selected_glyphs_vertical(self, direction: int) -> None:
         selected_ids = self.get_selected_glyph_ids()
@@ -1220,14 +1286,32 @@ class GlyphController(QObject):
             target_index  = current_index + direction
 
             if target_index < 0 or target_index >= len(track_names):
-                Player.ui_player.play_sound("Alerts/Warnings/Warning1")
+                if self.vertical_refusal_lock_direction == direction:
+                    return
+
+                self.vertical_refusal_lock_direction = direction
+
+                Player.ui_player.play_sound("Alerts/Warnings/Warning1", lock_tag = "warning_move_track")
+
+                selected_items = [
+                    item
+                    for selected_id in selected_ids
+                    if (item := self.glyph_items.get(selected_id)) is not None
+                ]
+
+                if not any(item.is_bumping_vertically for item in selected_items):
+                    Haptics.ui_haptics.step()
+
+                for item in selected_items:
+                    item.animate_vertical_refusal(direction)
 
                 return
 
-        before_state          = {}
-        after_state           = {}
-        removed_effects_count = 0
-        device                = Constants.DEVICES[self.composition.model]
+        self.vertical_refusal_lock_direction = None
+        before_state                         = {}
+        after_state                          = {}
+        removed_effects_count                = 0
+        device                               = Constants.DEVICES[self.composition.model]
 
         for glyph_id in selected_ids:
             glyph_data = self.composition.get_glyph(glyph_id)
@@ -1253,6 +1337,7 @@ class GlyphController(QObject):
         try:
             self.push_action(Actions.ActionModify(self, before_state, after_state))
             self.composition.update_bunch_of_glyphs(after_state)
+            self.reconcile_expanded_stack_after_track_change(set(after_state))
             self.update_glyphs(after_state, animate_movement = True)
 
             self.elements_changed.emit()
@@ -1263,7 +1348,8 @@ class GlyphController(QObject):
             if removed_effects_count > 0:
                 self.conductor.tooltip.show_tooltip_at(
                     "Removed incompatible effect.",
-                    plan_hide = True
+                    plan_hide          = True,
+                    attach_to_selected = True
                 )
 
             Player.ui_player.play_sound(
@@ -1292,19 +1378,23 @@ class GlyphController(QObject):
         Player.ui_player.play_sound("Controls/Glyphs/Duplicate", setting_key = "glyph_duplication_sound")
         self.paste_glyphs()
 
-    def paste_glyphs(self) -> None:
+    def paste_glyphs(self, target_start_ms: int | None = None) -> None:
         if not self.copied_data or self.is_processing:
             return
 
         self.is_processing = True
 
         try:
-            current_playhead_ms = self.conductor.get_playhead_position_ms()
-            copied_start_ms     = min(glyph_data["start"] for glyph_data in self.copied_data)
-            time_offset         = int(current_playhead_ms - copied_start_ms)
-            audio_duration_ms   = self.conductor.playback_manager.duration_ms
+            anchor_ms = (
+                float(target_start_ms)
+                if target_start_ms is not None
+                else self.conductor.get_playhead_position_ms()
+            )
+            copied_start_ms   = min(glyph_data["start"] for glyph_data in self.copied_data)
+            time_offset       = int(anchor_ms - copied_start_ms)
+            audio_duration_ms = self.conductor.playback_manager.duration_ms
 
-            self.conductor.scene.clearSelection()
+            self.clear_selection()
 
             new_added_glyphs = {}
             new_ids          = []
@@ -1330,19 +1420,25 @@ class GlyphController(QObject):
         finally:
             self.is_processing = False
 
+    def trigger_pending_spawns(self) -> None:
+        for item in self.glyph_items.values():
+            item.start_pending_spawn()
+
     def create_glyph_items(
             self,
             glyph_ids:       list[int],
             reset_selection: bool = True,
             set_selected:    bool = True,
-            animate_spawn:   bool = True
+            animate_spawn:   bool = True,
+            stagger_spawn:   bool = False
         ) -> None:
 
         if reset_selection:
-            self.conductor.scene.clearSelection()
+            self.clear_selection()
 
         for glyph_id in glyph_ids:
-            item = Widgets.GlyphItem(glyph_id, self.conductor, animate_spawn)
+            spawn_delay_ms = random.randint(100, 600) if (animate_spawn and stagger_spawn) else 0
+            item           = Widgets.GlyphItem(glyph_id, self.conductor, animate_spawn, spawn_delay_ms)
 
             self.glyph_items[glyph_id] = item
             self.conductor.scene.addItem(item)
@@ -1389,7 +1485,7 @@ class GlyphController(QObject):
                 return
 
             base_y     = float(first_item.fixed_y_px)
-            box_height = float(Styles.Metrics.Tracks.BoxHeight)
+            box_height = float(self.conductor.box_height)
 
             direction, step = self.calculate_expansion_params(len(group), base_y, box_height)
             self.animate_stack_items(group, step, direction, len(group))
@@ -1400,7 +1496,7 @@ class GlyphController(QObject):
 
             return
 
-        self.conductor.scene.clearSelection()
+        self.clear_selection()
 
     # Drag Operations
 
@@ -1424,6 +1520,7 @@ class GlyphController(QObject):
         self.temp_before_state.clear()
 
         self.current_drag_mode = None
+        self.drag_changes_marked = False
 
         if self.composition.batching_mode:
             self.composition.stop_batching()
@@ -1436,6 +1533,7 @@ class GlyphController(QObject):
         self.drag_session      = {}
         self.temp_before_state = {}
         self.current_drag_mode = None
+        self.drag_changes_marked = False
         selected_glyph_items   = self.get_selected_glyph_items()
 
         if not selected_glyph_items:
@@ -1466,6 +1564,12 @@ class GlyphController(QObject):
 
         self.current_drag_mode = mode
         self.glyph_drag_progress.emit(mode, delta_ms)
+
+        if not self.drag_changes_marked:
+            for item in self.drag_session:
+                self.composition.glyphs.mark_dirty(item.glyph_id)
+
+            self.drag_changes_marked = True
 
         for item, initial in self.drag_session.items():
             target_data = self.composition.get_glyph(item.glyph_id)
@@ -1499,8 +1603,8 @@ class GlyphController(QObject):
             if item == active_item_ref:
                 popup_text = f"{value_to_show} ms"
 
-            item.update_drag_geometry()
-            self.composition.glyphs.mark_dirty(item.glyph_id)
+            if not item.is_occluded:
+                item.update_drag_geometry()
 
         if popup_text:
             self.conductor.tooltip.show_tooltip_at(popup_text, active_item_ref)
@@ -1537,6 +1641,7 @@ class GlyphController(QObject):
             self.temp_before_state.clear()
 
             self.current_drag_mode = None
+            self.drag_changes_marked = False
 
             if self.composition.batching_mode:
                 self.composition.stop_batching()
@@ -1662,6 +1767,7 @@ class GlyphController(QObject):
         for animation_handle in self.expand_animations + self.collapse_animations:
             try:
                 animation_handle.stop_targeting()
+                animation_handle.stop()
 
             except Exception:
                 pass
@@ -1669,9 +1775,9 @@ class GlyphController(QObject):
         self.expand_animations.clear()
         self.collapse_animations.clear()
 
-        if self.collapse_refresh_timer:
-            self.collapse_refresh_timer.stop()
-            self.collapse_refresh_timer = None
+        self.restore_collapsed_stack_z_order(self.collapsing_stack)
+
+        self.collapsing_stack.clear()
 
     def sort_stack_group(self, group: list[int]) -> None:
         def sort_key(glyph_id: int) -> tuple:
@@ -1681,6 +1787,71 @@ class GlyphController(QObject):
 
         group.sort(key = sort_key)
 
+    def reconcile_expanded_stack_after_track_change(self, moved_glyph_ids: set[int]) -> None:
+        if not self.expanded_stack:
+            return
+
+        previous_group = set(self.expanded_stack)
+        self.stop_running_stack_animations()
+
+        anchor_ids = [
+            glyph_id
+            for glyph_id in previous_group
+            if glyph_id in self.glyph_items and self.composition.get_glyph(glyph_id)
+        ]
+
+        if not anchor_ids:
+            self.expanded_stack = None
+
+            return
+
+        anchor_id = next(
+            (glyph_id for glyph_id in anchor_ids if glyph_id not in moved_glyph_ids),
+            anchor_ids[0]
+        )
+        group = self.get_overlapping_group(anchor_id)
+        self.sort_stack_group(group)
+        group_ids = set(group)
+
+        for glyph_id in previous_group - group_ids:
+            if item := self.glyph_items.get(glyph_id):
+                item.stack_y_offset_handle.stop_targeting()
+                item.stack_y_offset_handle.set_base(0.0)
+
+        self.restore_collapsed_stack_z_order(list(previous_group | group_ids))
+
+        # Keep a lone anchor while its former stack members may be moved back.
+        self.expanded_stack = frozenset(group)
+
+        stack_items = [self.glyph_items[glyph_id] for glyph_id in group if glyph_id in self.glyph_items]
+        self.occlusion_controller.reveal_glyphs(stack_items)
+
+        first_item = self.glyph_items.get(group[0])
+
+        if first_item is None:
+            return
+
+        base_y     = float(first_item.calculate_y_pos())
+        box_height = float(self.conductor.box_height)
+
+        direction, step = self.calculate_expansion_params(len(group), base_y, box_height)
+        self.animate_stack_items(group, step, direction, len(group))
+
+    def restore_collapsed_stack_z_order(self, group: list[int]) -> None:
+        remaining_ids = set(group)
+
+        while remaining_ids:
+            glyph_id    = next(iter(remaining_ids))
+            overlapping = self.get_overlapping_group(glyph_id)
+            self.sort_stack_group(overlapping)
+            group_size  = len(overlapping)
+
+            for index, overlapping_id in enumerate(overlapping):
+                if item := self.glyph_items.get(overlapping_id):
+                    item.setZValue(float(group_size - index))
+
+            remaining_ids.difference_update(overlapping)
+
     def calculate_expansion_params(
             self,
             group_size: int,
@@ -1688,26 +1859,31 @@ class GlyphController(QObject):
             box_height: float
         ) -> tuple[float, float]:
 
-        base_step  = Styles.Metrics.Tracks.BoxHeight + Styles.Metrics.Tracks.BoxSpacing + 6
-        scene      = self.conductor.scene
-        scene_rect = scene.sceneRect()
+        base_step            = self.conductor.box_height + self.conductor.box_spacing + 6
+        viewport             = self.conductor.viewport()
+        viewport_rectangle   = viewport.rect()
+        visible_top_scene    = self.conductor.mapToScene(0, 0).y()
+        visible_bottom_scene = self.conductor.mapToScene(0, viewport_rectangle.height()).y()
 
-        boundary_margin = 15.0
+        boundary_margin = 20.0
 
-        space_below = max(0.0, scene_rect.bottom() - (base_y + box_height) - boundary_margin)
-        space_above = max(0.0, base_y - scene_rect.top() - boundary_margin)
+        space_below   = max(0.0, visible_bottom_scene - (base_y + box_height) - boundary_margin)
+        space_above   = max(0.0, base_y - visible_top_scene - boundary_margin)
+        required_span = float(max(1, group_size - 1)) * base_step
 
-        if space_below >= space_above:
-            direction      = 1.0
-            available_span = space_below
+        min_required_space = min(required_span, box_height * 1.5)
 
-        else:
+        if space_below < min_required_space and space_above > space_below:
             direction      = -1.0
             available_span = space_above
 
+        else:
+            direction      = 1.0
+            available_span = space_below
+
         if group_size > 1:
-            max_step_by_space = available_span / float(group_size - 1) if available_span > 0 else 0.0
-            step              = min(base_step, max_step_by_space) if max_step_by_space > 0 else 0.0
+            max_step_by_space = available_span / float(group_size - 1) if available_span > 0 else base_step
+            step              = min(base_step, max(4.0, max_step_by_space))
 
         else:
             step = 0.0
@@ -1732,7 +1908,7 @@ class GlyphController(QObject):
                 continue
 
             target_offset  = direction * float(index * step)
-            current_offset = float(item.property("stackYOffset") or 0.0)
+            current_offset = float(item.stack_y_offset_handle.value)
             distance       = abs(target_offset - current_offset)
 
             duration = max(minimum_duration, int((distance / pixels_per_second) * 1000.0))
@@ -1774,7 +1950,7 @@ class GlyphController(QObject):
             return
 
         base_y     = float(first_item.fixed_y_px)
-        box_height = float(Styles.Metrics.Tracks.BoxHeight)
+        box_height = float(self.conductor.box_height)
 
         direction, step = self.calculate_expansion_params(group_size, base_y, box_height)
 
@@ -1784,6 +1960,7 @@ class GlyphController(QObject):
 
     def collapse_stack_items(self, group: list[int]) -> None:
         collapse_duration = 220
+        finished_assigned = False
 
         for glyph_id in group:
             item = self.glyph_items.get(glyph_id)
@@ -1791,17 +1968,22 @@ class GlyphController(QObject):
             if not item:
                 continue
 
-            handle = item.stack_y_offset_handle
-            handle.set_target(
-                value                      = 0.0,
+            handle            = item.stack_y_offset_handle
+            finished_callback = None if finished_assigned else self.finish_stack_collapse
+            finished_assigned = True
+
+            handle.play_curve(
+                keyframes                  = [(0.0, float(handle.value)), (1.0, 0.0)],
                 duration_ms                = collapse_duration,
                 easing_function            = LoomEngine.Easing.ease_out_cubic,
-                multiply_duration_by_speed = False
+                multiply_duration_by_speed = False,
+                finished                   = finished_callback
             )
 
             self.collapse_animations.append(handle)
 
-            item.setZValue(0.0)
+        if not finished_assigned:
+            self.finish_stack_collapse()
 
     def collapse_stack(self) -> None:
         if not self.expanded_stack:
@@ -1809,15 +1991,19 @@ class GlyphController(QObject):
 
         self.stop_running_stack_animations()
 
-        group               = list(self.expanded_stack)
-        self.expanded_stack = None
+        group                 = list(self.expanded_stack)
+        self.expanded_stack   = None
+        self.collapsing_stack = group
 
         self.collapse_stack_items(group)
 
-        QTimer.singleShot(230, self.finish_stack_collapse)
         Player.ui_player.play_sound("Controls/Glyphs/Collapse", setting_key = "glyph_stack_sounds")
 
     def finish_stack_collapse(self) -> None:
+        self.restore_collapsed_stack_z_order(self.collapsing_stack)
+
+        self.collapsing_stack.clear()
+
         self.refresh_stack_indicators()
         self.refresh_all_occlusion()
 
@@ -1834,6 +2020,30 @@ class GlyphController(QObject):
             items_on_track,
             expanded_stack = self.expanded_stack
         )
+
+    def schedule_occlusion_refresh_for_track(self, track_index: str) -> None:
+        if self.bulk_selection_depth > 0:
+            return
+
+        self.pending_occlusion_tracks.add(track_index)
+
+        if self.occlusion_refresh_scheduled:
+            return
+
+        self.occlusion_refresh_scheduled = True
+        QTimer.singleShot(0, self.flush_pending_occlusion_refreshes)
+
+    def flush_pending_occlusion_refreshes(self) -> None:
+        self.occlusion_refresh_scheduled = False
+
+        if self.bulk_selection_depth > 0:
+            return
+
+        track_indices = self.pending_occlusion_tracks
+        self.pending_occlusion_tracks = set()
+
+        for track_index in track_indices:
+            self.refresh_occlusion_for_track(track_index)
 
     def refresh_all_occlusion(self) -> None:
         by_track = {}
@@ -1871,8 +2081,123 @@ class GlyphController(QObject):
                     "I don't like the amount of my movement."
                 ]
 
-                self.conductor.tooltip.show_tooltip_at(random.choice(phrases), plan_hide = True)
+                self.conductor.tooltip.show_tooltip_at(
+                    random.choice(phrases),
+                    plan_hide          = True,
+                    attach_to_selected = False
+                )
 
                 return True
 
         return False
+
+    def apply_default_fade_to_glyphs(
+            self,
+            target_items: list[Widgets.GlyphItem],
+            click_point:  tuple[float, int] | None = None
+        ) -> None:
+
+        before_state = {}
+        after_state  = {}
+
+        for item in target_items:
+            current_glyph = item.data
+
+            if current_glyph is None:
+                continue
+
+            before_state[item.glyph_id] = copy.deepcopy(current_glyph)
+
+            current_brightness = current_glyph.get("brightness", 100)
+
+            if click_point is not None:
+                fraction_x, fraction_y = click_point
+                new_keyframes = [
+                    (0.0, current_brightness),
+                    (fraction_x, fraction_y),
+                    (1.0, 0)
+                ]
+
+            else:
+                new_keyframes = [
+                    (0.0, current_brightness),
+                    (0.5, current_brightness // 2),
+                    (1.0, 0)
+                ]
+
+            faded_glyph = GlyphEffects.apply_visual_effect(
+                copy.deepcopy(current_glyph),
+                "Fade",
+                {
+                    "easing":    "linear",
+                    "keyframes": new_keyframes
+                }
+            )
+
+            after_state[item.glyph_id] = faded_glyph
+
+        if not after_state:
+            return
+
+        self.composition.update_bunch_of_glyphs(after_state)
+        self.push_action(
+            Actions.ActionModify(
+                self,
+                before_state,
+                after_state
+            )
+        )
+
+        for item in target_items:
+            clean_keyframes    = list(after_state[item.glyph_id]["effect"]["settings"]["keyframes"])
+            current_brightness = before_state[item.glyph_id].get("brightness", 100)
+
+            item.stop_keyframe_animation()
+
+            item.pending_fade_keyframes = [(0.0, current_brightness), (1.0, current_brightness)]
+            item.fade_initial_keyframes = list(clean_keyframes)
+
+            item.animate_keyframes_transition(clean_keyframes)
+            item.update_geometry(animate_movement = False)
+
+        Player.ui_player.play_sound("Alerts/Clicks/Toggle3", speed = 1.15)
+        Haptics.ui_haptics.step()
+
+        self.glyph_keyframe_action.emit("add")
+
+    def remove_fade_effect_from_glyphs(
+            self,
+            target_items: list[Widgets.GlyphItem]
+        ) -> None:
+
+        before_state = {}
+        after_state  = {}
+
+        for item in target_items:
+            data = item.data
+
+            if not data:
+                continue
+
+            before_state[item.glyph_id] = copy.deepcopy(data)
+
+            new_data = copy.deepcopy(data)
+            new_data.pop("effect", None)
+            new_data.pop("keyframes", None)
+
+            if "brightness" not in new_data:
+                new_data["brightness"] = 100
+
+            after_state[item.glyph_id] = new_data
+
+            item.stop_keyframe_animation()
+            item.pending_fade_keyframes = []
+            item.fade_initial_keyframes = []
+            item.update()
+
+        if not after_state:
+            return
+
+        self.composition.update_bunch_of_glyphs(after_state)
+        self.push_action(Actions.ActionModify(self, before_state, after_state))
+        self.elements_changed.emit()

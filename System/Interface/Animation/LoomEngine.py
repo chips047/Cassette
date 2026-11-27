@@ -44,7 +44,23 @@ class EventSignal:
         self.callbacks.remove(callback)
 
     def emit(self, *arguments: object, **keywords: object) -> None:
-        for callback in list(self.callbacks):
+        callbacks = self.callbacks
+
+        if not callbacks:
+            return
+
+        if len(callbacks) == 1:
+            callback = callbacks[0]
+
+            try:
+                callback(*arguments, **keywords)
+
+            except Exception:
+                logger.error(f"Signal callback failed: {traceback.format_exc()}")
+
+            return
+
+        for callback in list(callbacks):
             try:
                 callback(*arguments, **keywords)
 
@@ -1005,7 +1021,9 @@ class AnimationClip:
 
     def update(self, delta_ms: int) -> None:
         self.elapsed_ms += delta_ms
-        self.updated.emit()
+
+        if self.updated.callbacks:
+            self.updated.emit()
 
         total = self.total_duration_ms()
 
@@ -1043,9 +1061,6 @@ class AnimationClip:
         return self.value_for_curve()
 
     def first_value(self) -> object:
-        if self.mode == PlaybackMode.STEP:
-            return self.moments[0][1]
-
         return self.moments[0][1]
 
     def value_for_step(self) -> object:
@@ -1213,8 +1228,11 @@ class PropertyTrack:
 
         cast = (lambda number: int(round(number))) if is_integer_target else (lambda number: number)
 
-        if isinstance(value, (int, float)):
-            return lambda start, end, progress: cast(AnimationMath.lerp_scalar(start, end, progress))
+        if isinstance(value, int):
+            return lambda start, end, progress: int(round(start + (end - start) * progress))
+
+        if isinstance(value, float):
+            return lambda start, end, progress: start + (end - start) * progress
 
         if isinstance(value, integer_points + float_points):
             return lambda start, end, progress: v_type(
@@ -1275,6 +1293,9 @@ class PropertyTrack:
             self.soft_limit_factor = soft_limit_factor
 
         self.updated.emit(self.cached_value)
+
+    def set_smoothing_factor(self, smoothing_factor: float) -> None:
+        self.smoothing_factor = smoothing_factor
 
     def set_base_value(self, value: object) -> None:
         self.is_targeting = False
@@ -1383,31 +1404,44 @@ class PropertyTrack:
         self.target_end_value   = self.cached_value
         self.target_value       = self.cached_value
 
-    def update(self, delta_ms: int) -> None:
-        running_clips        = []
+    @property
+    def is_active(self) -> bool:
+        if self.clips or self.is_targeting:
+            return True
+
+        if not AnimationMath.is_different(self.cached_value, self.target_value):
+            return False
+
+        return not self.smoothing_enabled or self.smoothing_factor != 0
+
+    def update(self, delta_ms: int) -> bool:
         any_clip_finished    = False
         target_just_finished = False
 
-        for clip in self.clips:
-            clip.update(delta_ms)
+        if self.clips:
+            running_clips = []
 
-            if not clip.is_finished:
-                running_clips.append(clip)
-                continue
+            for clip in self.clips:
+                clip.update(delta_ms)
 
-            any_clip_finished = True
-            final_value       = clip.value()
+                if not clip.is_finished:
+                    running_clips.append(clip)
+                    continue
 
-            if self.mix_mode == MixMode.MULTIPLY:
-                self.base_value = AnimationMath.multiply(self.base_value, final_value)
+                any_clip_finished = True
+                final_value       = clip.value()
 
-            elif self.mix_mode == MixMode.ADD:
-                self.base_value = AnimationMath.add(self.base_value, final_value)
+                if self.mix_mode == MixMode.MULTIPLY:
+                    self.base_value = AnimationMath.multiply(self.base_value, final_value)
 
-            elif self.mix_mode == MixMode.REPLACE:
-                self.base_value = final_value
+                elif self.mix_mode == MixMode.ADD:
+                    self.base_value = AnimationMath.add(self.base_value, final_value)
 
-        self.clips = running_clips
+                elif self.mix_mode == MixMode.REPLACE:
+                    self.base_value = final_value
+
+            self.clips = running_clips
+
         target     = self.base_value
 
         if self.is_targeting:
@@ -1453,16 +1487,18 @@ class PropertyTrack:
         else:
             self.cached_value = self.target_value
 
-        should_notify = (
-            AnimationMath.is_different(self.cached_value, self.target_value) or
-            bool(self.clips)                                                 or
-            self.is_targeting                                                or
-            any_clip_finished                                                or
-            target_just_finished
-        )
+        has_animation = bool(self.clips) or self.is_targeting
+        values_differ = False if has_animation else AnimationMath.is_different(self.cached_value, self.target_value)
+        should_notify = has_animation or any_clip_finished or target_just_finished or values_differ
 
-        if should_notify:
+        if should_notify and self.updated.callbacks:
             self.updated.emit(self.cached_value)
+            return self.is_active
+
+        if has_animation:
+            return True
+
+        return values_differ and (not self.smoothing_enabled or self.smoothing_factor != 0)
 
 # Property Namespacing
 
@@ -1604,6 +1640,9 @@ class PropertyHandle:
             delay_ms                    = delay_ms
         )
 
+    def set_smoothing_factor(self, smoothing_factor: float) -> None:
+        self.engine.set_property_smoothing_factor(self.key, smoothing_factor)
+
     def stop(self, tag: str | None = None) -> None:
         self.engine.stop_property(self.key, tag)
     
@@ -1627,6 +1666,9 @@ class AnimationEngine:
         self.namespace = PropertyNamespace()
 
         self.tracks: dict[str, PropertyTrack] = {}
+        self.active_tracks: dict[str, PropertyTrack] = {}
+        self._pending_active_tracks: dict[str, PropertyTrack | None] = {}
+        self._is_ticking = False
 
         self.stopwatch         = self.backend.create_stopwatch()
         self.last_tick_ms      = 0
@@ -1675,6 +1717,51 @@ class AnimationEngine:
 
         if self.ticker is not None:
             self.ticker.set_interval_ms(self.interval_ms)
+
+    def set_property_smoothing_factor(
+            self,
+            key:              str,
+            smoothing_factor: float
+        ) -> None:
+
+        if key not in self.tracks:
+            logger.error(f"Property {key} not found.")
+            return
+
+        track = self.tracks[key]
+        track.set_smoothing_factor(smoothing_factor)
+
+        if track.is_active:
+            self.activate_track(key)
+        else:
+            self.deactivate_track(key, track)
+
+    def activate_track(self, key: str) -> None:
+        track = self.tracks.get(key)
+
+        if track is not None:
+            if self._is_ticking:
+                self._pending_active_tracks[key] = track
+            else:
+                self.active_tracks[key] = track
+
+    def deactivate_track(self, key: str, expected_track: PropertyTrack | None = None) -> None:
+        if self._is_ticking:
+            pending_track = self._pending_active_tracks.get(key)
+
+            if expected_track is not None and pending_track is not None and pending_track is not expected_track:
+                return
+
+            active_track = self.active_tracks.get(key)
+
+            if expected_track is not None and active_track is not expected_track and pending_track is not expected_track:
+                return
+
+            self._pending_active_tracks[key] = None
+            return
+
+        if expected_track is None or self.active_tracks.get(key) is expected_track:
+            self.active_tracks.pop(key, None)
 
     def start(self) -> None:
         if self.running:
@@ -1744,6 +1831,7 @@ class AnimationEngine:
 
         for key in keys_to_delete:
             del self.tracks[key]
+            self.deactivate_track(key)
 
     def bind(
             self,
@@ -1795,6 +1883,7 @@ class AnimationEngine:
             return
 
         self.tracks[key].set_base_value(value)
+        self.activate_track(key)
 
     def set_property_max_value(
             self,
@@ -1808,6 +1897,7 @@ class AnimationEngine:
             return
 
         self.tracks[key].set_max_value(max_value, soft_limit_factor)
+        self.activate_track(key)
 
     def set_target_value(
             self,
@@ -1831,6 +1921,7 @@ class AnimationEngine:
         
         final_duration_ms = int(duration_ms * multiplier)
         self.tracks[key].set_target(value, final_duration_ms, easing_function)
+        self.activate_track(key)
 
     def play(
             self,
@@ -1878,6 +1969,7 @@ class AnimationEngine:
         )
 
         self.tracks[key].add_clip(clip, snap_to_start)
+        self.activate_track(key)
 
     def stop_property(
             self,
@@ -1889,22 +1981,36 @@ class AnimationEngine:
             logger.error(f"Property {key} not found.")
             return
 
-        self.tracks[key].clear_clips(tag)
+        track = self.tracks[key]
+        has_matching_clips = any(tag is None or clip.tag == tag for clip in track.clips)
+        track.clear_clips(tag)
+
+        if has_matching_clips:
+            self.activate_track(key)
     
     def stop_property_targeting(self, key: str) -> None:
         if key not in self.tracks:
             return
 
-        self.tracks[key].stop_target()
+        track = self.tracks[key]
+        was_targeting = track.is_targeting
+        track.stop_target()
+
+        if was_targeting:
+            self.activate_track(key)
 
     def forget_property(self, key: str) -> None:
         if key not in self.tracks:
             return
 
         del self.tracks[key]
+        self.deactivate_track(key)
 
     def stop_all(self) -> None:
-        for track in self.tracks.values():
+        for key, track in self.tracks.items():
+            if track.clips:
+                self.activate_track(key)
+
             track.clear_clips()
 
     def tick(self) -> None:
@@ -1915,8 +2021,29 @@ class AnimationEngine:
         if delta_ms > 100:
             delta_ms = 16
 
-        for track in list(self.tracks.values()):
-            track.update(delta_ms)
+        self._is_ticking = True
+
+        try:
+            for key, track in self.active_tracks.items():
+                if self.tracks.get(key) is not track:
+                    self.deactivate_track(key, track)
+                    continue
+
+                track_is_active = track.update(delta_ms)
+
+                if self.tracks.get(key) is not track or not track_is_active:
+                    self.deactivate_track(key, track)
+
+        finally:
+            self._is_ticking = False
+
+            for key, track in self._pending_active_tracks.items():
+                if track is None or self.tracks.get(key) is not track:
+                    self.active_tracks.pop(key, None)
+                else:
+                    self.active_tracks[key] = track
+
+            self._pending_active_tracks.clear()
 
         self.updated.emit()
 
@@ -1931,6 +2058,13 @@ class AnimationEngine:
         self.active_users = 0
 
         self.tracks.clear()
+
+        if self._is_ticking:
+            for key in self.active_tracks:
+                self._pending_active_tracks[key] = None
+        else:
+            self.active_tracks.clear()
+            self._pending_active_tracks.clear()
 
 # Backend Detection
 

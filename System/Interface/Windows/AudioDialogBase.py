@@ -41,7 +41,6 @@ from System.Services import (
 )
 
 from System.Interface import (
-    Timing,
     Widgets
 )
 
@@ -196,6 +195,7 @@ class AudioLoadingDialog(FloatingWindowGPU):
 class AudioEditorBase(AudioLoadingDialog):
     def setup_trim_section(self) -> None:
         self.is_cleaning_up     = False
+        self.playback_connected = False
         self.trim_widget        = Widgets.TrimmingWaveformWidget()
 
         self.start_time_textbox = make_time_textbox()
@@ -223,13 +223,6 @@ class AudioEditorBase(AudioLoadingDialog):
         self.play_button.setFixedSize(36, 36)
         self.play_button.setEnabled(False)
         self.play_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-        self.playback_timer = Timing.Timer(
-            interval    = Constants.FPS_60,
-            callback    = self.update_playback,
-            parent      = self,
-            fps_managed = True
-        )
 
         self.trim_widget.regionChanged.connect(self.update_textboxes)
         self.end_time_textbox.safeTextChanged.connect(self.edit_end_time)
@@ -479,14 +472,20 @@ class AudioEditorBase(AudioLoadingDialog):
         self.player.play(current_position * 1000.0)
         self.play_button.setIcon(self.pause_icon)
         self.trim_widget.set_is_playing(True)
-        self.playback_timer.start()
+
+        if not self.playback_connected:
+            LoomEngine.ui_engine.updated.connect(self.update_playback)
+            self.playback_connected = True
 
     def stop_playback(self) -> None:
         self.player.stop()
         self.reset_preview_effects()
         self.play_button.setIcon(self.play_icon)
         self.trim_widget.set_is_playing(False)
-        self.playback_timer.stop()
+
+        if self.playback_connected:
+            LoomEngine.ui_engine.updated.disconnect(self.update_playback)
+            self.playback_connected = False
 
     def update_playback(self) -> None:
         if not self.player.is_playing:
@@ -521,9 +520,9 @@ class AudioEditorBase(AudioLoadingDialog):
 
     def get_trim_settings(self) -> dict:
         return {
-            "start_ms":      self.trim_widget.start_time_sec * 1000.0,
-            "end_ms":        self.trim_widget.end_time_sec   * 1000.0,
-            "fade_in":       int(self.fade_in_textbox.text() or 0),
+            "start_ms":      int(round(self.trim_widget.start_time_sec * 1000.0)),
+            "end_ms":        int(round(self.trim_widget.end_time_sec   * 1000.0)),
+            "fade_in":       int(self.fade_in_textbox.text()  or 0),
             "fade_out":      int(self.fade_out_textbox.text() or 0),
             "fade_in_type":  self.fade_in_selector.current_text().lower(),
             "fade_out_type": self.fade_out_selector.current_text().lower()
@@ -587,7 +586,9 @@ class AudioEditorBase(AudioLoadingDialog):
         self.is_cleaning_up = True
         self.play_button.setEnabled(False)
 
-        self.playback_timer.stop()
+        if self.playback_connected:
+            LoomEngine.ui_engine.updated.disconnect(self.update_playback)
+            self.playback_connected = False
         self.trim_widget.set_is_playing(False)
 
         if self.player.is_playing:
@@ -628,6 +629,7 @@ class BPMEditorBase(AudioEditorBase):
         self.bpm_number_string     = ""
         self.bpm_animation_target  = None
         self.bpm_animation_current = 120
+        self.bpm_spin_active       = False
         self.snapped_times         = None
 
         self.bpm_input = Widgets.Textbox("number", 1, 400, placeholder = "Counting BPM... 120")
@@ -635,29 +637,33 @@ class BPMEditorBase(AudioEditorBase):
         self.bpm_input.setFixedHeight(Styles.Metrics.ElementHeight)
         self.bpm_input.setStyleSheet(Styles.Controls.FloatingTextBox)
 
-        self.bpm_animation_timer = Timing.Timer(
-            interval   = Constants.FPS_30,
-            callback   = self.animate_bpm_spinbox,
-            auto_start = True,
-            parent     = self
-        )
-
-        self.bpm_remove_timer = Timing.Timer(
-            interval   = 0,
-            callback   = self.bpm_remove_step,
-            parent     = self
-        )
-
         if self.animations_active:
             self.bpm_textbox_width = LoomEngine.ui_engine.bind(
                 owner      = self,
                 name       = "bpm_textbox_width",
                 base_value = self.bpm_input.width(),
                 mix_mode   = LoomEngine.MixMode.REPLACE,
-                on_change  = self.bpm_input.setFixedWidth
+                on_change  = self.set_bpm_input_width
             )
 
+        self.bpm_spin_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "bpm_spin",
+            base_value = float(self.bpm_animation_current),
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_bpm_spin_changed
+        )
+
+        self.bpm_remove_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "bpm_remove_text",
+            base_value = "",
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_bpm_remove_changed
+        )
+
         self.bpm_input.safeTextChanged.connect(self.on_bpm_changed)
+        self.start_bpm_spin_animation()
 
     def on_prepare_success(self, cached_wav_path: str) -> None:
         super().on_prepare_success(cached_wav_path)
@@ -697,14 +703,21 @@ class BPMEditorBase(AudioEditorBase):
         ) -> None:
 
         self.snapped_times = snapped_times
-        self.bpm_animation_timer.stop()
+        self.stop_bpm_spin_animation()
 
         if not bpm:
             self.bpm_text          = "Counting BPM FAILURE"
             self.bpm_number_string = ""
 
             self.bpm_input.setPlaceholderText(self.bpm_text)
-            self.bpm_remove_timer.start(100)
+            steps = [
+                (100, self.bpm_text[step_index:])
+                for step_index in range(1, len(self.bpm_text) + 1)
+            ]
+            self.bpm_remove_handle.play_steps(
+                steps    = steps,
+                finished = self.on_bpm_remove_finished
+            )
 
             if random.randint(1, 500) == 500:
                 Player.ui_player.play_sound(".vault/NOK/Gambling")
@@ -719,59 +732,91 @@ class BPMEditorBase(AudioEditorBase):
         self.bpm_input.setPlaceholderText(f"{self.bpm_text}{self.bpm_number_string}")
 
         remove_interval = round(60000 / bpm / 8)
-        self.bpm_remove_timer.start(remove_interval)
+        steps = [
+            (remove_interval, f"{self.bpm_text[step_index:]}{self.bpm_number_string}")
+            for step_index in range(1, len(self.bpm_text) + 1)
+        ]
+        self.bpm_remove_handle.play_steps(
+            steps    = steps,
+            finished = self.on_bpm_remove_finished
+        )
 
     def get_perfect_bpm_width(self) -> int:
-        text       = str(self.bpm_input.text() or self.bpm_input.placeholderText() or "BPM")
         metrics    = self.bpm_input.fontMetrics()
-        text_width = metrics.horizontalAdvance(text)
+        text_width = metrics.horizontalAdvance("BPM 8")
 
         return round(text_width + 33)
 
     def shrink_bpm_input(self) -> None:
+        target_width = self.get_perfect_bpm_width()
+
         if not self.animations_active:
+            self.set_bpm_input_width(target_width)
+            self.on_bpm_animation_end()
+
             return
 
-        self.bpm_textbox_width.set_target(
-            value           = self.get_perfect_bpm_width(),
+        self.bpm_textbox_width.play_curve(
+            keyframes       = [(0.0, float(self.bpm_input.width())), (1.0, float(target_width))],
             duration_ms     = 300,
-            easing_function = LoomEngine.Easing.ease_out_cubic
+            easing_function = LoomEngine.Easing.ease_out_cubic,
+            finished        = self.on_bpm_animation_end
         )
 
-        QTimer.singleShot(270, self.on_bpm_animation_end)
+    def set_bpm_input_width(self, width: float) -> None:
+        self.bpm_input.setFixedWidth(int(round(width)))
 
     def on_bpm_animation_end(self) -> None:
         self.bpm_input.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-    def animate_bpm_spinbox(self) -> None:
-        if not self.bpm_animation_target or self.bpm_animation_current == self.bpm_animation_target:
-            self.bpm_animation_target = random.randint(60, 180)
+    def start_bpm_spin_animation(self) -> None:
+        self.bpm_spin_active = True
+        self.advance_bpm_spin_animation()
 
-        if self.bpm_animation_current < self.bpm_animation_target:
-            self.bpm_animation_current += 1
+    def stop_bpm_spin_animation(self) -> None:
+        self.bpm_spin_active = False
+        self.bpm_spin_handle.stop()
 
-        elif self.bpm_animation_current > self.bpm_animation_target:
-            self.bpm_animation_current -= 1
+    def advance_bpm_spin_animation(self) -> None:
+        if not self.bpm_spin_active:
+            return
 
+        target = random.randint(60, 180)
+
+        while target == self.bpm_animation_current:
+            target = random.randint(60, 180)
+
+        self.bpm_animation_target = target
+        steps_count = abs(target - self.bpm_animation_current)
+        duration_ms = max(120, steps_count * 33)
+
+        self.bpm_spin_handle.play_curve(
+            keyframes                  = [(0.0, float(self.bpm_animation_current)), (1.0, float(target))],
+            duration_ms                = duration_ms,
+            easing_function            = LoomEngine.Easing.linear,
+            multiply_duration_by_speed = False,
+            finished                   = self.advance_bpm_spin_animation
+        )
+
+    def on_bpm_spin_changed(self, value: float) -> None:
+        if not self.bpm_spin_active:
+            return
+
+        self.bpm_animation_current = int(round(value))
         self.bpm_input.setPlaceholderText(f"Counting BPM {self.bpm_animation_current}")
+
+    def on_bpm_remove_changed(self, placeholder_text: str) -> None:
+        self.bpm_input.setPlaceholderText(placeholder_text)
+
+    def on_bpm_remove_finished(self) -> None:
+        self.finalize_bpm_placeholder()
+        self.shrink_bpm_input()
 
     def finalize_bpm_placeholder(self) -> None:
         if self.bpm_number_string:
             self.bpm_input.setText(self.bpm_number_string)
 
         self.bpm_input.setPlaceholderText("BPM")
-
-    def bpm_remove_step(self) -> None:
-        if self.bpm_text:
-            self.bpm_text = self.bpm_text[1:]
-            self.bpm_input.setPlaceholderText(f"{self.bpm_text}{self.bpm_number_string}")
-
-            return
-
-        self.bpm_remove_timer.stop()
-
-        self.finalize_bpm_placeholder()
-        self.shrink_bpm_input()
 
     def on_bpm_changed(self, value: int | str) -> None:
         if not value or int(value) < 1:
@@ -792,8 +837,11 @@ class BPMEditorBase(AudioEditorBase):
         return [*super().get_threads(), self.bpm_thread]
 
     def cleanup_audio(self) -> None:
-        self.bpm_animation_timer.stop()
-        self.bpm_remove_timer.stop()
+        if self.is_cleaning_up:
+            return
+
+        self.stop_bpm_spin_animation()
+        self.bpm_remove_handle.stop()
 
         super().cleanup_audio()
 

@@ -81,6 +81,7 @@ class GlyphSyncer(QObject):
         self.blocked_devices:      list[str]               = []
         self.processes:            list[QProcess]          = []
         self.last_synced:          dict                    = {}
+        self.pending_ringtone_transfers: list[str]          = []
 
         self.connection_mode:      str | None              = None
         self.active_ip_address:    str | None              = None
@@ -91,15 +92,15 @@ class GlyphSyncer(QObject):
         self.send_queue:           queue.Queue             = queue.Queue()
         self.sender_thread:        threading.Thread | None = None
 
-        self.udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.udp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        self.udp_socket.setblocking(False)
+        self.udp_socket = self.create_udp_socket()
 
         self.scan_timer = Timing.Timer(
             interval = 1500,
             callback = self.scan_devices,
             parent   = self
         )
+
+        self.status_changed.connect(self.on_connection_status_changed)
 
         self.heartbeat_timer = Timing.Timer(
             interval = 1000,
@@ -110,7 +111,14 @@ class GlyphSyncer(QObject):
     def set_composition(self, composition: object) -> None:
         self.composition = composition
 
+    def on_connection_status_changed(self, status: str, mode: str) -> None:
+        if status == "connected" and mode in ("cable", "wireless"):
+            self.flush_pending_ringtone_transfers()
+
     def start_scanning_loop(self) -> None:
+        if self.udp_socket is None or self.udp_socket.fileno() == -1:
+            self.udp_socket = self.create_udp_socket()
+        
         if self.connection_mode == "cable" and self.client_socket is not None:
             return
 
@@ -156,6 +164,13 @@ class GlyphSyncer(QObject):
         self.connection_mode   = None
         self.active_ip_address = None
         self.is_connecting     = False
+
+    def create_udp_socket(self) -> socket.socket:
+        udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        udp_socket.setblocking(False)
+
+        return udp_socket
 
     # Process
 
@@ -219,6 +234,9 @@ class GlyphSyncer(QObject):
         )
 
     def send_wireless_discovery_probe(self) -> None:
+        if self.udp_socket is None:
+            return
+        
         probe_bytes: bytes = json.dumps({"cmd": "CASSETTE_DISCOVERY_PROBE"}).encode()
 
         try:
@@ -232,6 +250,9 @@ class GlyphSyncer(QObject):
                 pass
 
     def check_wireless_discovery_responses(self) -> None:
+        if self.udp_socket is None:
+            return
+        
         while True:
             try:
                 readable, writable, exceptional = select.select([self.udp_socket], [], [], 0.0)
@@ -282,12 +303,14 @@ class GlyphSyncer(QObject):
             if self.client_socket is None and not self.is_connecting:
                 self.devices = new_list
                 self.device_changed.emit(new_list)
+                self.flush_pending_ringtone_transfers()
                 self.initialize_adb_device(target_device)
 
                 return
 
         self.devices = new_list
         self.device_changed.emit(new_list)
+        self.flush_pending_ringtone_transfers()
 
         if self.client_socket is not None or self.is_connecting:
             return
@@ -432,7 +455,6 @@ class GlyphSyncer(QObject):
                     QTimer.singleShot(0, self.stop_scanning_loop)
 
                 QTimer.singleShot(0, self.heartbeat_timer.start)
-
                 logger.success(f"Connected to Receiver via {network_mode.upper()} [{host_address}:{port_number}]")
                 self.status_changed.emit("connected", network_mode)
 
@@ -568,6 +590,23 @@ class GlyphSyncer(QObject):
         if not os.path.exists(file_path):
             return
 
+        if not self.devices and self.client_socket is None:
+            if file_path not in self.pending_ringtone_transfers:
+                self.pending_ringtone_transfers.append(file_path)
+                QTimer.singleShot(
+                    15000,
+                    lambda path = file_path: self.expire_pending_ringtone_transfer(path)
+                )
+
+            logger.info(f"Waiting for a phone connection to transfer ringtone: {file_path}")
+            self.start_scanning_loop()
+            self.scan_devices()
+
+            return
+
+        self.transfer_ringtone(file_path)
+
+    def transfer_ringtone(self, file_path: str) -> None:
         file_name             = os.path.basename(file_path)
         destination_directory = "/sdcard/Ringtones/Compositions"
 
@@ -627,6 +666,27 @@ class GlyphSyncer(QObject):
 
             except Exception as exception:
                 logger.error(f"Failed to send ringtone over socket: {exception}")
+
+    def flush_pending_ringtone_transfers(self) -> None:
+        if not self.pending_ringtone_transfers:
+            return
+
+        if not self.devices and self.client_socket is None:
+            return
+
+        pending_transfers = self.pending_ringtone_transfers
+        self.pending_ringtone_transfers = []
+
+        for file_path in pending_transfers:
+            if os.path.exists(file_path):
+                self.transfer_ringtone(file_path)
+
+    def expire_pending_ringtone_transfer(self, file_path: str) -> None:
+        if file_path not in self.pending_ringtone_transfers:
+            return
+
+        self.pending_ringtone_transfers.remove(file_path)
+        logger.warning(f"Phone connection timed out before ringtone transfer: {file_path}")
 
     # Synchronization
 
@@ -759,8 +819,27 @@ class GlyphSyncer(QObject):
 
     def cleanup(self) -> None:
         self.heartbeat_timer.stop()
-        self.handle_disconnection()
+        self.disconnect_socket()
         self.stop_scanning_loop()
         self.set_composition(None)
+
+        for process in list(self.processes):
+            try:
+                process.kill()
+                process.waitForFinished(200)
+
+            except Exception:
+                pass
+
+        self.processes.clear()
+
+        if self.udp_socket is not None:
+            try:
+                self.udp_socket.close()
+
+            except Exception:
+                pass
+
+            self.udp_socket = None
 
 rt_visualizer: GlyphSyncer = GlyphSyncer()

@@ -39,7 +39,7 @@ class OcclusionController(QObject):
 
         sorted_items = sorted(
             glyph_items,
-            key     = lambda item: (item.isSelected(), item.zValue(), item.glyph_id),
+            key     = lambda item: (item.zValue(), item.glyph_id),
             reverse = True
         )
 
@@ -48,7 +48,7 @@ class OcclusionController(QObject):
         for item in sorted_items:
             glyph_id = item.glyph_id
 
-            if item.isSelected() or (expanded_stack and glyph_id in expanded_stack):
+            if expanded_stack and glyph_id in expanded_stack:
                 self.occluded_glyphs.discard(glyph_id)
                 item.set_is_occluded(False)
 
@@ -62,8 +62,13 @@ class OcclusionController(QObject):
             end_ms   = start_ms + float(item.duration_ms)
 
             if self.is_interval_covered(start_ms, end_ms, merged_intervals):
-                self.occluded_glyphs.add(glyph_id)
-                item.set_is_occluded(True)
+                if item.is_moving_vertically:
+                    self.occluded_glyphs.discard(glyph_id)
+                    item.set_is_occluded(False)
+
+                else:
+                    self.occluded_glyphs.add(glyph_id)
+                    item.set_is_occluded(True)
 
                 continue
 

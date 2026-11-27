@@ -76,28 +76,6 @@ def resolve_target_segments(glyph_data: dict) -> list[int]:
 
 # Event Creation
 
-def resolve_segment_levels_for(
-        glyph_data: dict,
-        segments:   list[int] | None
-    ) -> list[float] | None:
-
-    active_segments = glyph_data.get("active_segments")
-    segment_levels  = glyph_data.get("segment_levels")
-
-    if not segments or not active_segments or not segment_levels:
-        return None
-
-    if len(active_segments) != len(segment_levels):
-        return None
-
-    if segments == active_segments:
-        return list(segment_levels)
-
-    level_map = dict(zip(active_segments, segment_levels))
-
-    return [level_map.get(segment_index, 1.0) for segment_index in segments]
-
-
 def create_glyph_event(
         track:          str,
         start:          float,
@@ -1567,7 +1545,7 @@ def matrix_noise_effect(
 
     step_interval_ms = 1000.0 / max(1, fps)
     current_time_ms  = start_ms
-    total_leds       = device.columns
+    total_leds       = device.total_matrix_leds
     sample_count     = max(1, int(total_leds * (density / 100.0)))
     output_events    = []
 
@@ -2277,11 +2255,6 @@ EffectsConfig = {
 def is_segment_edited(glyph: dict) -> bool:
     return "segments" in glyph
 
-
-def get_all_effects() -> dict:
-    return EffectsConfig
-
-
 def get_non_segmented_effects() -> dict:
     return {
         name: configuration
@@ -2296,15 +2269,6 @@ def get_segmented_effects() -> dict:
         for name, configuration in EffectsConfig.items()
         if configuration.get("segmented", False) and not configuration.get("matrix_only", False)
     }
-
-
-def get_segmentation_supported_effects() -> dict:
-    return {
-        name: configuration
-        for name, configuration in EffectsConfig.items()
-        if configuration.get("supports_segmentation", False) and not configuration.get("matrix_only", False)
-    }
-
 
 def get_matrix_effects() -> dict:
     return {
@@ -2383,35 +2347,3 @@ def get_effects_for_track(
         }
 
     return available, True
-
-
-def generate_effect_dict(
-        name:     str,
-        settings: dict | None = None
-    ) -> dict:
-
-    return {
-        "name":     name,
-        "settings": settings or {}
-    }
-
-
-def generate_glyph_dict(
-        track:      str = "1",
-        brightness: int = 100,
-        duration:   int = 100,
-        start:      int = 0,
-        effect:     dict | None = None
-    ) -> dict:
-
-    glyph_dictionary = {
-        "track":      track,
-        "brightness": brightness,
-        "duration":   duration,
-        "start":      start
-    }
-
-    if effect:
-        glyph_dictionary["effect"] = effect
-
-    return glyph_dictionary

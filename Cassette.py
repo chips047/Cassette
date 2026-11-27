@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import faulthandler
+faulthandler.enable()
+
 import os
 import sys
 import time
@@ -60,7 +63,8 @@ from System.Interface import (
 
 from System.Services import (
     Player,
-    ProjectSaver
+    ProjectSaver,
+    RealTimeVisualizer
 )
 
 from System.Interface.Animation import WindowAnimator
@@ -102,11 +106,14 @@ def handle_exception(
     try:
         if issubclass(exception_type, KeyboardInterrupt):
             sys.__excepthook__(exception_type, exception_value, exception_traceback)
-
-            return
+            os._exit(0)
 
         logger.opt(
-            exception = (exception_type, exception_value, exception_traceback)
+            exception = (
+                exception_type,
+                exception_value,
+                exception_traceback
+            )
         ).critical("Fatal crash: Uncaught exception in main thread")
 
         error_message = "".join(
@@ -787,6 +794,8 @@ class ApplicationWindow(QMainWindow):
         )
 
     def load_project_after_transition(self, project_identifier: str) -> None:
+        self.main_menu_widget.setVisible(False)
+
         try:
             logger.info(f"Loading project {project_identifier}...")
             composition = ProjectSaver.Composition(identifier = int(project_identifier))
@@ -1035,15 +1044,45 @@ class ApplicationWindow(QMainWindow):
 
         logger.debug("Completing shutdown process, cleaning up resources")
 
+        content_widget = self.compositor_widget.content_widget
+
+        if content_widget.glyph_visualizer is not None:
+            content_widget.glyph_visualizer.really_close()
+            content_widget.glyph_visualizer = None
+
+        if content_widget.cache_debug_window is not None:
+            content_widget.cache_debug_window.really_close()
+            content_widget.cache_debug_window = None
+
+        if content_widget.waveform_controller is not None:
+            content_widget.waveform_controller.advance_generation_and_clear()
+            content_widget.waveform_controller.thread_pool.waitForDone(300)
+
+        if content_widget.composition is not None:
+            content_widget.composition.cleanup()
+
+        if hasattr(self, "update_thread") and self.update_thread is not None:
+            try:
+                self.update_thread.quit()
+                self.update_thread.wait(200)
+            
+            except Exception:
+                pass
+
+        from System.Services import RealTimeVisualizer
+        RealTimeVisualizer.rt_visualizer.cleanup()
+
         Player.player.full_shutdown()
+        Player.ui_player.cleanup()
+
+        from System.Interface.Animation import LoomEngine
+        LoomEngine.ui_engine.clear()
 
         application = QApplication.instance()
 
         if application:
             logger.debug("Exiting application. Bye.")
             application.quit()
-
-        sys.exit(0)
 
 # Application Entry
 
@@ -1071,6 +1110,7 @@ def main() -> None:
     logger.debug("Configuring application settings")
     Constants.prepare_default_settings(Constants.SettingsDict())
     Constants.load_settings()
+    RealTimeVisualizer.rt_visualizer.start_scanning_loop()
 
     font_paths = [
         "System/Assets/Fonts/NDot57.otf",

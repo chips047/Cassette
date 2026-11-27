@@ -147,19 +147,6 @@ class Buttons:
             deactivated_color = Colors.MainMenu.SmallButton
         )
 
-    class Settings:
-        CategoryInactiveButton = make_button_style(
-            "transparent",
-            Colors.NormalButtonSecond,
-            rounding = 14
-        )
-
-        CategoryActiveButton = make_button_style(
-            Colors.NothingAccent,
-            Colors.NothingAccentHover,
-            rounding = 14
-        )
-
 class Other:
     Transparent = "background-color: transparent;"
 
