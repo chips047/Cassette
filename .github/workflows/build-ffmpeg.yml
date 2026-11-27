@@ -118,9 +118,9 @@ jobs:
             --enable-swresample \
             --enable-swscale \
             --enable-decoder=aac,ac3,mp3,pcm_s16le,flac,vorbis,opus,h264,hevc,vp8,vp9,mjpeg,mpeg4 \
-            --enable-demuxer=mov,matroska,mp3,wav,flac,ogg,opus,avi,image2 \
+            --enable-demuxer=mov,matroska,mp3,wav,flac,ogg,opus,avi,image2,ffmetadata \
             --enable-encoder=libmp3lame,pcm_s16le,flac,libvorbis,libopus,rawvideo,bmp \
-            --enable-muxer=mp3,wav,flac,ogg,opus,rawvideo,image2,image2pipe \
+            --enable-muxer=mp3,wav,flac,ogg,opus,rawvideo,image2,image2pipe,ffmetadata \
             --enable-parser=aac,ac3,mpegaudio,flac,vorbis,opus,h264,hevc,vp8,vp9,mjpeg,mpeg4video \
             --enable-protocol=file,pipe \
             --enable-filter=aresample,atrim,asetpts,afade,dynaudnorm,fps,scale \
