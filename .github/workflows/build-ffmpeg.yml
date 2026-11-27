@@ -69,6 +69,7 @@ jobs:
           install: >-
             base-devel
             ${{ matrix.msys2_prefix }}-toolchain
+            ${{ matrix.msys2_prefix }}-mpg123
             ${{ matrix.msys2_prefix }}-lame
             ${{ matrix.msys2_prefix }}-libvorbis
             ${{ matrix.msys2_prefix }}-opus
@@ -137,11 +138,13 @@ jobs:
         shell: msys2 {0}
         run: |
           cd ffmpeg
+          MPG123_LIBS="$(pkg-config --libs --static libmpg123 2>/dev/null || echo "-lmpg123")"
           ./configure \
             ${{ matrix.static_flags }} \
             ${{ matrix.extra_flags }} \
             --extra-cflags="-I${MINGW_PREFIX}/include" \
             --extra-ldflags="-L${MINGW_PREFIX}/lib" \
+            --extra-libs="${MPG123_LIBS}" \
             --disable-all \
             --enable-ffmpeg \
             --enable-ffprobe \
