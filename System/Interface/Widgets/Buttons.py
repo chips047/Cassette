@@ -14,7 +14,8 @@ from PyQt6.QtGui import (
     QFocusEvent,
     QMouseEvent,
     QPaintEvent,
-    QFontMetrics
+    QFontMetrics,
+    QKeySequence
 )
 
 from PyQt6.QtCore import (
@@ -60,13 +61,17 @@ from System.Interface.Animation import (
 # Buttons
 
 class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
+    hovered        = pyqtSignal()
+    unhovered      = pyqtSignal()
+    hovered_long   = pyqtSignal()
     right_clicked  = pyqtSignal()
     middle_clicked = pyqtSignal()
     double_clicked = pyqtSignal()
     glitch_started = pyqtSignal()
 
-    glitch_step_count = 6
-    glitch_step_ms    = 30
+    glitch_step_count   = 6
+    glitch_step_ms      = 30
+    long_hover_delay_ms = 2000
 
     def __init__(
             self,
@@ -90,6 +95,14 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
         self.is_glitching         = False
         self.press_corrupted      = False
         self.external_scale       = 1.0
+        self.keybind_text         = None
+
+        self.long_hover_timer = Timing.Timer(
+            interval    = self.long_hover_delay_ms,
+            callback    = self.on_long_hover_timeout,
+            single_shot = True,
+            parent      = self
+        )
 
         self.press_scale_handle = LoomEngine.ui_engine.bind(
             owner      = self,
@@ -111,6 +124,31 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
 
         self.pressed.connect(self.animate_press)
         self.released.connect(self.animate_release)
+
+    # Keybinds
+
+    def set_keybind(self, keybind: str | None) -> None:
+        self.keybind_text = keybind
+
+    def get_keybind(self) -> str | None:
+        if self.keybind_text:
+            return self.keybind_text
+
+        shortcut = self.shortcut()
+
+        if not shortcut.isEmpty():
+            return shortcut.toString(QKeySequence.SequenceFormat.NativeText)
+
+        for action in self.actions():
+            action_shortcut = action.shortcut()
+
+            if not action_shortcut.isEmpty():
+                return action_shortcut.toString(QKeySequence.SequenceFormat.NativeText)
+
+        return None
+
+    def on_long_hover_timeout(self) -> None:
+        self.hovered_long.emit()
 
     # Setup
 
@@ -310,8 +348,14 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
 
     # Events
 
+    def on_long_hover_timeout(self) -> None:
+        self.hovered_long.emit()
+
     def enterEvent(self, event: QEnterEvent) -> None:
         super().enterEvent(event)
+
+        self.hovered.emit()
+        self.long_hover_timer.start()
 
         if not self.isEnabled():
             return
@@ -325,12 +369,24 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
     def leaveEvent(self, event: QEvent) -> None:
         super().leaveEvent(event)
 
+        self.long_hover_timer.stop()
+        self.unhovered.emit()
+
         self.restore_press_text()
         self.hover_scale_handle.set_target(
             value           = 1.0,
             duration_ms     = 160,
             easing_function = LoomEngine.Easing.ease_out_cubic
         )
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        self.long_hover_timer.stop()
+        self.unhovered.emit()
+
+        self.restore_press_text()
+        self.hover_scale_handle.stop_targeting()
+        self.hover_scale_handle.set_base(1.0)
+        super().hideEvent(event)
 
     def focusOutEvent(self, event: QFocusEvent) -> None:
         self.restore_press_text()
@@ -345,12 +401,6 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
                 self.fast_clicked = False
 
         super().changeEvent(event)
-
-    def hideEvent(self, event: QHideEvent) -> None:
-        self.restore_press_text()
-        self.hover_scale_handle.stop_targeting()
-        self.hover_scale_handle.set_base(1.0)
-        super().hideEvent(event)
 
     def paintEvent(self, event: QPaintEvent) -> None:
         painter     = QPainter(self)

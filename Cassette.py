@@ -780,11 +780,9 @@ class ApplicationWindow(QMainWindow):
 
     # View Transitions
 
-    @pyqtSlot(ProjectSaver.Composition)
     def show_compositor_view(self, composition: ProjectSaver.Composition) -> None:
         self.compositor_widget.load_composition(composition)
 
-    @pyqtSlot(str)
     def on_edit_requested(self, project_identifier: str) -> None:
         self.main_menu_fadeout.start()
 

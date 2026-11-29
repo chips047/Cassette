@@ -18,7 +18,8 @@ from System.Services import (
     Workers
 )
 
-from System.Interface           import Widgets
+from System.Interface import Widgets
+
 from System.Interface.Animation import LoomEngine
 
 # Helpers
@@ -38,13 +39,15 @@ def build_column(
 
     return column
 
-def make_time_textbox() -> Widgets.Textbox:
-    textbox = Widgets.Textbox(":time", max_length = 5)
+
+def make_time_textbox(max_number: int = 3599) -> Widgets.Textbox:
+    textbox = Widgets.Textbox(":time", min_number = 0, max_number = max_number, max_length = 5)
     textbox.setStyleSheet(Styles.Controls.FloatingTextBox)
     textbox.setFixedHeight(32)
     textbox.setFixedWidth(56)
 
     return textbox
+
 
 def make_fade_textbox(placeholder: str) -> Widgets.Textbox:
     textbox = Widgets.Textbox("number", 0, 5000, placeholder = placeholder)
@@ -228,6 +231,7 @@ class DropFeedbackMixin:
             )
 
         self.stop_drag_loop_sound()
+
 
 class FloatingWindowDropMixin(DropFeedbackMixin):
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:

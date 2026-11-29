@@ -7,6 +7,13 @@ import random
 from pathlib import Path
 from loguru  import logger
 
+from PyQt6.QtGui import (
+    QIcon,
+    QKeyEvent,
+    QShowEvent,
+    QCloseEvent
+)
+
 from PyQt6.QtCore import (
     Qt,
     QSize,
@@ -14,13 +21,6 @@ from PyQt6.QtCore import (
     QTimer,
     QObject,
     QThread
-)
-
-from PyQt6.QtGui import (
-    QIcon,
-    QKeyEvent,
-    QShowEvent,
-    QCloseEvent
 )
 
 from PyQt6.QtWidgets import (
@@ -40,9 +40,7 @@ from System.Services import (
     Workers
 )
 
-from System.Interface import (
-    Widgets
-)
+from System.Interface import Widgets
 
 from System.Interface.Animation           import LoomEngine
 from System.Interface.Windows.ErrorWindow import ErrorWindow
@@ -296,9 +294,12 @@ class AudioEditorBase(AudioLoadingDialog):
                 Player.ui_player.play_sound("Alerts/AudioLoaded")
                 self.trim_widget.set_data(data, sample_rate, waveform_data)
 
-                self.end_time_textbox.max_number = self.trim_widget.duration_sec
-                self.end_time_textbox.setText(max(1, math.ceil(self.trim_widget.duration_sec)))
+                duration_int = max(1, math.ceil(self.trim_widget.duration_sec))
 
+                self.end_time_textbox.max_number   = duration_int
+                self.start_time_textbox.max_number = duration_int
+
+                self.end_time_textbox.setText(duration_int)
                 self.update_textboxes(self.trim_widget.start_time_sec, self.trim_widget.end_time_sec)
 
                 self.play_button.setEnabled(True)
@@ -333,13 +334,13 @@ class AudioEditorBase(AudioLoadingDialog):
         self.start_time_textbox.blockSignals(False)
         self.end_time_textbox.blockSignals(False)
 
-        self.start_time_textbox.max_number = int(round(end - 1))
+        self.start_time_textbox.max_number = max(1, int(round(end)))
         self.end_time_textbox.min_number   = int(round(start))
 
     def edit_start_time(self) -> None:
         start_seconds = self.start_time_textbox.text()
 
-        if not start_seconds:
+        if start_seconds is None:
             return
 
         self.trim_widget.set_playback_position(start_seconds, animate = True)
@@ -362,7 +363,7 @@ class AudioEditorBase(AudioLoadingDialog):
         self.trim_widget.end_time_sec = end_seconds
         self.trim_widget.update()
 
-        self.start_time_textbox.max_number = end_seconds - 1
+        self.start_time_textbox.max_number = end_seconds
 
     def on_effect_selector_changed(self, *arguments: object) -> None:
         if not self.player.is_playing:
@@ -589,6 +590,7 @@ class AudioEditorBase(AudioLoadingDialog):
         if self.playback_connected:
             LoomEngine.ui_engine.updated.disconnect(self.update_playback)
             self.playback_connected = False
+
         self.trim_widget.set_is_playing(False)
 
         if self.player.is_playing:
@@ -732,7 +734,7 @@ class BPMEditorBase(AudioEditorBase):
         self.bpm_input.setPlaceholderText(f"{self.bpm_text}{self.bpm_number_string}")
 
         remove_interval = round(60000 / bpm / 8)
-        steps = [
+        steps           = [
             (remove_interval, f"{self.bpm_text[step_index:]}{self.bpm_number_string}")
             for step_index in range(1, len(self.bpm_text) + 1)
         ]
@@ -787,8 +789,8 @@ class BPMEditorBase(AudioEditorBase):
             target = random.randint(60, 180)
 
         self.bpm_animation_target = target
-        steps_count = abs(target - self.bpm_animation_current)
-        duration_ms = max(120, steps_count * 33)
+        steps_count               = abs(target - self.bpm_animation_current)
+        duration_ms               = max(120, steps_count * 33)
 
         self.bpm_spin_handle.play_curve(
             keyframes                  = [(0.0, float(self.bpm_animation_current)), (1.0, float(target))],

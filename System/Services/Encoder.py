@@ -6,6 +6,7 @@ import math
 import zlib
 import base64
 import shutil
+import tempfile
 import subprocess
 
 from loguru import logger
@@ -27,25 +28,144 @@ def glyphs_to_ogg(
         watermark:     str = "Cassette"
     ) -> None:
 
-    device = Constants.DEVICES.get(model_code)
+    logger.info(f"--- [Encoder] Start glyphs_to_ogg ---")
+    logger.info(f"Audio source: {path_to_audio}")
+    logger.info(f"Destination: {destination}")
+    logger.info(f"Model code: {model_code}, Watermark: {watermark}")
+    logger.info(f"Total raw glyphs passed: {len(glyphs) if glyphs else 0}")
 
+    device = Constants.DEVICES.get(model_code)
     if not device:
+        logger.error(f"[Encoder] Unsupported device model: {model_code}")
         raise ValueError(f"Unsupported device model: {model_code}")
 
-    audio_duration = get_audio_duration(path_to_audio) * 1000
+    try:
+        audio_duration = get_audio_duration(path_to_audio) * 1000
+        logger.debug(f"[Encoder] Audio duration parsed: {audio_duration} ms")
+    except Exception as e:
+        logger.exception(f"[Encoder] Failed to get audio duration from {path_to_audio}: {e}")
+        raise
+
     author_lines   = math.ceil(float(audio_duration) / TIME_STEP_MS)
     author_data    = [[0 for _ in range(device.columns)] for _ in range(author_lines)]
 
     parsed_glyphs = parse_glyphs(glyphs, device)
+    logger.debug(f"[Encoder] Parsed {len(parsed_glyphs)} glyphs for device columns ({device.columns})")
+
     author_data   = apply_glyphs_to_author(parsed_glyphs, author_data)
     custom1_data  = generate_point_list(audio_duration, watermark)[0]
     nglyph_data   = prepare_nglyph_data(device, author_data, custom1_data)
 
     author_base64, custom1_base64 = compress_and_encode_data(nglyph_data)
+    logger.debug("[Encoder] Compression and base64 encoding completed successfully")
 
     metadata = prepare_metadata(device, author_base64, custom1_base64)
 
     run_ffmpeg(path_to_audio, destination, metadata)
+    logger.info(f"--- [Encoder] Finished glyphs_to_ogg successfully ---")
+
+
+def _escape_ffmetadata(value: str) -> str:
+    """Экранирует спецсимволы согласно спецификации FFMETADATA1."""
+    s = str(value)
+    for char in ("\\", "=", ";", "#", "\n"):
+        s = s.replace(char, f"\\{char}")
+    return s
+
+
+def run_ffmpeg(
+        path_to_audio: str,
+        destination:   str,
+        metadata:      dict
+    ) -> None:
+
+    logger.info(f"--- [Encoder] Starting FFmpeg execution ---")
+    logger.info(f"FFmpeg path: {Constants.FFMPEG_PATH}")
+    
+    if not os.path.exists(Constants.FFMPEG_PATH):
+        logger.critical(f"[Encoder] FFmpeg binary not found at path: {Constants.FFMPEG_PATH}")
+        raise FileNotFoundError(f"FFmpeg not found at {Constants.FFMPEG_PATH}")
+
+    if not os.path.exists(path_to_audio):
+        logger.critical(f"[Encoder] Input audio path does not exist: {path_to_audio}")
+        raise FileNotFoundError(f"Input audio not found at {path_to_audio}")
+
+    is_inplace  = (path_to_audio == destination)
+    output_path = destination + ".tmp.ogg" if is_inplace else destination
+
+    dest_dir = os.path.dirname(destination)
+    if dest_dir and not os.path.exists(dest_dir):
+        os.makedirs(dest_dir, exist_ok=True)
+        logger.debug(f"[Encoder] Created destination directory: {dest_dir}")
+
+    meta_file_path = None
+
+    try:
+        # Записываем метаданные во временный файл формата FFMETADATA1
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".txt", delete=False) as meta_file:
+            meta_file_path = meta_file.name
+            meta_file.write(";FFMETADATA1\n")
+            for key, value in metadata.items():
+                escaped_key = _escape_ffmetadata(key)
+                escaped_val = _escape_ffmetadata(value)
+                meta_file.write(f"{escaped_key}={escaped_val}\n")
+
+        # Подключаем файл метаданных как вход #1 и копируем теги в контейнер и аудиопоток
+        cmd = [
+            Constants.FFMPEG_PATH,
+            "-y",
+            "-v", "info",
+            "-i", path_to_audio,
+            "-i", meta_file_path,
+            "-map", "0:a",
+            "-map_metadata", "1",
+            "-map_metadata:s:a:0", "1",
+            "-vn",
+            "-c:a", "copy",
+            output_path
+        ]
+
+        logger.debug(f"[Encoder] Running command: {' '.join(cmd)}")
+        result = Utils.run_hidden(cmd)
+        
+        stdout_str = result.stdout if isinstance(result.stdout, str) else result.stdout.decode('utf-8', errors='ignore') if result.stdout else ""
+        stderr_str = result.stderr if isinstance(result.stderr, str) else result.stderr.decode('utf-8', errors='ignore') if result.stderr else ""
+
+        logger.info(f"[Encoder] FFmpeg finished with return code: {result.returncode}")
+        if stdout_str:
+            logger.debug(f"[Encoder] FFmpeg stdout:\n{stdout_str}")
+        if stderr_str:
+            logger.debug(f"[Encoder] FFmpeg stderr:\n{stderr_str}")
+
+        if result.returncode != 0:
+            error_output = stderr_str or stdout_str or "Unknown error"
+            logger.error(f"[Encoder] FFmpeg process failed! Exit code: {result.returncode}. Error: {error_output}")
+            raise RuntimeError(f"FFmpeg export failed (code {result.returncode}): {error_output}")
+
+    except Exception as e:
+        logger.exception(f"[Encoder] Exception caught during run_ffmpeg: {e}")
+        if os.path.exists(output_path):
+            try:
+                os.remove(output_path)
+            except Exception:
+                pass
+        raise
+    finally:
+        # Обязательно удаляем временный файл метаданных
+        if meta_file_path and os.path.exists(meta_file_path):
+            try:
+                os.remove(meta_file_path)
+            except Exception:
+                pass
+
+    if is_inplace:
+        shutil.move(output_path, destination)
+        logger.debug(f"[Encoder] Moved inplace file from {output_path} to {destination}")
+
+    if os.path.exists(destination):
+        logger.success(f"[Encoder] Output file successfully verified on disk: {destination} (Size: {os.path.getsize(destination)} bytes)")
+    else:
+        logger.error(f"[Encoder] CRITICAL: FFmpeg reported success, but output file does not exist at {destination}!")
 
 def convert_to_glyphs(
         path:     str,
@@ -358,33 +478,6 @@ def prepare_metadata(
         "CUSTOM1":  custom1_base64,
         "CUSTOM2":  device.custom_two_string,
     }
-
-def run_ffmpeg(
-        path_to_audio: str,
-        destination:   str,
-        metadata:      dict
-    ) -> None:
-    
-    is_inplace  = (path_to_audio == destination)
-    output_path = destination + ".tmp.ogg" if is_inplace else destination
-
-    cmd = [
-        Constants.FFMPEG_PATH,
-        "-y",
-        "-v", "error",
-        "-i", path_to_audio,
-        "-c:a", "copy"
-    ]
-    
-    for key, value in metadata.items():
-        cmd.extend(["-metadata", f"{key}={value}"])
-        
-    cmd.append(output_path)
-    
-    Utils.run_hidden(cmd)
-    
-    if is_inplace:
-        shutil.move(output_path, destination)
 
 def is_increasing(values: list[int]) -> bool:
     return all(left <= right for left, right in zip(values, values[1:]))

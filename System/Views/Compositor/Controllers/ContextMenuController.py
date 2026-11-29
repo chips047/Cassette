@@ -137,11 +137,22 @@ class ContextMenuController(QObject):
                 ("Cut",                  self.cut_requested.emit),
                 ("-",                    None),
                 ("Change Brightness...", lambda: QTimer.singleShot(0, self.brightness_control_popup)),
-                ("Change Duration...",   lambda: QTimer.singleShot(0, self.duration_control_popup)),
-                ("-",                    None),
-                ("Effect",               effect_entries)
+                ("Change Duration...",   lambda: QTimer.singleShot(0, self.duration_control_popup))
             ]
 
+            if clicked_glyph.get("video"):
+                entries.append(
+                    (
+                        "Edit Video...",
+                        lambda identifier = item_under_mouse.glyph_id:
+                            QTimer.singleShot(0, lambda: self.video_control_popup(identifier))
+                    )
+                )
+
+            if effect_entries:
+                entries.append(("-", None))
+                entries.append(("Effect", effect_entries))
+            
             if can_show_segments:
                 entries.append(
                     (
@@ -186,6 +197,17 @@ class ContextMenuController(QObject):
                 "Context Menu Error",
                 "An unexpected error occurred while opening the context menu."
             ).exec()
+
+    def video_control_popup(self, glyph_id: int) -> None:
+        glyph = self.conductor.composition.get_glyph(glyph_id)
+
+        if not glyph or not glyph.get("video"):
+            return
+
+        popup = Windows.VideoGlyphEditor(glyph["video"], self.conductor)
+
+        if popup.exec():
+            self.conductor.glyph_controller.update_video_glyph(glyph_id, popup.video_settings())
 
     def handle_empty_context_menu(
             self,
@@ -355,6 +377,14 @@ class ContextMenuController(QObject):
 
         device = Constants.DEVICES[self.conductor.composition.model]
 
+        if any(glyph.get("video") for glyph in glyphs):
+            can_show_segments = (
+                len(selected_items) == 1 and
+                device.is_matrix and
+                device.is_master_track(selected_items[0].track)
+            )
+            return {}, can_show_segments
+
         has_custom_segments = any(
             GlyphEffects.is_segment_edited(glyph)
             for glyph in glyphs
@@ -464,7 +494,9 @@ class ContextMenuController(QObject):
                 "Segments",
                 device,
                 first_glyph.get("segments"),
-                first_glyph.get("segment_levels")
+                first_glyph.get("segment_levels"),
+                composition = self.conductor.composition,
+                video_data  = first_glyph.get("video")
             )
 
         else:
@@ -476,8 +508,23 @@ class ContextMenuController(QObject):
             )
 
         if not popup.exec():
+            if isinstance(popup, Windows.MatrixSegmentEditor):
+                popup.discard_video_asset()
+
             self.dialog_cancelled.emit("segments")
 
             return
+
+        if isinstance(popup, Windows.MatrixSegmentEditor):
+            selected_video = popup.selected_video_data()
+
+            if selected_video:
+                video_data, settings = selected_video
+                self.conductor.glyph_controller.update_video_glyph(
+                    first_id,
+                    settings,
+                    video_data = video_data
+                )
+                return
 
         self.apply_segments_requested.emit(selected_ids, popup.segments())

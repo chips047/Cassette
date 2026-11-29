@@ -1567,6 +1567,129 @@ def matrix_noise_effect(
 
     return output_events
 
+# Matrix A-Track Effects
+
+def matrix_mirror_effect(
+        glyph: dict,
+        model: str | None,
+        bpm:   int | float,
+        axis:  str   = "Horizontal",
+        width: float = 18.0
+    ) -> list[dict]:
+
+    glyph_data = extract_glyph_data(glyph, model)
+    device     = Constants.DEVICES.get(model) if model else None
+
+    if not device or not device.is_matrix or glyph_data["duration"] <= 0:
+        return []
+
+    coordinates = device.matrix_led_coordinates
+    axis_index  = 1 if axis == "Vertical" else 0
+    positions   = [point[axis_index] for point in coordinates]
+    half_width  = max(0.02, min(1.0, float(width) / 100.0))
+    interval_ms = max(40.0, glyph_data["duration"] / 10000.0)
+    output      = []
+    previous    = None
+    time_ms     = glyph_data["start"]
+
+    while time_ms < glyph_data["end"] - 1e-9:
+        progress = ((time_ms - glyph_data["start"]) / glyph_data["duration"]) % 1.0
+        offset   = (1.0 - abs(2.0 * progress - 1.0)) * 1.6 - 0.8
+        lit      = [
+            index
+            for index, position in enumerate(positions)
+            if abs(position - offset) <= half_width or abs(position + offset) <= half_width
+        ]
+        signature = tuple(lit)
+        step      = min(interval_ms, glyph_data["end"] - time_ms)
+
+        if signature and signature == previous and output:
+            output[-1]["duration"] += step
+
+        elif signature:
+            output.append(
+                create_glyph_event(
+                    track      = glyph_data["track"],
+                    start      = time_ms,
+                    duration   = step,
+                    segments   = lit,
+                    brightness = glyph_data["brightness"]
+                )
+            )
+
+        previous = signature
+        time_ms += interval_ms
+
+    return output
+
+
+def matrix_meteor_effect(
+        glyph:      dict,
+        model:      str | None,
+        bpm:        int | float,
+        tail:       float = 24.0,
+        direction:  str   = "Down Right"
+    ) -> list[dict]:
+
+    glyph_data = extract_glyph_data(glyph, model)
+    device     = Constants.DEVICES.get(model) if model else None
+
+    if not device or not device.is_matrix or glyph_data["duration"] <= 0:
+        return []
+
+    coordinates = device.matrix_led_coordinates
+
+    if direction == "Down Left":
+        projection = [x - y for x, y in coordinates]
+
+    elif direction == "Up Right":
+        projection = [y - x for x, y in coordinates]
+
+    elif direction == "Up Left":
+        projection = [-(x + y) for x, y in coordinates]
+
+    else:
+        projection = [x + y for x, y in coordinates]
+
+    minimum      = min(projection)
+    maximum      = max(projection)
+    span         = max(1e-6, maximum - minimum)
+    tail_span    = max(0.05, min(1.0, float(tail) / 100.0)) * span
+    interval_ms  = max(40.0, glyph_data["duration"] / 10000.0)
+    output       = []
+    previous     = None
+    time_ms      = glyph_data["start"]
+
+    while time_ms < glyph_data["end"] - 1e-9:
+        progress   = ((time_ms - glyph_data["start"]) / glyph_data["duration"]) % 1.0
+        head       = minimum - tail_span + progress * (span + tail_span * 2.0)
+        lit        = [
+            index
+            for index, position in enumerate(projection)
+            if head - tail_span <= position <= head
+        ]
+        signature  = tuple(lit)
+        step       = min(interval_ms, glyph_data["end"] - time_ms)
+
+        if signature and signature == previous and output:
+            output[-1]["duration"] += step
+
+        elif signature:
+            output.append(
+                create_glyph_event(
+                    track      = glyph_data["track"],
+                    start      = time_ms,
+                    duration   = step,
+                    segments   = lit,
+                    brightness = glyph_data["brightness"]
+                )
+            )
+
+        previous = signature
+        time_ms += interval_ms
+
+    return output
+
 # Configuration and Utilities
 
 EffectsConfig = {
@@ -2069,6 +2192,61 @@ EffectsConfig = {
         ]
     },
 
+    "Matrix Mirror": {
+        "segmented":             True,
+        "supports_segmentation": True,
+        "matrix_only":           True,
+        "master_only":           True,
+        "function":              matrix_mirror_effect,
+        "settings": [
+            {
+                "type":    "selector",
+                "title":   "Axis",
+                "key":     "axis",
+                "map":     {"Horizontal": "Horizontal", "Vertical": "Vertical"},
+                "default": "Horizontal"
+            },
+            {
+                "type":    "slider",
+                "title":   "Beam Width (%)",
+                "min":     5,
+                "max":     50,
+                "key":     "width",
+                "default": 18
+            }
+        ]
+    },
+
+    "Matrix Meteor": {
+        "segmented":             True,
+        "supports_segmentation": True,
+        "matrix_only":           True,
+        "master_only":           True,
+        "function":              matrix_meteor_effect,
+        "settings": [
+            {
+                "type":    "slider",
+                "title":   "Tail Length (%)",
+                "min":     5,
+                "max":     60,
+                "key":     "tail",
+                "default": 24
+            },
+            {
+                "type":    "selector",
+                "title":   "Direction",
+                "key":     "direction",
+                "map": {
+                    "Down Right": "Down Right",
+                    "Down Left":  "Down Left",
+                    "Up Right":   "Up Right",
+                    "Up Left":    "Up Left"
+                },
+                "default": "Down Right"
+            }
+        ]
+    },
+
     "Matrix Radar": {
         "segmented":             True,
         "supports_segmentation": True,
@@ -2259,7 +2437,9 @@ def get_non_segmented_effects() -> dict:
     return {
         name: configuration
         for name, configuration in EffectsConfig.items()
-        if not configuration.get("segmented", False) and not configuration.get("matrix_only", False)
+        if not configuration.get("segmented", False)
+        and not configuration.get("matrix_only", False)
+        and not configuration.get("master_only", False)
     }
 
 
@@ -2303,6 +2483,7 @@ def get_effects_for_track(
                 name: configuration
                 for name, configuration in EffectsConfig.items()
                 if configuration.get("matrix_only", False) or not configuration.get("segmented", False)
+                if is_master or not configuration.get("master_only", False)
             }
 
             return available, True
@@ -2311,6 +2492,7 @@ def get_effects_for_track(
             name: configuration
             for name, configuration in EffectsConfig.items()
             if not configuration.get("matrix_only", False)
+            and not configuration.get("master_only", False)
         }
 
         if has_custom_segments:
@@ -2326,6 +2508,7 @@ def get_effects_for_track(
         name: configuration
         for name, configuration in EffectsConfig.items()
         if not configuration.get("matrix_only", False)
+        and (is_master or not configuration.get("master_only", False))
     }
 
     has_segments = bool(device.get_track_segment_count(track_identifier))

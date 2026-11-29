@@ -47,7 +47,12 @@ def create_enriched_glyph_data(
 
     item_copy: dict = glyph_content.copy()
 
-    if "effect" in glyph_content and composition is not None:
+    if "video" in glyph_content and composition is not None:
+        item_copy.pop("video", None)
+        video_effects = composition.cached_video_effects.get(int(glyph_identifier), [])
+        item_copy["effect_to_glyphs"] = video_effects
+
+    elif "effect" in glyph_content and composition is not None:
         cached_effects_map = composition.cached_effects
 
         if int(glyph_identifier) in cached_effects_map:
@@ -694,7 +699,11 @@ class GlyphSyncer(QObject):
         if current_glyphs is None:
             current_glyphs = {}
 
-        current_data:        dict      = {str(identifier): glyph_data for identifier, glyph_data in current_glyphs.items()}
+        current_data: dict = {
+            str(identifier): glyph_data
+            for identifier, glyph_data in current_glyphs.items()
+            if not glyph_data.get("media_pending")
+        }
         deleted_identifiers: list[str] = list(set(self.last_synced) - set(current_data))
 
         def is_glyph_changed(
@@ -779,7 +788,13 @@ class GlyphSyncer(QObject):
 
         enriched_list: list = []
 
-        for glyph_identifier_key, glyph_item in glyphs_dictionary.items():
+        persisted_glyphs = {
+            glyph_identifier: glyph_data
+            for glyph_identifier, glyph_data in glyphs_dictionary.items()
+            if not glyph_data.get("media_pending")
+        }
+
+        for glyph_identifier_key, glyph_item in persisted_glyphs.items():
             item_copy: dict = create_enriched_glyph_data(
                 glyph_identifier = str(glyph_identifier_key),
                 glyph_content    = glyph_item,
@@ -791,7 +806,7 @@ class GlyphSyncer(QObject):
             enriched_list.append(item_copy)
 
         self.send_payload({"action": "load", "glyphs": enriched_list})
-        self.last_synced = copy.deepcopy({str(key): value for key, value in glyphs_dictionary.items()})
+        self.last_synced = copy.deepcopy({str(key): value for key, value in persisted_glyphs.items()})
 
         current_speed = Player.player.speed
         self.set_speed(current_speed)

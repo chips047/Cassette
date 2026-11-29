@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 
+from System.Common   import Constants
 from System.Services import GlyphEffects
 
 # Modifications
@@ -9,14 +10,24 @@ from System.Services import GlyphEffects
 class ActionModify:
     FIELDS = [
         {
+            "key":      "video",
+            "label":    lambda glyph: "video",
+            "template": "updating video"
+        },
+        {
             "key":      "track",
             "label":    lambda glyph: f"track {glyph['track']}",
             "template": "moving from {before} to {after}"
         },
         {
             "key":      "segments",
-            "label":    lambda glyph: ", ".join(map(lambda segment_index: str(segment_index + 1), glyph["segments"])) if glyph.get("segments") else ("none" if glyph.get("segments") is not None else "all"),
+            "label":    lambda glyph: "segments",
             "template": "setting segments from {before} to {after}"
+        },
+        {
+            "key":      "segment_levels",
+            "label":    lambda glyph: "custom levels" if glyph.get("segment_levels") else "full brightness",
+            "template": "setting segment brightness from {before} to {after}"
         },
         {
             "key":      "effect",
@@ -37,11 +48,6 @@ class ActionModify:
             "key":      "start",
             "label":    lambda glyph: f"{glyph['start']}ms",
             "template": "move from {before} to {after}"
-        },
-        {
-            "key":      "segment_levels",
-            "label":    lambda glyph: "custom levels" if glyph.get("segment_levels") else "full brightness",
-            "template": "setting segment brightness from {before} to {after}"
         }
     ]
 
@@ -58,6 +64,77 @@ class ActionModify:
         self.glyphs_after_modify  = copy.deepcopy(after_state)
 
     # Description
+
+    def is_matrix_image_glyph(self, glyph: dict) -> bool:
+        if not glyph:
+            return False
+
+        device = Constants.DEVICES.get(self.composition.model)
+
+        if not device or not device.is_matrix:
+            return False
+
+        return device.is_master_track(glyph["track"])
+
+    def describe_video_change(
+            self,
+            glyph_before: dict,
+            glyph_after:  dict
+        ) -> str:
+
+        video_before = glyph_before.get("video")
+        video_after  = glyph_after.get("video")
+
+        if not video_before and video_after:
+            return "adding video"
+
+        if video_before and not video_after:
+            if "segments" in glyph_after:
+                return "replacing video with image"
+
+            return "removing video"
+
+        if video_before.get("frames_file") != video_after.get("frames_file"):
+            return "replacing video"
+
+        return "updating video"
+
+    def format_segments_label(self, glyph: dict) -> str:
+        segments = glyph.get("segments")
+
+        if segments is None:
+            return "all"
+
+        if not segments:
+            return "none"
+
+        if len(segments) > 12:
+            return f"{len(segments)} segments"
+
+        return ", ".join(str(segment_index + 1) for segment_index in segments)
+
+    def describe_segments_change(
+            self,
+            glyph_before: dict,
+            glyph_after:  dict
+        ) -> str:
+
+        if self.is_matrix_image_glyph(glyph_before) or self.is_matrix_image_glyph(glyph_after):
+            has_before = "segments" in glyph_before
+            has_after  = "segments" in glyph_after
+
+            if not has_before and has_after:
+                return "adding image"
+
+            if has_before and not has_after:
+                return "removing image"
+
+            return "replacing image"
+
+        label_before = self.format_segments_label(glyph_before)
+        label_after  = self.format_segments_label(glyph_after)
+
+        return f"setting segments from {label_before} to {label_after}"
 
     def get_description(self) -> str:
         before_glyphs = self.glyphs_before_modify
@@ -83,6 +160,15 @@ class ActionModify:
             if value_before == value_after:
                 continue
 
+            if key == "video":
+                return self.describe_video_change(glyph_before, glyph_after)
+
+            if key == "segments":
+                return self.describe_segments_change(glyph_before, glyph_after)
+
+            if key == "segment_levels" and (self.is_matrix_image_glyph(glyph_before) or self.is_matrix_image_glyph(glyph_after)):
+                return "updating image"
+
             label_before = field["label"](glyph_before)
             label_after  = field["label"](glyph_after)
 
@@ -95,8 +181,26 @@ class ActionModify:
 
     # Execution
 
+    def refresh_video_caches(self, target_state: dict[int, dict]) -> bool:
+        has_video_changes = False
+
+        for glyph_id, glyph_data in target_state.items():
+            before_data = self.glyphs_before_modify.get(glyph_id) or {}
+            after_data  = self.glyphs_after_modify.get(glyph_id) or {}
+
+            video_changed    = before_data.get("video") != after_data.get("video")
+            duration_changed = before_data.get("duration") != after_data.get("duration")
+
+            if video_changed or (duration_changed and ("video" in glyph_data or "video" in before_data)):
+                self.composition.cached_video_effects.pop(glyph_id, None)
+                self.composition.video_event_starts.pop(glyph_id, None)
+                has_video_changes = True
+
+        return has_video_changes
+
     def undo(self) -> None:
         self.composition.start_batching()
+        has_video_changes = self.refresh_video_caches(self.glyphs_before_modify)
 
         try:
             self.composition.update_bunch_of_glyphs(copy.deepcopy(self.glyphs_before_modify))
@@ -110,6 +214,7 @@ class ActionModify:
             if changed_tracks:
                 self.controller.reconcile_expanded_stack_after_track_change(changed_tracks)
 
+            self.controller.conductor.update_scene_rect()
             self.controller.update_glyphs(self.glyphs_before_modify, animate_movement = True)
             self.controller.refresh_stack_indicators(force = True)
             self.controller.refresh_all_occlusion()
@@ -117,8 +222,12 @@ class ActionModify:
         finally:
             self.composition.stop_batching()
 
+        if has_video_changes:
+            self.composition.syncer.full_load(self.composition.glyphs)
+
     def redo(self) -> None:
         self.composition.start_batching()
+        has_video_changes = self.refresh_video_caches(self.glyphs_after_modify)
 
         try:
             self.composition.update_bunch_of_glyphs(copy.deepcopy(self.glyphs_after_modify))
@@ -132,6 +241,7 @@ class ActionModify:
             if changed_tracks:
                 self.controller.reconcile_expanded_stack_after_track_change(changed_tracks)
 
+            self.controller.conductor.update_scene_rect()
             self.controller.update_glyphs(self.glyphs_after_modify, animate_movement = True)
             self.controller.refresh_stack_indicators(force = True)
             self.controller.refresh_all_occlusion()
@@ -139,15 +249,18 @@ class ActionModify:
         finally:
             self.composition.stop_batching()
 
+        if has_video_changes:
+            self.composition.syncer.full_load(self.composition.glyphs)
+
 # Segment Shifts
 
 class ActionSegmentShift:
     def __init__(
             self,
-            controller:      object,
-            before_state:    dict[int, dict],
-            after_state:     dict[int, dict],
-            deleted_glyphs:  dict[int, dict]
+            controller:     object,
+            before_state:   dict[int, dict],
+            after_state:    dict[int, dict],
+            deleted_glyphs: dict[int, dict]
         ) -> None:
 
         self.controller     = controller
@@ -156,10 +269,14 @@ class ActionSegmentShift:
         self.after_state    = copy.deepcopy(after_state)
         self.deleted_glyphs = copy.deepcopy(deleted_glyphs)
 
+    # Description
+
     def get_description(self) -> str:
         glyph_count = len(self.before_state)
 
         return f"segment shift for {glyph_count} glyph{'s' if glyph_count != 1 else ''}"
+
+    # Execution
 
     def undo(self) -> None:
         self.composition.start_batching()

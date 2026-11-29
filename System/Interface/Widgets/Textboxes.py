@@ -6,18 +6,19 @@ import random
 import string
 import webbrowser
 
+from PyQt6.QtGui import (
+    QMoveEvent,
+    QFontMetrics,
+    QFocusEvent,
+    QKeySequence
+)
+
 from PyQt6.QtCore import (
     Qt,
     QEvent,
     QPoint,
     QTimer,
     pyqtSignal
-)
-
-from PyQt6.QtGui import (
-    QMoveEvent,
-    QFontMetrics,
-    QKeySequence
 )
 
 from PyQt6.QtWidgets import (
@@ -32,8 +33,10 @@ from System.Common import (
     Constants
 )
 
-from System.Services            import Player
-from System.Interface.Timing    import Timer
+from System.Services import Player
+
+from System.Interface.Timing import Timer
+
 from System.Interface.Animation import (
     Lifecycle,
     LoomEngine
@@ -53,7 +56,7 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
             self,
             input_type:   str,
             min_number:   int        = 0,
-            max_number:   int        = 0,
+            max_number:   int | None = None,
             max_length:   int | None = None,
             default_text: str | None = None,
             placeholder:  str | None = None
@@ -63,7 +66,7 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
 
         self.input_type          = input_type
         self.min_number          = min_number
-        self.max_number          = max_number
+        self.max_number          = max_number if max_number is not None else (3599 if input_type == ":time" else 0)
         self.max_length          = max_length
         self.default_text        = default_text
         self.is_default_text_set = False
@@ -94,6 +97,8 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
         self.original_text  = super().text()
         self.error_messages = ["FATALERROR", "SYSTEM_FAILURE", "CRITICAL_MISS", "NULL_POINTER", "VOID_DATA"]
 
+    # Setup
+
     def setup_animations(self) -> None:
         self.animations_enabled = Constants.current_settings["textbox_animations"]
 
@@ -113,7 +118,7 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
             on_change  = self.on_glitch_text_changed
         )
 
-    # Pan Helper
+    # Screen Helpers
 
     def calculate_screen_pan(self, global_position: QPoint) -> float:
         screen = self.screen()
@@ -139,7 +144,7 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
 
         return self.mapToGlobal(cursor_center)
 
-    # Events
+    # Event Handlers
 
     def showEvent(self, event: QEvent) -> None:
         super().showEvent(event)
@@ -159,6 +164,12 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
         if self.current_offset.isNull():
             self.layout_position = event.pos()
 
+    def focusOutEvent(self, event: QFocusEvent) -> None:
+        if self.input_type == ":time":
+            self.normalize_time_display()
+
+        super().focusOutEvent(event)
+
     def on_position_changed(self, offset: QPoint) -> None:
         self.current_offset = offset
 
@@ -174,6 +185,13 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
         key           = event.key()
         current_text  = super().text()
         new_character = event.text()
+
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if self.input_type == ":time":
+                self.normalize_time_display()
+
+            super().keyPressEvent(event)
+            return
 
         if event.matches(QKeySequence.StandardKey.Paste):
             self.start_glitch(sound = True)
@@ -191,10 +209,8 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
             Qt.Key.Key_Home,
             Qt.Key.Key_Left,
             Qt.Key.Key_Right,
-            Qt.Key.Key_Enter,
             Qt.Key.Key_Shift,
             Qt.Key.Key_Delete,
-            Qt.Key.Key_Return,
             Qt.Key.Key_Backspace
         }
 
@@ -295,68 +311,113 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
                 multiply_duration_by_speed = False
             )
 
-    # API
+    # Value Parsing and Formatting
+
+    def raw_text(self) -> str:
+        return super().text()
 
     def text(self) -> str | int | None:
         if self.animating:
             return None
 
-        raw = super().text()
+        raw_text = super().text()
 
-        if not raw:
+        if not raw_text and raw_text != "0":
             return None
 
         if self.input_type == ":time":
-            return self.parse_time_to_seconds(raw)
+            return self.parse_time_to_seconds(raw_text)
 
         if self.input_type == "number":
             try:
-                return int(raw)
+                return int(raw_text)
 
             except ValueError:
                 return None
 
-        return raw
+        return raw_text
 
-    def setText(self, text: str | int) -> None:
+    def setText(self, text: str | int | float) -> None:
         if self.input_type == ":time":
-            super().setText(self.seconds_to_time_text(int(text)))
+            parsed_seconds = self.parse_time_to_seconds(text)
+            formatted_text = self.seconds_to_time_text(parsed_seconds)
+            super().setText(formatted_text)
 
             return
 
         super().setText(str(text))
 
-    def parse_time_to_seconds(self, text: str) -> int | None:
+    def parse_time_to_seconds(self, text: str | int | float | None) -> int | None:
+        if text is None:
+            return None
+
+        if isinstance(text, (int, float)):
+            return max(0, int(round(text)))
+
+        text_string = str(text).strip()
+
+        if not text_string:
+            return 0
+
         try:
-            if ":" not in text:
-                return int(text)
+            if ":" not in text_string:
+                return max(0, int(text_string))
 
-            if text.startswith(":"):
-                parts = ["0", text[1:]]
-
-            else:
-                parts = text.split(":")
+            parts = text_string.split(":")
 
             if len(parts) != 2:
                 return None
 
-            minutes = int(parts[0]) if parts[0] else 0
-            seconds = int(parts[1]) if parts[1] else 0
+            minutes_string, seconds_string = parts
 
-            if not (0 <= seconds < 60):
+            minutes = int(minutes_string) if minutes_string else 0
+            seconds = int(seconds_string) if seconds_string else 0
+
+            if seconds < 0 or seconds >= 60:
+                return None
+
+            if minutes < 0:
                 return None
 
             return minutes * 60 + seconds
 
-        except Exception:
+        except (ValueError, TypeError):
             return None
 
-    def seconds_to_time_text(self, seconds: int) -> str:
-        total_seconds     = int(seconds)
+    def seconds_to_time_text(self, seconds: int | float | None) -> str:
+        if seconds is None:
+            return "0:00"
+
+        total_seconds     = max(0, int(round(seconds)))
         minutes           = total_seconds // 60
         remaining_seconds = total_seconds % 60
 
         return f"{minutes}:{remaining_seconds:02}"
+
+    def normalize_time_display(self) -> None:
+        raw_text = super().text().strip()
+
+        if not raw_text:
+            return
+
+        seconds = self.parse_time_to_seconds(raw_text)
+
+        if seconds is None:
+            return
+
+        if self.max_number is not None and self.max_number > 0:
+            seconds = min(self.max_number, seconds)
+
+        if self.min_number is not None and self.min_number > 0:
+            seconds = max(self.min_number, seconds)
+
+        formatted_text = self.seconds_to_time_text(seconds)
+
+        if super().text() != formatted_text:
+            self.blockSignals(True)
+            super().setText(formatted_text)
+            self.blockSignals(False)
+            self.safeTextChanged.emit(formatted_text)
 
     # Validation
 
@@ -367,14 +428,35 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
         self.safeTextChanged.emit(text)
 
     def is_not_valid(self) -> bool:
-        raw = super().text()
+        raw_text = super().text().strip()
 
-        if not raw:
+        if not raw_text:
+            return True
+
+        if self.input_type == ":time":
+            seconds = self.parse_time_to_seconds(raw_text)
+
+            if seconds is None:
+                return True
+
+            if self.min_number and seconds < self.min_number:
+                return True
+
+            if self.max_number and self.max_number > 0 and seconds > self.max_number:
+                return True
+
             return False
 
-        seconds = self.parse_time_to_seconds(raw)
+        if self.input_type == "number":
+            try:
+                number = int(raw_text)
 
-        return seconds is not None and seconds < self.min_number
+                return not (self.min_number <= number <= self.max_number)
+
+            except ValueError:
+                return True
+
+        return False
 
     def validate_new_text(
             self,
@@ -426,13 +508,29 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
         if self.max_length and len(new_text) > self.max_length:
             return False
 
-        normalized = f"0{new_text}" if new_text.startswith(":") else new_text
-        parsed     = self.parse_time_to_seconds(normalized)
+        if not new_text or new_text == ":":
+            return True
+
+        parts = new_text.split(":")
+
+        if len(parts) == 2:
+            seconds_part = parts[1]
+
+            if len(seconds_part) > 2:
+                return False
+
+            if len(seconds_part) == 2 and seconds_part.isdigit() and int(seconds_part) >= 60:
+                return False
+
+        parsed = self.parse_time_to_seconds(new_text)
 
         if parsed is None:
             return False
 
-        return parsed <= self.max_number
+        if self.max_number is not None and self.max_number > 0:
+            return parsed <= self.max_number
+
+        return True
 
     def schedule_input_animation(self) -> None:
         text = str(self.text())
@@ -524,9 +622,9 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
         font_metrics    = QFontMetrics(self.font())
         character_width = font_metrics.horizontalAdvance("W")
 
-        count           = self.width() // character_width
-        message         = random.choice(self.error_messages)
-        full_string     = (message * (count // len(message) + 1))[:count]
+        count       = self.width() // character_width
+        message     = random.choice(self.error_messages)
+        full_string = (message * (count // len(message) + 1))[:count]
 
         return full_string
 
@@ -560,14 +658,13 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
             ]
 
             if non_whitespace_indices:
-                target_index        = random.choice(non_whitespace_indices)
-                forbidden_character = previous_text[target_index] if target_index < len(previous_text) else ""
-                replacement_pool    = [
+                target_index                   = random.choice(non_whitespace_indices)
+                forbidden_character            = previous_text[target_index] if target_index < len(previous_text) else ""
+                replacement_pool               = [
                     character
                     for character in characters
                     if character != forbidden_character
                 ]
-
                 noisy_characters               = list(noisy_text)
                 noisy_characters[target_index] = random.choice(replacement_pool)
                 noisy_text                     = "".join(noisy_characters)

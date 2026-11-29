@@ -400,6 +400,10 @@ class KeyboardController(QObject):
             elif key_code == Qt.Key.Key_S:
                 Player.ui_player.release_sound("warning_segments")
 
+            elif key_code in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+                if self.conductor.glyph_controller:
+                    self.conductor.glyph_controller.finish_nudge_session()
+
         return super().eventFilter(watched, event)
 
     def trigger_space_easter_egg(self) -> None:

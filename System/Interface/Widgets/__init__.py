@@ -9,6 +9,7 @@ from .Controls import (
 from .Buttons import (
     Button,
     ButtonRow,
+    BaseButton,
     OptionButton,
     ConfirmButton,
     NothingButton,
@@ -28,7 +29,10 @@ from .Labels import (
     DescriptionLabel
 )
 
-from .Popups import Tooltip, ValuePopup
+from .Popups import (
+    Tooltip,
+    KeybindPopup
+)
 
 from .ProgressBars import TutorialProgressBar
 

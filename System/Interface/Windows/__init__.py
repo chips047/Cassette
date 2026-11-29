@@ -44,5 +44,6 @@ from System.Interface.Windows.DeviceStatusWindow       import DeviceStatusWindow
 
 from System.Interface.Windows.SegmentEditor import (
     SegmentEditor,
-    MatrixSegmentEditor
+    MatrixSegmentEditor,
+    VideoGlyphEditor
 )

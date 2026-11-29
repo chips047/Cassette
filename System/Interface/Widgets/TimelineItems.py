@@ -1884,6 +1884,10 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         super().mousePressEvent(event)
 
         if alt_pressed and not self.keyframes:
+            if self.data and self.data.get("video"):
+                self.standard_press(event)
+                return
+
             controller.glyph_keyframe_edited.emit()
             self.apply_default_fade_effect(event)
 

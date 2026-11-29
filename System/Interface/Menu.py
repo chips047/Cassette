@@ -266,6 +266,9 @@ class EffectPreviewWidget(QWidget):
         if self.segment_count > 1 and "segments" in self.glyph:
             preview_glyph["segments"] = list(self.glyph["segments"])
 
+        if self.segment_count > 1 and "segment_levels" in self.glyph:
+            preview_glyph["segment_levels"] = list(self.glyph["segment_levels"])
+
         applied_glyph = GlyphEffects.apply_visual_effect(
             preview_glyph,
             self.effect_name,

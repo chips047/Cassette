@@ -918,6 +918,16 @@ class MatrixSegmentBar(InteractiveSegmentsMixin, QWidget):
 
     # Api
 
+    def set_preview_size(self, preview_size_px: int) -> None:
+        resolved_size = max(120, int(preview_size_px))
+
+        if resolved_size == self.preview_size_px:
+            return
+
+        self.preview_size_px = resolved_size
+        self.setFixedSize(resolved_size, resolved_size)
+        self.update()
+
     def set_active_mask(self, levels: list[bool] | list[float]) -> None:
         if len(levels) != self.total_leds:
             return

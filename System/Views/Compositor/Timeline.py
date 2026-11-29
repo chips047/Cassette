@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 from loguru import logger
 
 from PyQt6.QtOpenGLWidgets import QOpenGLWidget
@@ -18,7 +20,10 @@ from PyQt6.QtGui import (
     QResizeEvent,
     QLinearGradient,
     QContextMenuEvent,
-    QNativeGestureEvent
+    QNativeGestureEvent,
+    QDragEnterEvent,
+    QDragMoveEvent,
+    QDropEvent
 )
 
 from PyQt6.QtCore import (
@@ -27,6 +32,7 @@ from PyQt6.QtCore import (
     QLineF,
     QRectF,
     QTimer,
+    QPoint,
     QPointF,
     pyqtSignal,
     QElapsedTimer
@@ -37,7 +43,8 @@ from PyQt6.QtWidgets import (
     QGestureEvent,
     QGraphicsView,
     QPinchGesture,
-    QGraphicsScene
+    QGraphicsScene,
+    QMessageBox
 )
 
 from System.Common import (
@@ -46,7 +53,7 @@ from System.Common import (
     Constants
 )
 
-from System.Services import ProjectSaver
+from System.Services import MediaConverter, ProjectSaver
 
 from System.Interface.Animation import (
     Lifecycle,
@@ -114,6 +121,7 @@ class ScrollableContent(Lifecycle.LoomAnimationMixin, QGraphicsView):
 
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
+        self.setAcceptDrops(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
@@ -163,6 +171,7 @@ class ScrollableContent(Lifecycle.LoomAnimationMixin, QGraphicsView):
         self.pending_stagger_spawn = False
         self.waveform_fade_tiles: dict[int, QPixmap] = {}
         self.scene_index_method_before_scaling = None
+        self.media_import_workers: dict[int, MediaConverter.QThread] = {}
 
     def setup_ui(self) -> None:
         self.scroll_tick_connected = False
@@ -377,6 +386,34 @@ class ScrollableContent(Lifecycle.LoomAnimationMixin, QGraphicsView):
     def unload_composition(self) -> None:
         logger.warning("Unloading composition and clearing state")
 
+        if self.composition:
+            self.composition.cancel_video_expansions()
+
+        if self.glyph_controller and self.media_import_workers:
+            self.glyph_controller.delete_glyphs(
+                list(self.media_import_workers),
+                push_undo = False
+            )
+
+        for worker in self.media_import_workers.values():
+            worker.requestInterruption()
+
+            if isinstance(worker, MediaConverter.VideoConversionWorker):
+                worker.video_ready.disconnect(self.handle_video_import_ready)
+
+            else:
+                worker.image_ready.disconnect(self.handle_image_import_ready)
+
+            worker.failed.disconnect(self.handle_media_import_failed)
+
+            if not worker.isRunning():
+                worker.deleteLater()
+
+            else:
+                worker.finished.connect(worker.deleteLater)
+
+        self.media_import_workers.clear()
+
         self.stop_scroll_tick()
         self.scroll_controller.cleanup()
         self.playback_controller.cleanup()
@@ -511,7 +548,15 @@ class ScrollableContent(Lifecycle.LoomAnimationMixin, QGraphicsView):
 
     def update_scene_rect(self) -> None:
         audio_duration_sec = self.playback_manager.duration_ms / 1000.0
-        viewport_width     = self.viewport().width()
+        glyph_end_ms       = max(
+            (
+                glyph["start"] + glyph["duration"]
+                for glyph in self.composition.glyphs.values()
+            ),
+            default = 0
+        ) if self.composition else 0
+        visible_duration_sec = audio_duration_sec if audio_duration_sec > 0 else glyph_end_ms / 1000.0
+        viewport_width       = self.viewport().width()
 
         if audio_duration_sec > 0:
             min_px_per_sec = max(viewport_width / audio_duration_sec, 20.0)
@@ -520,7 +565,7 @@ class ScrollableContent(Lifecycle.LoomAnimationMixin, QGraphicsView):
                 self.px_per_sec        = min_px_per_sec
                 self.target_px_per_sec = min_px_per_sec
 
-        width      = audio_duration_sec * self.px_per_sec
+        width      = visible_duration_sec * self.px_per_sec
         top_margin = Styles.Metrics.Tracks.RulerHeight + Styles.Metrics.Waveform.Height
         row_stride = self.row_height + self.box_spacing
 
@@ -1144,6 +1189,180 @@ class ScrollableContent(Lifecycle.LoomAnimationMixin, QGraphicsView):
         self.context_menu_controller.duration_control_popup()
 
     # Event Handlers
+
+    def media_drop_target(self, position: QPoint) -> tuple[str, int] | None:
+        if not self.composition or not self.glyph_controller or self.px_per_sec <= 0.0:
+            return None
+
+        device = Constants.DEVICES.get(self.composition.model)
+
+        if not device or not device.is_matrix:
+            return None
+
+        scene_position = self.mapToScene(position)
+        top_header     = float(Styles.Metrics.Tracks.RulerHeight + Styles.Metrics.Waveform.Height)
+        first_row_y    = top_header + self.box_spacing
+        row_stride     = self.row_height + self.box_spacing
+
+        master_track = next(
+            (track for track in self.track_names if device.is_master_track(track)),
+            None
+        )
+
+        if (
+                master_track is None
+                or scene_position.x() < 0.0
+                or scene_position.y() < first_row_y
+            ):
+            return None
+
+        row_index = int((scene_position.y() - first_row_y) // row_stride)
+
+        if row_index < 0 or row_index >= len(self.track_names):
+            return None
+
+        start_ms = max(0, int((scene_position.x() / self.px_per_sec) * 1000.0))
+
+        return master_track, start_ms
+
+    @staticmethod
+    def supported_media_urls(event: QDropEvent | QDragEnterEvent | QDragMoveEvent) -> list[str]:
+        supported_paths = []
+
+        for url in event.mimeData().urls():
+            path = url.toLocalFile()
+
+            if MediaConverter.is_image_file(path) or MediaConverter.is_video_file(path):
+                supported_paths.append(path)
+
+        return supported_paths
+
+    def is_matrix_media_drop_allowed(self) -> bool:
+        if not self.composition:
+            return False
+
+        device = Constants.DEVICES.get(self.composition.model)
+
+        return bool(device and device.is_matrix)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if self.is_matrix_media_drop_allowed() and self.supported_media_urls(event):
+            event.acceptProposedAction()
+            return
+
+        event.ignore()
+
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        if self.is_matrix_media_drop_allowed() and self.supported_media_urls(event):
+            event.acceptProposedAction()
+            return
+
+        event.ignore()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        target = self.media_drop_target(event.position().toPoint())
+        paths  = self.supported_media_urls(event)
+
+        if target is None or not paths:
+            event.ignore()
+            return
+
+        track_name, start_ms = target
+        device = Constants.DEVICES[self.composition.model]
+
+        for path in paths:
+            initial_duration = None
+
+            if MediaConverter.is_video_file(path):
+                probed_duration  = MediaConverter.probe_video_duration_ms(path)
+                initial_duration = probed_duration if probed_duration > 0 else None
+
+            glyph_id = self.glyph_controller.spawn_media_glyph(
+                track_name,
+                start_ms,
+                initial_duration = initial_duration
+            )
+
+            if glyph_id is None:
+                continue
+
+            if MediaConverter.is_video_file(path):
+                worker = MediaConverter.VideoConversionWorker(
+                    glyph_id,
+                    path,
+                    device,
+                    self.composition.model,
+                    start_ms,
+                    self.composition.new_video_asset_path()
+                )
+                worker.video_ready.connect(self.handle_video_import_ready)
+                worker.failed.connect(self.handle_media_import_failed)
+
+            else:
+                worker = MediaConverter.ImageConversionWorker(glyph_id, path, device)
+                worker.image_ready.connect(self.handle_image_import_ready)
+                worker.failed.connect(self.handle_media_import_failed)
+
+            self.media_import_workers[glyph_id] = worker
+            worker.finished.connect(worker.deleteLater)
+            worker.start()
+
+        event.acceptProposedAction()
+
+    def handle_video_import_ready(self, glyph_id: int, video_data: dict, events: list[dict]) -> None:
+        worker = self.media_import_workers.pop(glyph_id, None)
+
+        if worker is None:
+            return
+
+        glyph  = self.composition.get_glyph(glyph_id) if self.composition else None
+
+        if not glyph and isinstance(worker, MediaConverter.VideoConversionWorker):
+            if os.path.exists(worker.output_path):
+                os.remove(worker.output_path)
+
+            return
+
+        if self.glyph_controller:
+            self.glyph_controller.complete_media_glyph(
+                glyph_id,
+                int(video_data["duration_ms"]),
+                video_data = video_data,
+                events     = events,
+                events_start_ms = worker.start_ms
+            )
+
+    def handle_image_import_ready(
+            self,
+            glyph_id: int,
+            segments: list[int] | None,
+            levels:   list[float] | None
+        ) -> None:
+        worker = self.media_import_workers.pop(glyph_id, None)
+
+        if worker is None:
+            return
+
+        glyph = self.composition.get_glyph(glyph_id) if self.composition else None
+
+        if self.glyph_controller and glyph:
+            self.glyph_controller.complete_media_glyph(
+                glyph_id,
+                glyph["duration"],
+                segments = segments,
+                levels   = levels
+            )
+
+    def handle_media_import_failed(self, glyph_id: int, error_message: str) -> None:
+        worker = self.media_import_workers.pop(glyph_id, None)
+
+        if worker is None:
+            return
+
+        if self.glyph_controller:
+            self.glyph_controller.delete_glyphs([glyph_id], push_undo = False)
+
+        QMessageBox.warning(self, "Media import failed", error_message)
 
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:
         self.context_menu_controller.handle_context_menu(event)
