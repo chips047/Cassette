@@ -79,6 +79,8 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
 
+        self.setProperty("disable_custom_cursor", True)
+
         self.cell_scale_units:         float = Constants.CELL_SCALE_UNITS
         self.maze_dimension:           int   = Constants.MAZE_DIMENSION
         self.wall_height_units:        float = Constants.WALL_HEIGHT_UNITS

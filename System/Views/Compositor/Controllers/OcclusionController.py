@@ -10,6 +10,7 @@ class OcclusionController(QObject):
 
         self.track_intervals: dict[str, list[tuple[float, float]]] = {}
         self.occluded_glyphs: set[int]                             = set()
+        self.expanded_stack:  frozenset[int] | None                = None
 
     # State
 
@@ -37,6 +38,8 @@ class OcclusionController(QObject):
             self.track_intervals[track_id] = []
             return
 
+        active_expanded_stack = expanded_stack if expanded_stack is not None else self.expanded_stack
+
         sorted_items = sorted(
             glyph_items,
             key     = lambda item: (item.zValue(), item.glyph_id),
@@ -48,7 +51,7 @@ class OcclusionController(QObject):
         for item in sorted_items:
             glyph_id = item.glyph_id
 
-            if expanded_stack and glyph_id in expanded_stack:
+            if active_expanded_stack and glyph_id in active_expanded_stack:
                 self.occluded_glyphs.discard(glyph_id)
                 item.set_is_occluded(False)
 
@@ -119,3 +122,6 @@ class OcclusionController(QObject):
             intervals_count -= 1
 
         intervals.insert(index, (current_start, current_end))
+
+    def set_expanded_stack(self, expanded_stack: frozenset[int] | None) -> None:
+        self.expanded_stack = expanded_stack

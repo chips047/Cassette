@@ -87,6 +87,9 @@ class CompositorWidget(QWidget):
         self.top_status_label    = QLabel(Constants.STATUS_BAR_DEFAULT)
         self.mini_preview_widget = Widgets.MiniWaveformPreview()
 
+        self.eject_button.register_shortcut("Ctrl + W", "Ctrl+W")
+        self.export_button.register_shortcut("Ctrl + Shift + E", "Ctrl+Shift+E")
+
         self.glyph_dur_control = Widgets.DraggableValueControl(
             QIcon("System/Assets/Icons/Compositor/Duration.png"),
             "Duration",
@@ -129,13 +132,14 @@ class CompositorWidget(QWidget):
             enable_glitch_effect = False
         )
 
+        self.device_status_button.register_shortcut("Ctrl + Shift + D", "Ctrl+Shift+D")
+
         self.device_status_button.setFixedSize(
             Styles.Metrics.ElementHeight,
             Styles.Metrics.ElementHeight
         )
 
         self.device_status_button.setIconSize(QSize(20, 20))
-        self.device_status_button.setToolTip("Device Status")
 
         self.top_status_label.setFont(Utils.NDot(11))
         self.top_status_label.setMinimumHeight(Styles.Metrics.ElementHeight)
@@ -168,7 +172,6 @@ class CompositorWidget(QWidget):
         self.default_effect.state_changed.connect(self.on_default_effect_changed)
         self.device_status_button.clicked.connect(self.open_device_status_window)
 
-        self.content_widget.playhead_moved_normalized.connect(self.on_playhead_position_changed)
         self.content_widget.speed_cycle_requested.connect(self.playspeed_button.next_state)
         self.content_widget.effect_cycle_requested.connect(self.default_effect.next_state)
         self.content_widget.playground_requested.connect(self.open_playground_window)
@@ -300,9 +303,16 @@ class CompositorWidget(QWidget):
             QTimer.singleShot(scaled_fade_duration, self.clear_ejecting_flag)
 
         self.preview_tick_timer.stop()
-        self.content_widget.composition.syncer.stop()
 
-        self.content_widget.playhead_moved_normalized.disconnect(self.on_playhead_position_changed)
+        if self.content_widget.composition:
+            self.content_widget.composition.syncer.stop()
+
+        try:
+            self.content_widget.playhead_moved_normalized.disconnect(self.on_playhead_position_changed)
+
+        except (TypeError, RuntimeError):
+            pass
+        
         self.pending_mini_preview_position = None
 
         self.mini_preview_widget.audio = None

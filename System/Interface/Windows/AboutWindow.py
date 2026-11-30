@@ -1601,6 +1601,7 @@ class AboutWindow(FloatingWindowGPU):
             easing_function            = LoomEngine.Easing.ease_in_quad,
             multiply_duration_by_speed = False
         )
+        
         offset_y_property.set_target(
             value                      = 40.0,
             duration_ms                = duration_ms,

@@ -641,6 +641,7 @@ class MainMenu(DropFeedbackMixin, QWidget):
                 is_accented,
                 callback_handler
             )
+            
             option_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
             if callback_handler == self.on_about:

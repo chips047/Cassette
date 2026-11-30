@@ -54,6 +54,7 @@ class DeviceStatusWindow(FloatingWindowGPU):
 
         self.close_button = Widgets.NothingButton("Done")
         self.close_button.clicked.connect(self.on_ok)
+        self.close_button.register_shortcut("Enter", "Enter")
 
         self.content_layout.addWidget(self.pulse_widget)
         self.content_layout.addWidget(self.status_label)

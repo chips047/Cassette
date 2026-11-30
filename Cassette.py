@@ -58,6 +58,7 @@ from System.Common import (
 
 from System.Interface import (
     Timing,
+    Widgets,
     Windows
 )
 
@@ -67,7 +68,10 @@ from System.Services import (
     RealTimeVisualizer
 )
 
-from System.Interface.Animation import WindowAnimator
+from System.Interface.Animation import (
+    LoomEngine,
+    WindowAnimator
+)
 
 from System.Views.Editor import (
     PortalGunOverlay,
@@ -88,7 +92,7 @@ sys.path.insert(0, base_directory)
 
 # Exception Handling
 
-is_processing_exception = False
+is_processing_exception: bool = False
 
 def handle_exception(
         exception_type:      type[BaseException],
@@ -143,10 +147,12 @@ def handle_exception(
     finally:
         is_processing_exception = False
 
+
 def handle_thread_exception(arguments: threading.ExceptHookArgs) -> None:
     logger.opt(
         exception = (arguments.exc_type, arguments.exc_value, arguments.exc_traceback)
     ).critical(f"Fatal crash in background thread '{arguments.thread.name}'")
+
 
 sys.excepthook       = handle_exception
 threading.excepthook = handle_thread_exception
@@ -392,8 +398,8 @@ class StartupFadeOverlay(QWidget):
 
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
 
-        self.background_opacity  = 1.0
-        self.current_pixmap      = None
+        self.current_background_opacity = 1.0
+        self.current_pixmap             = None
 
         self.main_text           = None
         self.main_text_rectangle = None
@@ -405,7 +411,7 @@ class StartupFadeOverlay(QWidget):
 
         self.background_fade_animation = QPropertyAnimation(
             self,
-            b"backgroundOpacity"
+            b"background_opacity"
         )
 
         self.background_fade_animation.setDuration(400)
@@ -415,12 +421,12 @@ class StartupFadeOverlay(QWidget):
         self.background_fade_animation.finished.connect(self.handle_fade_finished)
 
     @pyqtProperty(float)
-    def backgroundOpacity(self) -> float:
-        return self.background_opacity
+    def background_opacity(self) -> float:
+        return self.current_background_opacity
 
-    @backgroundOpacity.setter
-    def backgroundOpacity(self, value: float) -> None:
-        self.background_opacity = float(value)
+    @background_opacity.setter
+    def background_opacity(self, value: float) -> None:
+        self.current_background_opacity = float(value)
         self.update()
 
     def start_overlay(self, default_hold_ms: int = 600) -> None:
@@ -547,17 +553,17 @@ class StartupFadeOverlay(QWidget):
         self.close()
         self.finished.emit()
 
-    def paintEvent(self, unused_event: QPaintEvent) -> None:
+    def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
         painter.setRenderHints(
             QPainter.RenderHint.Antialiasing          |
             QPainter.RenderHint.SmoothPixmapTransform
         )
 
-        background_alpha = int(self.background_opacity * 255)
+        background_alpha = int(self.current_background_opacity * 255)
 
         painter.fillRect(self.rect(), QColor(0, 0, 0, background_alpha))
-        painter.setOpacity(self.background_opacity)
+        painter.setOpacity(self.current_background_opacity)
 
         if self.current_pixmap and not self.current_pixmap.isNull():
             center_x = (self.width() - self.current_pixmap.width()) // 2
@@ -603,9 +609,10 @@ class ApplicationWindow(QMainWindow):
             (self.main_menu_widget, 1.0),
             (self.compositor_widget, 0.0)
         ):
-            effect = QGraphicsOpacityEffect(widget)
-            effect.setOpacity(opacity)
-            widget.setGraphicsEffect(effect)
+            opacity_effect = QGraphicsOpacityEffect(widget)
+            opacity_effect.setOpacity(opacity)
+            opacity_effect.setEnabled(opacity < 0.999)
+            widget.setGraphicsEffect(opacity_effect)
             self.stack.addWidget(widget)
 
         self.main_menu_widget.edit_requested.connect(self.on_edit_requested)
@@ -621,6 +628,8 @@ class ApplicationWindow(QMainWindow):
 
         self.setup_animations()
         self.setup_screenshot_shortcut()
+
+        self.cursor_overlay = Widgets.AnimatedCursorOverlay(self)
 
     # Window Events
 
@@ -657,6 +666,30 @@ class ApplicationWindow(QMainWindow):
             event.size().width(),
             event.size().height()
         )
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        event.ignore()
+
+        if self.is_closing:
+            return
+
+        if self.stack.currentWidget() == self.main_menu_widget:
+            return self.begin_shutdown()
+
+        if not Constants.current_settings.get("quit_dialog"):
+            return self.begin_shutdown()
+
+        quit_window   = Windows.QuitWindow()
+        quit_accepted = quit_window.exec()
+
+        if not quit_accepted:
+            return
+
+        self.begin_shutdown()
+
+    def close(self) -> None:
+        close_event = QCloseEvent()
+        self.closeEvent(close_event)
 
     # Screenshot Management
 
@@ -775,6 +808,7 @@ class ApplicationWindow(QMainWindow):
 
         self.entry_fade_animation.setDuration(400)
         self.entry_fade_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.entry_fade_animation.finished.connect(self.handle_entry_fade_finished)
 
         self.compositor_fadeout.finished.connect(self.handle_compositor_fadeout_finished)
 
@@ -784,6 +818,11 @@ class ApplicationWindow(QMainWindow):
         self.compositor_widget.load_composition(composition)
 
     def on_edit_requested(self, project_identifier: str) -> None:
+        opacity_effect = self.main_menu_widget.graphicsEffect()
+
+        if isinstance(opacity_effect, QGraphicsOpacityEffect):
+            opacity_effect.setEnabled(True)
+
         self.main_menu_fadeout.start()
 
         QTimer.singleShot(
@@ -830,21 +869,39 @@ class ApplicationWindow(QMainWindow):
     @pyqtSlot()
     def show_main_menu_view(self) -> None:
         self.main_menu_widget.setEnabled(True)
+
+        opacity_effect = self.compositor_widget.graphicsEffect()
+
+        if isinstance(opacity_effect, QGraphicsOpacityEffect):
+            opacity_effect.setEnabled(True)
+
         self.compositor_fadeout.start()
 
     def animate_widget_entry(self, widget: QWidget) -> None:
         self.stack.setCurrentWidget(widget)
         widget.setVisible(True)
 
+        opacity_effect = widget.graphicsEffect()
+
+        if isinstance(opacity_effect, QGraphicsOpacityEffect):
+            opacity_effect.setEnabled(True)
+
         self.entry_move_animation.setTargetObject(widget)
         self.sync_entry_animation_geometry()
 
-        self.entry_fade_animation.setTargetObject(widget.graphicsEffect())
+        self.entry_fade_animation.setTargetObject(opacity_effect)
         self.entry_fade_animation.setStartValue(0.0)
         self.entry_fade_animation.setEndValue(1.0)
 
         self.entry_move_animation.start()
         self.entry_fade_animation.start()
+
+    @pyqtSlot()
+    def handle_entry_fade_finished(self) -> None:
+        opacity_effect = self.entry_fade_animation.targetObject()
+
+        if isinstance(opacity_effect, QGraphicsOpacityEffect) and opacity_effect.opacity() >= 0.999:
+            opacity_effect.setEnabled(False)
 
     def sync_entry_animation_geometry(self) -> None:
         stack_rectangle = self.stack.geometry()
@@ -923,30 +980,6 @@ class ApplicationWindow(QMainWindow):
         self.audit_container_widget.setFocus()
 
     # Application Lifecycle
-
-    def closeEvent(self, event: QCloseEvent) -> None:
-        event.ignore()
-
-        if self.is_closing:
-            return
-
-        if self.stack.currentWidget() == self.main_menu_widget:
-            return self.begin_shutdown()
-
-        if not Constants.current_settings.get("quit_dialog"):
-            return self.begin_shutdown()
-
-        quit_window   = Windows.QuitWindow()
-        quit_accepted = quit_window.exec()
-
-        if not quit_accepted:
-            return
-
-        self.begin_shutdown()
-
-    def close(self) -> None:
-        close_event = QCloseEvent()
-        self.closeEvent(close_event)
 
     def play_exit_effects(self) -> bool:
         Player.ui_player.play_sound("App/Close", setting_key = "shutdown_sound")
@@ -1063,17 +1096,15 @@ class ApplicationWindow(QMainWindow):
             try:
                 self.update_thread.quit()
                 self.update_thread.wait(200)
-            
+
             except Exception:
                 pass
 
-        from System.Services import RealTimeVisualizer
         RealTimeVisualizer.rt_visualizer.cleanup()
 
         Player.player.full_shutdown()
         Player.ui_player.cleanup()
 
-        from System.Interface.Animation import LoomEngine
         LoomEngine.ui_engine.clear()
 
         application = QApplication.instance()
@@ -1088,6 +1119,7 @@ def main() -> None:
     logger.debug("Configuring OpenGL surface format")
 
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_UseDesktopOpenGL)
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_CompressHighFrequencyEvents, False)
 
     surface_format = QSurfaceFormat()
     surface_format.setVersion(4, 1)
@@ -1133,6 +1165,7 @@ def main() -> None:
     main_window.intro_overlay.start_overlay(200)
 
     sys.exit(application.exec())
+
 
 if __name__ == "__main__":
     logger.debug("Hello.")

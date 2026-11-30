@@ -1898,6 +1898,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
             if distance_to_gun < 180.0 or self.gun_is_resting:
                 self.gun_is_equipped = True
+                self.setProperty("disable_custom_cursor", True)
                 self.gun_is_resting  = False
                 self.gun_is_falling  = False
 
@@ -1916,6 +1917,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.RightButton and self.gun_is_equipped:
             self.gun_is_equipped    = False
+            self.setProperty("disable_custom_cursor", False)
             self.gun_is_falling     = True
             self.gun_velocity_x     = 0.0
             self.gun_velocity_y     = 1.0

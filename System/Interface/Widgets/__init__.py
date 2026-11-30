@@ -34,6 +34,11 @@ from .Popups import (
     KeybindPopup
 )
 
+from .CursorOverlay import (
+    CursorMode,
+    AnimatedCursorOverlay
+)
+
 from .ProgressBars import TutorialProgressBar
 
 from .ScrollArea import ElasticScrollArea

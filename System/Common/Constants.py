@@ -291,6 +291,143 @@ FPS_60  = 16
 FPS_120 = 8
 FPS_30  = 33
 
+# Animated Cursor
+
+CURSOR_NORMAL_SIZE                  = (14.0, 14.0)
+CURSOR_NORMAL_RADIUS                = 7.0
+CURSOR_NORMAL_FILL                  = (239, 68, 68, 255)
+CURSOR_NORMAL_STROKE                = (0, 0, 0, 70)
+CURSOR_NORMAL_STROKE_WIDTH          = 1.0
+CURSOR_NORMAL_PRESS_SCALE           = 0.72
+
+CURSOR_DIAMOND_SIZE                 = (16.0, 16.0)
+CURSOR_DIAMOND_RADIUS               = 4.0
+CURSOR_DIAMOND_FILL                 = (255, 255, 255, 255)
+CURSOR_DIAMOND_STROKE               = (0, 0, 0, 70)
+CURSOR_DIAMOND_STROKE_WIDTH         = 1.0
+CURSOR_DIAMOND_PRESS_SCALE          = 0.76
+CURSOR_DIAMOND_SPIN_MS              = 1500
+
+CURSOR_EDGE_BAR_WIDTH               = 10.0
+CURSOR_GLYPH_EDGE_BAR_WIDTH         = 6.0
+CURSOR_EDGE_BAR_RADIUS              = 5.0
+CURSOR_EDGE_BAR_FILL                = (255, 255, 255, 255)
+CURSOR_EDGE_BAR_STROKE              = (0, 0, 0, 70)
+CURSOR_EDGE_BAR_STROKE_WIDTH        = 1.0
+CURSOR_EDGE_BAR_PRESS_SCALE         = 0.88
+
+CURSOR_SLIDER_SIZE                  = (20.0, 20.0)
+CURSOR_SLIDER_RADIUS                = 5.0
+CURSOR_SLIDER_FILL                  = (255, 255, 255, 0)
+CURSOR_SLIDER_STROKE                = (255, 255, 255, 240)
+CURSOR_SLIDER_STROKE_WIDTH          = 1.8
+CURSOR_SLIDER_PRESS_SCALE           = 0.78
+CURSOR_SLIDER_PULSE_MS              = 880
+CURSOR_SLIDER_PULSE_PEAK            = 1.25
+
+CURSOR_TEXT_SIZE                    = (2.5, 22.0)
+CURSOR_TEXT_RADIUS                  = 1.25
+CURSOR_TEXT_FILL                    = (255, 255, 255, 255)
+CURSOR_TEXT_STROKE                  = (0, 0, 0, 0)
+CURSOR_TEXT_STROKE_WIDTH            = 0.0
+CURSOR_TEXT_PRESS_SCALE             = 0.78
+
+CURSOR_RESIZE_H_SIZE                = (24.0, 6.0)
+CURSOR_RESIZE_V_SIZE                = (6.0, 24.0)
+CURSOR_RESIZE_RADIUS                = 3.0
+CURSOR_RESIZE_FILL                  = (255, 255, 255, 255)
+CURSOR_RESIZE_STROKE                = (0, 0, 0, 70)
+CURSOR_RESIZE_STROKE_WIDTH          = 1.0
+CURSOR_RESIZE_PRESS_SCALE           = 0.85
+
+CURSOR_BUTTON_PADDING               = 2.0
+CURSOR_BUTTON_AURA_FILL             = (255, 255, 255, 12)
+CURSOR_BUTTON_AURA_STROKE           = (255, 255, 255, 230)
+CURSOR_BUTTON_AURA_STROKE_WIDTH     = 1.75
+CURSOR_BUTTON_AURA_PRESS_SCALE      = 0.96
+
+CURSOR_TEXT_MAGNET_FILL             = (255, 255, 255, 12)
+CURSOR_TEXT_MAGNET_STROKE           = (255, 255, 255, 230)
+CURSOR_TEXT_MAGNET_STROKE_WIDTH     = 1.75
+CURSOR_TEXT_MAGNET_PRESS_SCALE      = 0.98
+
+CURSOR_FORBIDDEN_SIZE               = (17.0, 17.0)
+CURSOR_FORBIDDEN_RADIUS             = 11.0
+CURSOR_FORBIDDEN_COLOR              = (239, 68, 68, 255)
+CURSOR_FORBIDDEN_BAR_WIDTH_RATIO    = 0.65
+CURSOR_FORBIDDEN_BAR_HEIGHT_RATIO   = 0.26
+CURSOR_FORBIDDEN_SPIN_MS            = 3200
+CURSOR_FORBIDDEN_PRESS_SCALE        = 0.86
+
+CURSOR_VISIBILITY_FADE_MS           = 130
+CURSOR_MORPH_DURATION_MS            = 230
+CURSOR_ROTATION_SETTLE_MS           = 130
+CURSOR_EDGE_SNAP_DURATION_MS        = 250
+CURSOR_EDGE_GLIDE_DURATION_MS       = 260
+CURSOR_MAGNET_SNAP_DURATION_MS      = 240
+CURSOR_MAGNET_GLIDE_DURATION_MS     = 250
+CURSOR_MAGNET_GAP_GRACE_MS          = 45
+CURSOR_SLIDER_PULSE_EXIT_MS         = 160
+CURSOR_SLIDER_PRESS_DELAY_MS        = 210
+CURSOR_SLIDER_PRESS_DURATION_MS     = 200
+CURSOR_PRESS_DURATION_MS            = 110
+CURSOR_FORBIDDEN_PRESS_DURATION_MS  = 100
+CURSOR_MODE_SWITCH_PRESS_DURATION_MS = 120
+CURSOR_RELEASE_DURATION_MS          = 250
+CURSOR_FORBIDDEN_SHAKE_MS           = 480
+CURSOR_FORBIDDEN_SHAKE_MIN_PX       = 9.0
+CURSOR_FORBIDDEN_SHAKE_MAX_PX       = 13.0
+CURSOR_SNAP_PULL_FACTOR             = 0.07
+
+CURSOR_CHECKBOX_PADDING              = 6.0
+CURSOR_CHECKBOX_RADIUS               = 6.0
+CURSOR_CHECKBOX_FILL                 = (214, 20, 31, 20)
+CURSOR_CHECKBOX_STROKE               = (214, 20, 31, 240)
+CURSOR_CHECKBOX_STROKE_WIDTH         = 1.8
+CURSOR_CHECKBOX_PRESS_SCALE          = 0.82
+CURSOR_CHECKBOX_PULSE_PEAK           = 1.18
+
+CURSOR_GLYPH_HOVER_SIZE              = (20.0, 20.0)
+CURSOR_GLYPH_HOVER_RADIUS            = 10.0
+CURSOR_GLYPH_HOVER_FILL              = (0, 0, 0, 0)
+CURSOR_GLYPH_HOVER_STROKE            = (15, 15, 18, 240)
+CURSOR_GLYPH_HOVER_STROKE_WIDTH      = 2.2
+CURSOR_GLYPH_HOVER_PRESS_SCALE       = 0.84
+CURSOR_GLYPH_PULSE_PEAK              = 1.16
+CURSOR_GLYPH_GRAB_IN_MS              = 170
+CURSOR_GLYPH_GRAB_OUT_MS             = 220
+
+CURSOR_KEYFRAME_AIM_SIZE             = (16.0, 16.0)
+CURSOR_KEYFRAME_AIM_RADIUS           = 8.0
+CURSOR_KEYFRAME_AIM_FILL             = (0, 0, 0, 0)
+CURSOR_KEYFRAME_AIM_STROKE           = (15, 15, 18, 240)
+CURSOR_KEYFRAME_AIM_STROKE_WIDTH     = 2.0
+CURSOR_KEYFRAME_AIM_PRESS_SCALE      = 0.78
+CURSOR_KEYFRAME_AIM_SPIN_MS          = 2400
+CURSOR_KEYFRAME_AIM_DOTS_IN_MS       = 180
+CURSOR_KEYFRAME_AIM_DOT_RADIUS       = 2.1
+CURSOR_KEYFRAME_AIM_DOT_ORBIT_PX     = 4.2
+
+CURSOR_ISLAND_MAX_OFFSET_PX          = 24.0
+CURSOR_ISLAND_HOVER_OFFSET_PX        = 13.0
+CURSOR_ISLAND_DOT_DIAMETER           = 6.8
+CURSOR_ISLAND_BRIDGE_END_PX          = 16.5
+CURSOR_ISLAND_TRACK_MS               = 75
+CURSOR_ISLAND_HOVER_MS               = 105
+CURSOR_ISLAND_IDLE_MS                = 120
+CURSOR_ISLAND_RETURN_MS              = 280
+
+CURSOR_DRAG_DROP_SIZE                = (22.0, 28.0)
+CURSOR_DRAG_DROP_RADIUS              = 5.0
+CURSOR_DRAG_DROP_FILL                = (22, 22, 26, 225)
+CURSOR_DRAG_DROP_STROKE              = (255, 255, 255, 235)
+CURSOR_DRAG_DROP_STROKE_WIDTH        = 1.75
+CURSOR_DRAG_DROP_PRESS_SCALE         = 0.92
+CURSOR_DRAG_DROP_LINES_MS            = 1300
+CURSOR_DRAG_LEAVE_GRACE_MS           = 35
+
+CURSOR_FALLBACK_BEAT_MS              = 500
+
 # BR EE
 
 USER_NAME                  = getpass.getuser()
@@ -1940,6 +2077,20 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                     "key":     "target_fps",
                     "map":     frames_per_second_map,
                     "default": default_frames_per_second
+                },
+                {
+                    "type":        "checkbox",
+                    "title":       "Animated Custom Cursor",
+                    "description": "Replaces the system cursor with an animated stylish cursor.",
+                    "key":         "custom_cursor",
+                    "default":     True
+                },
+                {
+                    "type":        "checkbox",
+                    "title":       "Cursor Button Magnetism",
+                    "description": "Snaps and morphs the cursor to buttons on hover.",
+                    "key":         "cursor_magnetic_buttons",
+                    "default":     True
                 },
                 {
                     "type":        "checkbox",

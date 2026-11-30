@@ -25,24 +25,22 @@ from PyQt6.QtCore import (
 
 from loguru import logger
 
-from System.Accelerated import VisualFunctions
-
-from System.Common import (
+from System.Common   import (
     Styles,
     Constants
 )
 
-from System.Services import Workers
+from System.Services    import Workers
+from System.Accelerated import VisualFunctions
 
-from .. import Timeline
+# Waveform Controller
 
 class WaveformController(QObject):
-    tile_ready = pyqtSignal(int, QPixmap)
+    tile_ready                = pyqtSignal(int, QPixmap)
+    viewport_update_requested = pyqtSignal()
 
-    def __init__(self, conductor: Timeline.ScrollableContent) -> None:
-        super().__init__(conductor)
-
-        self.conductor           = conductor
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
 
         self.tile_width          = Constants.current_settings["tile_width"]
         self.waveform_tiles      = {}
@@ -52,26 +50,31 @@ class WaveformController(QObject):
 
         self.visible_start_tile  = 0
         self.visible_end_tile    = 0
+        self.audio_data          = None
+        self.total_content_width = 0.0
 
-        self.thread_pool         = QThreadPool(self)
+        self.thread_pool = QThreadPool(self)
         self.thread_pool.setMaxThreadCount(max(1, min(4, QThread.idealThreadCount() // 2)))
 
-    # Audio
+    # Audio Data Setup
 
-    def prepare_audio(self) -> None:
+    def set_audio_data(self, data: numpy.ndarray | None) -> None:
         self.advance_generation_and_clear()
         self.thread_pool.waitForDone(150)
 
-        audio_data = self.conductor.playback_manager.data
+        self.audio_data = data
 
-        if audio_data is None or len(audio_data) == 0:
+        if data is None or len(data) == 0:
             self.global_waveform_max = 0.000001
             return
 
-        maximum_sample           = float(numpy.max(numpy.abs(audio_data.astype(numpy.float32))))
+        maximum_sample           = float(numpy.max(numpy.abs(data.astype(numpy.float32))))
         self.global_waveform_max = max(maximum_sample, 0.000001)
 
-    # Visibility and Culling
+    def set_total_content_width(self, width: float) -> None:
+        self.total_content_width = max(0.0, float(width))
+
+    # Visibility & Culling
 
     def set_visible_range(
             self,
@@ -101,9 +104,17 @@ class WaveformController(QObject):
     def discard_pending_tile(self, tile_index: int) -> None:
         self.pending_tiles.discard(tile_index)
 
-    # Tile Management
+    # Tile Requests
 
-    def request_tile(self, tile_index: int) -> None:
+    def request_tile(
+            self,
+            tile_index:          int,
+            scale_anim_active: bool = False
+        ) -> None:
+
+        if scale_anim_active:
+            return
+
         if tile_index in self.pending_tiles or tile_index in self.waveform_tiles:
             return
 
@@ -147,11 +158,13 @@ class WaveformController(QObject):
         )
 
         if is_currently_visible:
-            self.conductor.viewport().update()
+            self.viewport_update_requested.emit()
 
     def advance_generation_and_clear(self) -> None:
         self.tile_generation_id += 1
         self.clear()
+
+    # Tile Image Computation
 
     def compute_tile_image(
             self,
@@ -163,21 +176,18 @@ class WaveformController(QObject):
         if generation != self.tile_generation_id:
             return None
 
-        if self.conductor is None or self.conductor.playback_manager is None:
-            return None
-
-        audio_data = self.conductor.playback_manager.data
+        audio_data = self.audio_data
 
         if audio_data is None or len(audio_data) == 0:
             return None
 
-        total_content_width = float(self.conductor.total_content_width)
+        total_width = float(self.total_content_width)
 
-        if total_content_width <= 0.0:
+        if total_width <= 0.0:
             return None
 
         total_samples  = len(audio_data)
-        samples_per_px = total_samples / total_content_width
+        samples_per_px = total_samples / total_width
 
         if samples_per_px <= 0.0:
             return None
@@ -188,8 +198,8 @@ class WaveformController(QObject):
         if start_sample < 0 or start_sample >= total_samples:
             return None
 
-        end_px       = start_px + self.tile_width
-        end_sample   = min(total_samples, int(end_px * samples_per_px))
+        end_px     = start_px + self.tile_width
+        end_sample = min(total_samples, int(end_px * samples_per_px))
 
         if end_sample <= start_sample:
             return None

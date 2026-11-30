@@ -130,6 +130,8 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.setup_animation_properties()
         self.setup_timers()
 
+        self.cursor_overlay = Widgets.AnimatedCursorOverlay(self)
+
     # Color Setup
 
     def set_rect_color(

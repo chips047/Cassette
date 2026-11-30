@@ -1,296 +1,254 @@
 from __future__ import annotations
 
-from PyQt6.QtGui import (
-    QCursor,
-    QMouseEvent
-)
+from PyQt6.QtGui import QMouseEvent
 
 from PyQt6.QtCore import (
     Qt,
-    QEvent,
     QPoint,
-    QRectF,
     QPointF,
     QObject,
     pyqtSignal
 )
 
-from PyQt6.QtWidgets import QApplication
+from System.Common import Styles
 
-from System.Common    import Styles
-from System.Interface import Widgets
-
-from .. import Timeline
-
-# Mouse Controller Class
+# Mouse Controller
 
 class MouseController(QObject):
-    drag_scroll_requested = pyqtSignal(QPoint)
-    drag_scroll_stopped   = pyqtSignal()
-    scrub_scroll_requested = pyqtSignal(QPoint)
-    scrub_scroll_stopped   = pyqtSignal()
+    marquee_ended              = pyqtSignal()
+    ruler_hovered              = pyqtSignal(float)
+    ruler_pressed              = pyqtSignal(float)
+    ruler_dragged              = pyqtSignal(float, QPoint)
+    ruler_released             = pyqtSignal()
+    marquee_started            = pyqtSignal(QPointF)
+    marquee_updated            = pyqtSignal(QPointF)
+    ruler_unhovered            = pyqtSignal()
+    selection_cleared          = pyqtSignal()
+    track_label_clicked        = pyqtSignal(str)
+    drag_scroll_stopped        = pyqtSignal()
+    scrub_scroll_stopped       = pyqtSignal()
+    drag_scroll_requested      = pyqtSignal(QPoint)
+    scrub_scroll_requested     = pyqtSignal(QPoint)
+    empty_area_double_clicked  = pyqtSignal(str, int)
 
-    def __init__(self, conductor: Timeline.ScrollableContent) -> None:
-        super().__init__(conductor)
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
 
-        self.conductor            = conductor
-        self.playback_manager     = conductor.playback_manager
         self.is_marquee_selecting = False
         self.is_dragging_glyphs   = False
         self.is_scrubbing_ruler   = False
+        self.is_hovering_ruler    = False
 
-    # State
+        self.px_per_sec          = 300.0
+        self.total_content_width = 0.0
+        self.row_height          = 40.0
+        self.box_spacing         = 3.0
+        self.track_names         = []
+        self.is_playback_active  = False
+        self.is_scrubbing        = False
+
+    # Synchronized Properties
+
+    def set_environment(
+            self,
+            px_per_sec:          float,
+            total_content_width: float,
+            row_height:          float,
+            box_spacing:         float,
+            track_names:         list[str],
+            is_playback_active:  bool,
+            is_scrubbing:        bool
+        ) -> None:
+
+        self.px_per_sec          = max(0.001, float(px_per_sec))
+        self.total_content_width = max(0.0, float(total_content_width))
+        self.row_height          = float(row_height)
+        self.box_spacing         = float(box_spacing)
+        self.track_names         = track_names
+        self.is_playback_active  = is_playback_active
+        self.is_scrubbing        = is_scrubbing
 
     def set_glyphs_dragging(self, is_dragging: bool) -> None:
         self.is_dragging_glyphs = is_dragging
 
         if not is_dragging:
-            self.conductor.scroll_controller.reset_edge_hit_state()
+            self.drag_scroll_stopped.emit()
 
-    # Boundary Clamping
+    # Geometry Clamping
 
-    def clamp_marquee_point(
-            self,
-            scene_point: QPointF
-        ) -> QPointF:
-
+    def clamp_marquee_point(self, scene_point: QPointF) -> QPointF:
         top_header_height = float(Styles.Metrics.Tracks.RulerHeight + Styles.Metrics.Waveform.Height)
-        row_stride        = self.conductor.row_height + self.conductor.box_spacing
-        track_count       = len(self.conductor.track_names)
+        row_stride        = self.row_height + self.box_spacing
+        track_count       = len(self.track_names)
 
         if track_count > 0:
             bottom_boundary = top_header_height + float(track_count) * row_stride
 
         else:
-            bottom_boundary = float(self.conductor.sceneRect().height())
+            bottom_boundary = 1000.0
 
-        right_boundary = max(0.0, float(self.conductor.total_content_width))
-
-        clamped_x = max(0.0, min(right_boundary, scene_point.x()))
-        clamped_y = max(top_header_height, min(bottom_boundary, scene_point.y()))
+        right_boundary = max(0.0, float(self.total_content_width))
+        clamped_x      = max(0.0, min(right_boundary, scene_point.x()))
+        clamped_y      = max(top_header_height, min(bottom_boundary, scene_point.y()))
 
         return QPointF(clamped_x, clamped_y)
 
-    # Marquee Selection
+    # Event Processing
 
-    def start_marquee(self, event: QMouseEvent) -> None:
-        clamped_point = self.clamp_marquee_point(self.conductor.mapToScene(event.pos()))
+    def process_mouse_press(
+            self,
+            event:                 QMouseEvent,
+            scene_pos:             QPointF,
+            has_glyph_under_mouse: bool,
+            has_item_under_mouse:  bool
+        ) -> bool:
 
-        self.conductor.glyph_controller.begin_bulk_selection()
-        self.conductor.marquee_item.start_marquee(clamped_point)
-        self.is_marquee_selecting = True
-
-    def end_marquee(self) -> None:
-        if not self.is_marquee_selecting:
-            return
-
-        self.conductor.marquee_item.end_marquee()
-        self.is_marquee_selecting = False
-        self.conductor.glyph_controller.end_bulk_selection()
-
-        self.conductor.scroll_controller.reset_edge_hit_state()
-        self.drag_scroll_stopped.emit()
-
-    def marquee_tick(self, event: QMouseEvent) -> None:
-        if not self.is_marquee_selecting:
-            return
-
-        clamped_point = self.clamp_marquee_point(self.conductor.mapToScene(event.pos()))
-
-        self.conductor.marquee_item.update_end_point(
-            clamped_point,
-            animate = False
-        )
-
-        global_position = self.conductor.viewport().mapToGlobal(event.pos())
-        self.drag_scroll_requested.emit(global_position)
-
-    # Ruler Interactions
-
-    def handle_ruler_press(self, event: QMouseEvent) -> None:
-        scene_x   = float(self.conductor.mapToScene(event.pos()).x())
-        clamped_x = max(0.0, min(scene_x, self.conductor.total_content_width))
-
-        self.is_scrubbing_ruler = True
-
-        if self.conductor.playhead_hover.isVisible():
-            self.conductor.playhead_hover.hide_animated()
-
-        if self.conductor.px_per_sec > 0.0:
-            position_ms = (clamped_x / self.conductor.px_per_sec) * 1000.0
-            self.conductor.playback_controller.begin_ruler_scrub(
-                position_ms,
-                animate_playhead = True
-            )
-
-        else:
-            self.conductor.set_playhead_position_px(clamped_x, animate = True)
-
-    def handle_ruler_scrub_move(self, event: QMouseEvent) -> None:
-        scene_x   = float(self.conductor.mapToScene(event.pos()).x())
-        clamped_x = max(0.0, min(scene_x, self.conductor.total_content_width))
-        global_position = self.conductor.viewport().mapToGlobal(event.pos())
-
-        if self.conductor.px_per_sec > 0.0:
-            position_ms = (clamped_x / self.conductor.px_per_sec) * 1000.0
-            self.conductor.playback_controller.update_ruler_scrub(position_ms)
-
-        self.scrub_scroll_requested.emit(global_position)
-
-    def end_ruler_scrub(self) -> None:
-        if not self.is_scrubbing_ruler:
-            return
-
-        self.is_scrubbing_ruler = False
-        self.conductor.playback_controller.end_ruler_scrub()
-        self.conductor.scroll_controller.reset_edge_hit_state()
-        self.scrub_scroll_stopped.emit()
-
-    def handle_ruler_hover(self, event: QMouseEvent) -> None:
-        playhead_hover = self.conductor.playhead_hover
-
-        if self.is_scrubbing_ruler:
-            if playhead_hover.isVisible():
-                playhead_hover.hide_animated()
-            return
-
-        position_y   = event.position().y()
-        waveform_end = Styles.Metrics.Waveform.Height + Styles.Metrics.Tracks.RulerHeight
-
-        if waveform_end > position_y > 0:
-            target_scene_x = float(self.conductor.mapToScene(event.pos()).x())
-            is_playing     = self.playback_manager.is_playing
-
-            playhead_hover.show_at(target_scene_x, immediate = is_playing)
-
-        elif playhead_hover.isVisible():
-            playhead_hover.hide_animated()
-
-    # Synthetic Events
-
-    def force_mouse_update(self) -> None:
-        if (
-            not self.is_marquee_selecting and
-            not self.is_dragging_glyphs   and
-            not self.is_scrubbing_ruler   and
-            not self.conductor.playhead_hover.isVisible()
-        ):
-            return
-
-        global_position = QCursor.pos()
-        local_position  = self.conductor.viewport().mapFromGlobal(global_position)
-
-        synthetic_event = QMouseEvent(
-            QEvent.Type.MouseMove,
-            QPointF(local_position),
-            QPointF(global_position),
-            Qt.MouseButton.NoButton,
-            QApplication.mouseButtons(),
-            QApplication.keyboardModifiers()
-        )
-
-        self.process_mouse_move_event(synthetic_event)
-
-    # Event Dispatching
-
-    def process_mouse_press_event(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.RightButton:
-            scene_position = self.conductor.mapToScene(event.position().toPoint())
-            has_glyph_under_mouse = any(
-                isinstance(item, Widgets.GlyphItem) and not item.is_occluded
-                for item in self.conductor.scene.items(scene_position)
-            )
-
-            if has_glyph_under_mouse:
-                event.ignore()
-            else:
-                event.accept()
-
-            return
+            return False
 
         if event.button() != Qt.MouseButton.LeftButton:
-            event.ignore()
-            return
+            return False
 
         top_header_height = float(Styles.Metrics.Tracks.RulerHeight + Styles.Metrics.Waveform.Height)
-        ruler_area        = QRectF(
-            0.0,
-            0.0,
-            float(self.conductor.width()),
-            top_header_height
-        )
 
-        if ruler_area.contains(event.position()):
-            if self.playback_manager.is_playing and not self.playback_manager.is_scrubbing:
-                event.accept()
-                return
+        if event.position().y() < top_header_height:
+            if self.is_playback_active and not self.is_scrubbing:
+                return True
 
-            self.handle_ruler_press(event)
-            event.accept()
+            self.is_scrubbing_ruler = True
+            self.ruler_unhovered.emit()
 
-            return
+            clamped_x = max(0.0, min(float(scene_pos.x()), self.total_content_width))
+            self.ruler_pressed.emit(clamped_x)
 
-        viewport_position = event.position().toPoint()
-        scene_position    = self.conductor.mapToScene(viewport_position)
-
-        has_glyph_under_mouse = any(
-            isinstance(item, Widgets.GlyphItem)
-            for item in self.conductor.scene.items(scene_position)
-        )
+            return True
 
         if has_glyph_under_mouse:
-            event.ignore()
-
-            return
+            return False
 
         label_column_width = float(Styles.Metrics.Tracks.LabelWidth + Styles.Metrics.Tracks.BoxSpacing)
-        click_x            = event.position().x()
-        click_y            = event.position().y()
 
-        if click_x <= label_column_width and click_y >= top_header_height:
-            scene_y    = scene_position.y()
-            start_y    = top_header_height + self.conductor.box_spacing
-            row_stride = self.conductor.row_height + self.conductor.box_spacing
+        if event.position().x() <= label_column_width and event.position().y() >= top_header_height:
+            start_y    = top_header_height + self.box_spacing
+            row_stride = self.row_height + self.box_spacing
 
-            if scene_y >= start_y:
-                row_index = int((scene_y - start_y) // row_stride)
+            if scene_pos.y() >= start_y:
+                row_index = int((scene_pos.y() - start_y) // row_stride)
 
-                if 0 <= row_index < len(self.conductor.track_names):
-                    track_name = self.conductor.track_names[row_index]
-                    self.conductor.glyph_controller.spawn_glyph_on_track(track_name)
-                    event.accept()
+                if 0 <= row_index < len(self.track_names):
+                    self.track_label_clicked.emit(self.track_names[row_index])
+                    return True
 
-                    return
+        if has_item_under_mouse:
+            return False
 
-        if self.conductor.itemAt(viewport_position):
-            event.ignore()
+        if not (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            self.selection_cleared.emit()
 
-            return
+        clamped_point             = self.clamp_marquee_point(scene_pos)
+        self.is_marquee_selecting = True
+        self.marquee_started.emit(clamped_point)
 
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            self.start_marquee(event)
+        return True
 
-        else:
-            self.conductor.glyph_controller.clear_selection()
-            self.start_marquee(event)
+    def process_mouse_move(
+            self,
+            event:          QMouseEvent,
+            scene_pos:      QPointF,
+            viewport_point: QPoint
+        ) -> None:
 
-        event.accept()
-
-    def process_mouse_move_event(self, event: QMouseEvent) -> None:
         if self.is_scrubbing_ruler:
-            self.handle_ruler_scrub_move(event)
-            self.handle_ruler_hover(event)
+            clamped_x = max(0.0, min(float(scene_pos.x()), self.total_content_width))
+            self.ruler_dragged.emit(clamped_x, viewport_point)
             return
 
-        self.marquee_tick(event)
-        self.handle_ruler_hover(event)
+        if self.is_marquee_selecting:
+            clamped_point = self.clamp_marquee_point(scene_pos)
+            self.marquee_updated.emit(clamped_point)
+            self.drag_scroll_requested.emit(viewport_point)
+            return
 
-    def process_mouse_release_event(self, event: QMouseEvent) -> None:
+        self.handle_ruler_hover(event, scene_pos)
+
+    def process_mouse_release(
+            self,
+            event: QMouseEvent
+        ) -> None:
+
         if self.is_scrubbing_ruler and event.button() == Qt.MouseButton.LeftButton:
-            self.end_ruler_scrub()
+            self.is_scrubbing_ruler = False
+            self.ruler_released.emit()
+            self.scrub_scroll_stopped.emit()
             return
 
-        self.end_marquee()
+        if self.is_marquee_selecting:
+            self.is_marquee_selecting = False
+            self.marquee_ended.emit()
+            self.drag_scroll_stopped.emit()
 
-    def process_mouse_leave_event(self, event: QEvent) -> None:
-        self.conductor.playhead_hover.hide_animated()
+    def process_double_click(
+            self,
+            event:                 QMouseEvent,
+            scene_pos:             QPointF,
+            has_glyph_under_mouse: bool
+        ) -> bool:
+
+        if event.button() != Qt.MouseButton.LeftButton or has_glyph_under_mouse:
+            return False
+
+        top_header_height = float(Styles.Metrics.Tracks.RulerHeight + Styles.Metrics.Waveform.Height)
+
+        if event.position().y() < top_header_height:
+            return False
+
+        start_y    = top_header_height + self.box_spacing
+        row_stride = self.row_height + self.box_spacing
+
+        if scene_pos.y() >= start_y and scene_pos.x() >= 0.0:
+            row_index = int((scene_pos.y() - start_y) // row_stride)
+
+            if 0 <= row_index < len(self.track_names):
+                track_name = self.track_names[row_index]
+                time_ms    = int(max(0.0, (scene_pos.x() / self.px_per_sec) * 1000.0))
+                self.empty_area_double_clicked.emit(track_name, time_ms)
+
+                return True
+
+        return False
+
+    def should_sync_mouse_on_scroll(self) -> bool:
+        return (
+            self.is_marquee_selecting or
+            self.is_dragging_glyphs   or
+            self.is_scrubbing_ruler   or
+            self.is_hovering_ruler
+        )
+
+    def handle_ruler_hover(
+            self,
+            event:     QMouseEvent,
+            scene_pos: QPointF
+        ) -> None:
+
+        if self.is_scrubbing_ruler:
+            if self.is_hovering_ruler:
+                self.is_hovering_ruler = False
+                self.ruler_unhovered.emit()
+
+            return
+
+        top_header_height = Styles.Metrics.Waveform.Height + Styles.Metrics.Tracks.RulerHeight
+
+        if 0 < event.position().y() < top_header_height:
+            self.is_hovering_ruler = True
+            self.ruler_hovered.emit(float(scene_pos.x()))
+
+        elif self.is_hovering_ruler:
+            self.is_hovering_ruler = False
+            self.ruler_unhovered.emit()
+
+    def handle_leave(self) -> None:
+        if self.is_hovering_ruler:
+            self.is_hovering_ruler = False
+            self.ruler_unhovered.emit()

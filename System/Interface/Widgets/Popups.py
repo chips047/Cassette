@@ -985,4 +985,4 @@ class Tooltip(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
             effect_name
         ]
 
-        self.show_tooltip_at("\n".join(information), item)
+        self.show_tooltip_at("\n".join(information), item, attach_to_selected = True)

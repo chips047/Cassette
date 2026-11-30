@@ -204,19 +204,9 @@ class ActionModify:
 
         try:
             self.composition.update_bunch_of_glyphs(copy.deepcopy(self.glyphs_before_modify))
-
-            changed_tracks = {
-                glyph_id
-                for glyph_id, glyph_data in self.glyphs_before_modify.items()
-                if glyph_data.get("track") != self.glyphs_after_modify[glyph_id].get("track")
-            }
-
-            if changed_tracks:
-                self.controller.reconcile_expanded_stack_after_track_change(changed_tracks)
-
-            self.controller.conductor.update_scene_rect()
+            self.controller.scene_rect_requested.emit()
             self.controller.update_glyphs(self.glyphs_before_modify, animate_movement = True)
-            self.controller.refresh_stack_indicators(force = True)
+            self.controller.elements_changed.emit()
             self.controller.refresh_all_occlusion()
 
         finally:
@@ -231,19 +221,9 @@ class ActionModify:
 
         try:
             self.composition.update_bunch_of_glyphs(copy.deepcopy(self.glyphs_after_modify))
-
-            changed_tracks = {
-                glyph_id
-                for glyph_id, glyph_data in self.glyphs_after_modify.items()
-                if glyph_data.get("track") != self.glyphs_before_modify[glyph_id].get("track")
-            }
-
-            if changed_tracks:
-                self.controller.reconcile_expanded_stack_after_track_change(changed_tracks)
-
-            self.controller.conductor.update_scene_rect()
+            self.controller.scene_rect_requested.emit()
             self.controller.update_glyphs(self.glyphs_after_modify, animate_movement = True)
-            self.controller.refresh_stack_indicators(force = True)
+            self.controller.elements_changed.emit()
             self.controller.refresh_all_occlusion()
 
         finally:
@@ -251,6 +231,162 @@ class ActionModify:
 
         if has_video_changes:
             self.composition.syncer.full_load(self.composition.glyphs)
+
+# Additions
+
+class ActionAdd:
+    def __init__(
+            self,
+            controller:   object,
+            added_glyphs: dict[int, dict]
+        ) -> None:
+
+        self.controller   = controller
+        self.composition  = controller.composition
+        self.added_glyphs = copy.deepcopy(added_glyphs)
+
+    def get_description(self) -> str:
+        count = len(self.added_glyphs)
+
+        return f"addition of {count} glyph{'s' if count != 1 else ''}"
+
+    def undo(self) -> None:
+        for glyph_id in self.added_glyphs:
+            item = self.controller.glyph_items.get(glyph_id)
+
+            if item:
+                item.prepare_for_despawn()
+
+        self.controller.delete_glyphs(list(self.added_glyphs.keys()), push_undo = False)
+
+    def redo(self) -> None:
+        self.composition.start_batching()
+
+        try:
+            self.composition.update_bunch_of_glyphs(copy.deepcopy(self.added_glyphs))
+            self.controller.create_glyph_items(list(self.added_glyphs.keys()), reset_selection = True)
+            self.controller.elements_changed.emit()
+
+        finally:
+            self.composition.stop_batching()
+
+# Deletions
+
+class ActionDelete:
+    def __init__(
+            self,
+            controller:     object,
+            deleted_glyphs: dict[int, dict]
+        ) -> None:
+
+        self.controller     = controller
+        self.composition    = controller.composition
+        self.deleted_glyphs = copy.deepcopy(deleted_glyphs)
+
+    def get_description(self) -> str:
+        count = len(self.deleted_glyphs)
+
+        return f"deletion of {count} glyph{'s' if count != 1 else ''}"
+
+    def undo(self) -> None:
+        self.composition.start_batching()
+
+        try:
+            self.composition.update_bunch_of_glyphs(copy.deepcopy(self.deleted_glyphs))
+            self.controller.create_glyph_items(list(self.deleted_glyphs.keys()), reset_selection = True)
+            self.controller.elements_changed.emit()
+
+        finally:
+            self.composition.stop_batching()
+
+    def redo(self) -> None:
+        self.controller.delete_glyphs(list(self.deleted_glyphs.keys()), push_undo = False)
+
+# Keyframe Edits
+
+class EditFadeKeyframesCommand:
+    def __init__(
+            self,
+            controller:     object,
+            mutations_data: dict[int, tuple[list[tuple[float, int]], list[tuple[float, int]]]] | int,
+            old_keyframes:  list[tuple[float, int]] | None = None,
+            new_keyframes:  list[tuple[float, int]] | None = None
+        ) -> None:
+
+        self.controller  = controller
+        self.composition = controller.composition
+
+        if isinstance(mutations_data, int):
+            self.mutations = {
+                mutations_data: (
+                    copy.deepcopy(old_keyframes),
+                    copy.deepcopy(new_keyframes)
+                )
+            }
+
+        else:
+            self.mutations = copy.deepcopy(mutations_data)
+
+    def undo(self) -> None:
+        self.composition.start_batching()
+
+        try:
+            for glyph_identifier, (old_keyframes, _) in self.mutations.items():
+                self.apply_glyph_keyframes(glyph_identifier, old_keyframes)
+
+            self.controller.update_glyphs(list(self.mutations.keys()), animate_movement = True)
+
+        finally:
+            self.composition.stop_batching()
+
+    def redo(self) -> None:
+        self.composition.start_batching()
+
+        try:
+            for glyph_identifier, (_, new_keyframes) in self.mutations.items():
+                self.apply_glyph_keyframes(glyph_identifier, new_keyframes)
+
+            self.controller.update_glyphs(list(self.mutations.keys()), animate_movement = True)
+
+        finally:
+            self.composition.stop_batching()
+
+    def get_description(self) -> str:
+        count = len(self.mutations)
+
+        if count <= 1:
+            return "editing fade keyframes"
+
+        return f"editing fade keyframes on {count} glyphs"
+
+    def apply_glyph_keyframes(
+            self,
+            glyph_identifier: int,
+            keyframes:        list[tuple[float, int]]
+        ) -> None:
+
+        glyph = self.composition.get_glyph(glyph_identifier)
+
+        if glyph is None:
+            return
+
+        clean_keyframes = [
+            (round(float(time_fraction), 2), int(round(float(brightness_value))))
+            for time_fraction, brightness_value in keyframes
+        ]
+
+        if "effect" in glyph and glyph["effect"]["name"] == "Fade":
+            new_settings  = {**glyph["effect"]["settings"], "keyframes": clean_keyframes}
+            updated_glyph = GlyphEffects.apply_visual_effect(glyph, "Fade", new_settings)
+            self.composition.replace_glyph(glyph_identifier, updated_glyph)
+            return
+
+        updated_glyph = copy.deepcopy(glyph)
+        updated_glyph.pop("brightness", None)
+        updated_glyph["keyframes"] = clean_keyframes
+        updated_glyph["easing"]    = glyph.get("easing", "linear")
+
+        self.composition.replace_glyph(glyph_identifier, updated_glyph)
 
 # Segment Shifts
 
@@ -269,14 +405,10 @@ class ActionSegmentShift:
         self.after_state    = copy.deepcopy(after_state)
         self.deleted_glyphs = copy.deepcopy(deleted_glyphs)
 
-    # Description
-
     def get_description(self) -> str:
         glyph_count = len(self.before_state)
 
         return f"segment shift for {glyph_count} glyph{'s' if glyph_count != 1 else ''}"
-
-    # Execution
 
     def undo(self) -> None:
         self.composition.start_batching()
@@ -285,10 +417,7 @@ class ActionSegmentShift:
             self.composition.update_bunch_of_glyphs(copy.deepcopy(self.before_state))
 
             if self.deleted_glyphs:
-                self.controller.create_glyph_items(
-                    list(self.deleted_glyphs),
-                    reset_selection = False
-                )
+                self.controller.create_glyph_items(list(self.deleted_glyphs), reset_selection = True)
 
             self.controller.update_glyphs(self.after_state, animate_movement = True)
             self.controller.elements_changed.emit()
@@ -316,172 +445,3 @@ class ActionSegmentShift:
 
         finally:
             self.composition.stop_batching()
-
-# Additions
-
-class ActionAdd:
-    def __init__(
-            self,
-            controller:   object,
-            added_glyphs: dict[int, dict]
-        ) -> None:
-
-        self.controller   = controller
-        self.composition  = controller.composition
-        self.added_glyphs = copy.deepcopy(added_glyphs)
-
-    # Description
-
-    def get_description(self) -> str:
-        count = len(self.added_glyphs)
-
-        return f"addition of {count} glyph{'s' if count != 1 else ''}"
-
-    # Execution
-
-    def undo(self) -> None:
-        for glyph_id in self.added_glyphs:
-            self.controller.glyph_items[glyph_id].prepare_for_despawn()
-
-        self.controller.delete_glyphs(list(self.added_glyphs.keys()), push_undo = False)
-
-    def redo(self) -> None:
-        self.composition.start_batching()
-
-        try:
-            self.composition.update_bunch_of_glyphs(copy.deepcopy(self.added_glyphs))
-            self.controller.create_glyph_items(list(self.added_glyphs.keys()), reset_selection = False)
-            self.controller.elements_changed.emit()
-
-        finally:
-            self.composition.stop_batching()
-
-# Deletions
-
-class ActionDelete:
-    def __init__(
-            self,
-            controller:     object,
-            deleted_glyphs: dict[int, dict]
-        ) -> None:
-
-        self.controller     = controller
-        self.composition    = controller.composition
-        self.deleted_glyphs = copy.deepcopy(deleted_glyphs)
-
-    # Description
-
-    def get_description(self) -> str:
-        count = len(self.deleted_glyphs)
-
-        return f"deletion of {count} glyph{'s' if count != 1 else ''}"
-
-    # Execution
-
-    def undo(self) -> None:
-        self.composition.start_batching()
-
-        try:
-            self.composition.update_bunch_of_glyphs(copy.deepcopy(self.deleted_glyphs))
-            self.controller.create_glyph_items(list(self.deleted_glyphs.keys()), reset_selection = False)
-            self.controller.elements_changed.emit()
-
-        finally:
-            self.composition.stop_batching()
-
-    def redo(self) -> None:
-        self.controller.delete_glyphs(list(self.deleted_glyphs.keys()), push_undo = False)
-
-# Keyframe Group Commands
-
-class EditFadeKeyframesCommand:
-    def __init__(
-            self,
-            controller:     object,
-            mutations_data: dict[int, tuple[list[tuple[float, int]], list[tuple[float, int]]]] | int,
-            old_keyframes:  list[tuple[float, int]] | None = None,
-            new_keyframes:  list[tuple[float, int]] | None = None
-        ) -> None:
-
-        self.controller  = controller
-        self.composition = controller.composition
-
-        if isinstance(mutations_data, int):
-            self.mutations = {
-                mutations_data: (
-                    copy.deepcopy(old_keyframes),
-                    copy.deepcopy(new_keyframes)
-                )
-            }
-
-        else:
-            self.mutations = copy.deepcopy(mutations_data)
-
-    # Execution
-
-    def undo(self) -> None:
-        self.composition.start_batching()
-
-        try:
-            for glyph_identifier, (old_keyframes, _) in self.mutations.items():
-                self.apply_glyph_keyframes(glyph_identifier, old_keyframes)
-
-            self.controller.update_glyphs(list(self.mutations.keys()), animate_movement = True)
-
-        finally:
-            self.composition.stop_batching()
-
-    def redo(self) -> None:
-        self.composition.start_batching()
-
-        try:
-            for glyph_identifier, (_, new_keyframes) in self.mutations.items():
-                self.apply_glyph_keyframes(glyph_identifier, new_keyframes)
-
-            self.controller.update_glyphs(list(self.mutations.keys()), animate_movement = True)
-
-        finally:
-            self.composition.stop_batching()
-
-    # Description
-
-    def get_description(self) -> str:
-        count = len(self.mutations)
-
-        if count <= 1:
-            return "editing fade keyframes"
-
-        return f"editing fade keyframes on {count} glyphs"
-
-    # Application
-
-    def apply_glyph_keyframes(
-            self,
-            glyph_identifier: int,
-            keyframes:        list[tuple[float, int]]
-        ) -> None:
-
-        glyph = self.composition.get_glyph(glyph_identifier)
-
-        if glyph is None:
-            return
-
-        clean_keyframes = [
-            (round(float(time_fraction), 2), int(round(float(brightness_value))))
-            for time_fraction, brightness_value in keyframes
-        ]
-
-        if "effect" in glyph and glyph["effect"]["name"] == "Fade":
-            new_settings  = {**glyph["effect"]["settings"], "keyframes": clean_keyframes}
-            updated_glyph = GlyphEffects.apply_visual_effect(glyph, "Fade", new_settings)
-
-            self.composition.replace_glyph(glyph_identifier, updated_glyph)
-
-            return
-
-        updated_glyph = copy.deepcopy(glyph)
-        updated_glyph.pop("brightness", None)
-        updated_glyph["keyframes"] = clean_keyframes
-        updated_glyph["easing"]    = glyph.get("easing", "linear")
-
-        self.composition.replace_glyph(glyph_identifier, updated_glyph)

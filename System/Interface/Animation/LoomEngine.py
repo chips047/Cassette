@@ -176,14 +176,27 @@ class Stopwatch:
 class QtTicker:
     def __init__(
             self,
-            callback:    Callable[[], object],
-            interval_ms: int,
-            timer_type:  object
+            callback:           Callable[[], object],
+            interval_ms:        int,
+            timer_type:         object,
+            precise_timer_type: object,
+            coarse_timer_type:  object
         ) -> None:
 
-        self.timer = timer_type()
+        self.precise_timer_type = precise_timer_type
+        self.coarse_timer_type  = coarse_timer_type
+        self.timer              = timer_type()
+
+        self.apply_timer_precision(interval_ms)
         self.timer.setInterval(interval_ms)
         self.timer.timeout.connect(callback)
+
+    def apply_timer_precision(self, interval_ms: int) -> None:
+        if interval_ms < 20:
+            self.timer.setTimerType(self.precise_timer_type)
+
+        else:
+            self.timer.setTimerType(self.coarse_timer_type)
 
     def start(self) -> None:
         self.timer.start()
@@ -192,6 +205,7 @@ class QtTicker:
         self.timer.stop()
 
     def set_interval_ms(self, interval_ms: int) -> None:
+        self.apply_timer_precision(interval_ms)
         self.timer.setInterval(interval_ms)
 
 class ThreadTicker:
@@ -257,18 +271,21 @@ class RuntimeBackend:
         self.is_pure = self.name in {"pure", "none"}
         self.is_qt   = self.name in {"pyqt5", "pyqt6", "pyside2", "pyside6"}
 
-        self.qt_timer_type       = None
-        self.qt_single_shot      = None
-        self.qt_elapsed_timer    = None
-        self.qt_application_type = None
+        self.qt_timer_type         = None
+        self.qt_single_shot        = None
+        self.qt_elapsed_timer      = None
+        self.qt_application_type   = None
 
-        self.qt_point_type       = None
-        self.qt_rect_type        = None
-        self.qt_size_type        = None
-        self.qt_color_type       = None
-        self.qt_pointf_type      = None
-        self.qt_rectf_type       = None
-        self.qt_sizef_type       = None
+        self.qt_point_type         = None
+        self.qt_rect_type          = None
+        self.qt_size_type          = None
+        self.qt_color_type         = None
+        self.qt_pointf_type        = None
+        self.qt_rectf_type         = None
+        self.qt_sizef_type         = None
+
+        self.qt_precise_timer_type = None
+        self.qt_coarse_timer_type  = None
 
         if self.is_qt:
             self.initialize_qt_backend()
@@ -276,6 +293,7 @@ class RuntimeBackend:
     def initialize_qt_backend(self) -> None:
         if self.name == "pyqt5":
             from PyQt5.QtCore import ( # type: ignore
+                Qt,
                 QSize,
                 QTimer,
                 QPoint,
@@ -291,6 +309,7 @@ class RuntimeBackend:
 
         elif self.name == "pyqt6":
             from PyQt6.QtCore import ( # type: ignore
+                Qt,
                 QSize,
                 QTimer,
                 QPoint,
@@ -306,6 +325,7 @@ class RuntimeBackend:
 
         elif self.name == "pyside2":
             from PySide2.QtCore import ( # type: ignore
+                Qt,
                 QSize,
                 QTimer,
                 QPoint,
@@ -321,6 +341,7 @@ class RuntimeBackend:
 
         elif self.name == "pyside6":
             from PySide6.QtCore import ( # type: ignore
+                Qt,
                 QSize,
                 QTimer,
                 QPoint,
@@ -337,18 +358,21 @@ class RuntimeBackend:
         else:
             raise ValueError(f"Unknown backend: {self.name}")
 
-        self.qt_timer_type       = QTimer
-        self.qt_single_shot      = QTimer.singleShot
-        self.qt_elapsed_timer    = QElapsedTimer
-        self.qt_application_type = QCoreApplication
+        self.qt_timer_type         = QTimer
+        self.qt_single_shot        = QTimer.singleShot
+        self.qt_elapsed_timer      = QElapsedTimer
+        self.qt_application_type   = QCoreApplication
 
-        self.qt_point_type       = QPoint
-        self.qt_rect_type        = QRect
-        self.qt_size_type        = QSize
-        self.qt_color_type       = QColor
-        self.qt_pointf_type      = QPointF
-        self.qt_rectf_type       = QRectF
-        self.qt_sizef_type       = QSizeF
+        self.qt_point_type         = QPoint
+        self.qt_rect_type          = QRect
+        self.qt_size_type          = QSize
+        self.qt_color_type         = QColor
+        self.qt_pointf_type        = QPointF
+        self.qt_rectf_type         = QRectF
+        self.qt_sizef_type         = QSizeF
+
+        self.qt_precise_timer_type = Qt.TimerType.PreciseTimer
+        self.qt_coarse_timer_type  = Qt.TimerType.CoarseTimer
 
     def qt_application_running(self) -> bool:
         if not self.is_qt:
@@ -378,9 +402,11 @@ class RuntimeBackend:
             logger.debug(f"Creating Qt ticker with interval {interval_ms} ms")
 
             return QtTicker(
-                callback    = callback,
-                interval_ms = interval_ms,
-                timer_type  = self.qt_timer_type
+                callback           = callback,
+                interval_ms        = interval_ms,
+                timer_type         = self.qt_timer_type,
+                precise_timer_type = self.qt_precise_timer_type,
+                coarse_timer_type  = self.qt_coarse_timer_type
             )
 
         return ThreadTicker(

@@ -9,13 +9,14 @@ from PyQt6.QtGui import (
     QIcon,
     QColor,
     QPainter,
+    QShortcut,
     QHideEvent,
     QEnterEvent,
     QFocusEvent,
     QMouseEvent,
     QPaintEvent,
     QFontMetrics,
-    QKeySequence
+    QKeySequence,
 )
 
 from PyQt6.QtCore import (
@@ -57,6 +58,8 @@ from System.Interface.Animation import (
     Lifecycle,
     LoomEngine
 )
+
+from .Popups import KeybindPopup
 
 # Buttons
 
@@ -124,6 +127,34 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
 
         self.pressed.connect(self.animate_press)
         self.released.connect(self.animate_release)
+
+    def register_shortcut(
+            self,
+            keybind_text: str,
+            key_sequence: QKeySequence | Qt.Key | str,
+            callback:     object             = None,
+            context:      Qt.ShortcutContext = Qt.ShortcutContext.WindowShortcut
+        ) -> list[QShortcut]:
+
+        self.set_keybind(keybind_text)
+
+        popup = KeybindPopup.instance()
+        self.hovered.connect(lambda: popup.handle_hover(keybind_text, self))
+        self.hovered_long.connect(lambda: popup.handle_long_hover(keybind_text, self))
+
+        keys_to_bind = [key_sequence]
+        
+        if key_sequence in ("Enter", "Return", Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            keys_to_bind = [Qt.Key.Key_Return, Qt.Key.Key_Enter]
+
+        shortcuts = []
+        for key in keys_to_bind:
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(context)
+            shortcut.activated.connect(callback if callback else self.click)
+            shortcuts.append(shortcut)
+            
+        return shortcuts
 
     # Keybinds
 

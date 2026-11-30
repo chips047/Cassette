@@ -8,34 +8,49 @@ from PyQt6.QtCore import (
 )
 
 from System.Interface           import Timing
-from System.Interface.Animation import LoomEngine
 from System.Common              import Constants
+from System.Interface.Animation import LoomEngine
 
-from .. import Timeline
-
-# Playback Controller Class
+# Playback Controller
 
 class PlaybackController(QObject):
-    playhead_moved_ms         = pyqtSignal(float)
-    playhead_moved_normalized = pyqtSignal(float)
-    playhead_updated_px       = pyqtSignal(float)
-    playback_started          = pyqtSignal()
-    playback_stopped          = pyqtSignal()
+    playhead_moved_ms            = pyqtSignal(float)
+    playback_started             = pyqtSignal()
+    playback_stopped             = pyqtSignal()
+    ruler_scrub_ended            = pyqtSignal()
+    playhead_updated_px          = pyqtSignal(float)
+    ruler_scrub_started          = pyqtSignal(float)
+    ruler_scrub_updated          = pyqtSignal(float)
+    syncer_play_requested        = pyqtSignal(float)
+    syncer_stop_requested        = pyqtSignal()
+    playhead_target_set_px       = pyqtSignal(float, bool)
+    playhead_moved_normalized    = pyqtSignal(float)
+    visualizer_play_requested    = pyqtSignal(float)
+    visualizer_stop_requested    = pyqtSignal()
 
-    def __init__(self, conductor: Timeline.ScrollableContent) -> None:
-        super().__init__(conductor)
+    def __init__(
+            self,
+            playback_manager: object,
+            parent:           QObject | None = None
+        ) -> None:
 
-        self.conductor                 = conductor
-        self.playback_manager          = conductor.playback_manager
+        super().__init__(parent)
 
-        self.pending_start_position_ms = 0.0
-        self.playhead_start_ms         = 0.0
-        self.playhead_start_time       = 0.0
-        self.initial_start_position_ms = 0.0
+        self.playback_manager = playback_manager
 
-        self.playhead_tick_connected   = False
-        self.is_ruler_scrubbing        = False
-        self.scrub_was_playing         = False
+        self.px_per_sec                   = 300.0
+        self.total_content_width          = 0.0
+        self.current_playhead_px          = 0.0
+        self.target_playhead_px           = 0.0
+
+        self.pending_start_position_ms    = 0.0
+        self.playhead_start_ms            = 0.0
+        self.playhead_start_time          = 0.0
+        self.initial_start_position_ms    = 0.0
+
+        self.playhead_tick_connected      = False
+        self.is_ruler_scrubbing           = False
+        self.scrub_was_playing            = False
         self.ruler_seek_animation_pending = False
 
         self.delay_timer = Timing.Timer(
@@ -44,20 +59,35 @@ class PlaybackController(QObject):
             parent      = self
         )
 
-    # Audio Delay
+    # Configuration
+
+    def set_px_per_sec(self, value: float) -> None:
+        new_px_per_sec = max(0.001, float(value))
+
+        if new_px_per_sec == self.px_per_sec:
+            return
+
+        ratio           = new_px_per_sec / self.px_per_sec
+        self.px_per_sec = new_px_per_sec
+
+        if not self.is_ruler_scrubbing:
+            self.current_playhead_px *= ratio
+            self.target_playhead_px  *= ratio
+            self.playhead_target_set_px.emit(self.target_playhead_px, False)
+
+    def set_total_content_width(self, width: float) -> None:
+        self.total_content_width = max(0.0, float(width))
 
     def get_audio_delay_ms(self) -> float:
-        delay_value = Constants.current_settings.get("audio_delay_ms", 0)
-
-        return float(delay_value)
+        return float(Constants.current_settings.get("audio_delay_ms", 0))
 
     # Position Management
 
     def get_playhead_position_px(self) -> float:
-        return self.conductor.playhead.pos().x()
+        return self.current_playhead_px
 
     def get_target_playhead_position_px(self) -> float:
-        return self.conductor.playhead.target_horizontal_px
+        return self.target_playhead_px
 
     def set_playhead_position_px(
             self,
@@ -65,11 +95,20 @@ class PlaybackController(QObject):
             animate:     bool = False
         ) -> None:
 
-        target_position_x = max(0.0, min(position_px, self.conductor.total_content_width))
-        self.conductor.playhead.set_target_x(target_position_x, animate)
+        target_position_x        = max(0.0, min(position_px, self.total_content_width))
+        self.target_playhead_px  = target_position_x
+        self.current_playhead_px = target_position_x
+
+        self.playhead_target_set_px.emit(target_position_x, animate)
+
+        position_ms = (target_position_x / self.px_per_sec) * 1000.0
+        self.playhead_moved_ms.emit(position_ms)
+
+        normalized = (target_position_x / self.total_content_width) if self.total_content_width > 0.0 else 0.0
+        self.playhead_moved_normalized.emit(normalized)
 
     def get_playhead_position_ms(self) -> float:
-        return (self.conductor.playhead.pos().x() / self.conductor.px_per_sec) * 1000.0
+        return (self.current_playhead_px / self.px_per_sec) * 1000.0
 
     def set_playhead_position_ms(
             self,
@@ -77,7 +116,7 @@ class PlaybackController(QObject):
             animate:     bool = False
         ) -> None:
 
-        position_px = (position_ms / 1000.0) * self.conductor.px_per_sec
+        position_px = (position_ms / 1000.0) * self.px_per_sec
         self.set_playhead_position_px(position_px, animate)
 
     # Ruler Scrubbing
@@ -88,12 +127,13 @@ class PlaybackController(QObject):
             animate_playhead: bool = False
         ) -> None:
 
-        target_position_px = (position_ms / 1000.0) * self.conductor.px_per_sec
+        target_position_px = (position_ms / 1000.0) * self.px_per_sec
         self.ruler_seek_animation_pending = (
             animate_playhead and
             Constants.current_settings.get("playhead_animations", True) and
-            abs(target_position_px - self.get_playhead_position_px()) > 1.0
+            abs(target_position_px - self.current_playhead_px) > 1.0
         )
+
         self.set_playhead_position_ms(position_ms, animate = animate_playhead)
 
         if self.playback_manager.data is None:
@@ -105,16 +145,10 @@ class PlaybackController(QObject):
 
         self.scrub_was_playing  = self.playback_manager.is_playing
         self.is_ruler_scrubbing = True
-        self.conductor.scroll_controller.on_ruler_scrub_started()
+        self.ruler_scrub_started.emit(position_ms)
         self.stop_playhead_tracking()
 
-        if self.conductor.composition:
-            self.conductor.composition.syncer.stop()
-
         self.playback_manager.start_scrubbing(position_ms)
-
-        if self.conductor.glyph_visualizer:
-            self.conductor.glyph_visualizer.on_playhead_scrubbed(position_ms)
 
     def update_ruler_scrub(self, position_ms: float) -> None:
         if not self.is_ruler_scrubbing:
@@ -123,23 +157,23 @@ class PlaybackController(QObject):
         self.ruler_seek_animation_pending = False
         self.playback_manager.update_scrubbing(position_ms)
         self.set_playhead_position_ms(position_ms)
-
-        if self.conductor.glyph_visualizer:
-            self.conductor.glyph_visualizer.on_playhead_scrubbed(position_ms)
+        self.ruler_scrub_updated.emit(position_ms)
 
     def end_ruler_scrub(self) -> None:
         if not self.is_ruler_scrubbing:
             return
 
+        was_playing             = self.scrub_was_playing
+        self.is_ruler_scrubbing = False
+
         self.playback_manager.stop_scrubbing()
 
-        if not self.playback_manager.is_scrubbing:
-            self.is_ruler_scrubbing = False
+        if not was_playing:
+            self.stop_playhead_tracking()
 
-            if not self.scrub_was_playing:
-                self.stop_playhead_tracking()
+        self.ruler_scrub_ended.emit()
 
-    # Playback Tracking
+    # Playhead Tracking
 
     def start_playhead_tracking(self) -> None:
         if self.playhead_tick_connected:
@@ -172,11 +206,8 @@ class PlaybackController(QObject):
                 self.playhead_start_time = time.perf_counter() - (overshoot / (1000.0 * speed))
                 position_ms              = overshoot
 
-                if self.conductor.composition:
-                    self.conductor.composition.syncer.play(0.0)
-
-                if self.conductor.glyph_visualizer:
-                    self.conductor.glyph_visualizer.play_all(0.0)
+                self.syncer_play_requested.emit(0.0)
+                self.visualizer_play_requested.emit(0.0)
 
             else:
                 position_ms = min(duration_ms, position_ms)
@@ -186,16 +217,13 @@ class PlaybackController(QObject):
     def on_playback_position_updated(self) -> None:
         if (
             self.ruler_seek_animation_pending and
-            abs(
-                self.get_target_playhead_position_px() -
-                self.get_playhead_position_px()
-            ) > 0.5
+            abs(self.target_playhead_px - self.current_playhead_px) > 0.5
         ):
             return
 
         self.ruler_seek_animation_pending = False
         position_ms        = self.compute_playhead_position_ms()
-        true_position_x_px = (position_ms / 1000.0) * self.conductor.px_per_sec
+        true_position_x_px = (position_ms / 1000.0) * self.px_per_sec
 
         self.set_playhead_position_px(true_position_x_px)
         self.playhead_updated_px.emit(true_position_x_px)
@@ -225,12 +253,8 @@ class PlaybackController(QObject):
             self.playhead_start_ms   = position_ms
             self.playhead_start_time = time.perf_counter()
 
-            if self.conductor.composition:
-                self.conductor.composition.syncer.play(position_ms)
-
-            if self.conductor.glyph_visualizer and self.conductor.composition:
-                self.conductor.glyph_visualizer.set_schedule(self.conductor.composition.glyphs.visualizator_data)
-                self.conductor.glyph_visualizer.play_all(position_ms)
+            self.syncer_play_requested.emit(position_ms)
+            self.visualizer_play_requested.emit(position_ms)
 
             self.start_playhead_tracking()
             self.playback_started.emit()
@@ -238,7 +262,6 @@ class PlaybackController(QObject):
 
         if not is_playing:
             self.stop_playback()
-
             return
 
         duration_ms = self.playback_manager.duration_ms
@@ -258,9 +281,7 @@ class PlaybackController(QObject):
         delay_ms    = self.get_audio_delay_ms()
 
         self.pending_start_position_ms = position_ms
-
-        if self.conductor.composition:
-            self.conductor.composition.syncer.play(position_ms)
+        self.syncer_play_requested.emit(position_ms)
 
         if delay_ms > 0:
             self.delay_timer.setInterval(int(delay_ms))
@@ -276,17 +297,7 @@ class PlaybackController(QObject):
         self.playhead_start_time = time.perf_counter()
 
         self.start_playhead_tracking()
-
-        if self.conductor.glyph_visualizer and self.conductor.composition:
-            self.conductor.glyph_visualizer.set_schedule(self.conductor.composition.glyphs.visualizator_data)
-            self.conductor.glyph_visualizer.play_all(position_ms)
-
-    def on_playback_speed_changed(self, speed: float) -> None:
-        if not self.playhead_tick_connected:
-            return
-
-        self.playhead_start_ms   = self.compute_playhead_position_ms()
-        self.playhead_start_time = time.perf_counter()
+        self.visualizer_play_requested.emit(position_ms)
 
     def stop_playback(self) -> None:
         self.playback_manager.loop = False
@@ -297,11 +308,8 @@ class PlaybackController(QObject):
         self.ruler_seek_animation_pending = False
         self.stop_playhead_tracking()
 
-        if self.conductor.glyph_visualizer:
-            self.conductor.glyph_visualizer.stop_all()
-
-        if self.conductor.composition:
-            self.conductor.composition.syncer.stop()
+        self.visualizer_stop_requested.emit()
+        self.syncer_stop_requested.emit()
 
         stop_mode = Constants.current_settings.get("playback_stop_mode", "pause")
 
@@ -319,6 +327,13 @@ class PlaybackController(QObject):
                     self.set_playhead_position_ms(duration_ms)
 
         self.playback_stopped.emit()
+
+    def on_playback_speed_changed(self, speed: float) -> None:
+        if not self.playhead_tick_connected:
+            return
+
+        self.playhead_start_ms   = self.compute_playhead_position_ms()
+        self.playhead_start_time = time.perf_counter()
 
     # Lifecycle
 

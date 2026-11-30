@@ -6,6 +6,7 @@ import bisect
 from PyQt6.QtCore import (
     Qt,
     QLineF,
+    QPoint,
     QRectF,
     QPointF,
     pyqtSignal
@@ -46,6 +47,8 @@ from System.Interface.Animation import (
     Lifecycle,
     LoomEngine
 )
+
+from .CursorOverlay import AnimatedCursorOverlay
 
 # Keyframe Mathematical Interpolation
 
@@ -686,6 +689,9 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
     STACK_LABEL_FONT  = Utils.NType(9)
     STACK_LABEL_COLOR = QColor(0, 0, 0)
 
+    stack_toggle_requested      = pyqtSignal(int)
+    stack_outside_click_pressed = pyqtSignal(int)
+
     def __init__(
             self,
             glyph_id:       int,
@@ -719,6 +725,7 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.drag_start_position    = QPointF()
         self.has_pending_spawn      = False
         self.pending_spawn_delay_ms = 0
+        self.last_hover_local_pos   = None
 
         self.cached_width_px         = -1.0
         self.cached_radius_px        = 0.0
@@ -1051,7 +1058,7 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         height_px = self.conductor.box_height
 
         has_transforms = (
-            total_scale != 1.0       or
+            total_scale != 1.0          or
             self.tilt_x_handle.value != 0 or
             self.tilt_y_handle.value != 0
         )
@@ -1123,6 +1130,13 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         self.cached_border_color.setRed(red_channel)
         self.cached_border_pen.setColor(self.cached_border_color)
+
+    def reset_border_opacity(self) -> None:
+        self.border_opacity_handle.stop_targeting()
+        self.border_opacity_handle.set_base(0.0)
+        self.is_fading_out_border = False
+        self.update_border_pen()
+        self.sync_cache_mode()
 
     def update_stack_cache(self) -> None:
         depth = min(self.stack_depth, 3)
@@ -1283,7 +1297,6 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         if self.is_animating == active:
             self.sync_cache_mode()
-
             return
 
         self.prepareGeometryChange()
@@ -1356,7 +1369,7 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             easing_function = LoomEngine.Easing.ease_out_cubic,
             finished        = self.on_spawn_finished
         )
-    
+
     def prepare_for_despawn(self) -> None:
         data = self.data
 
@@ -1426,7 +1439,6 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         if abs(current_x_px - target_x_px) < 0.5:
             self.stop_horizontal_move()
             self.setPos(target_x_px, self.resolved_y_px())
-
             return
 
         self.is_moving_horizontally = True
@@ -1450,7 +1462,6 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             self.stop_vertical_move()
             self.fixed_y_px = target_y_px
             self.setPos(self.pos().x(), self.resolved_y_px())
-
             return
 
         self.is_moving_vertically = True
@@ -1467,25 +1478,26 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             finished                   = self.on_vertical_move_finished
         )
 
-    def animate_vertical_refusal(self, direction: int) -> None:
-        if self.is_bumping_vertically or self.is_despawning:
-            return
-
-        offset_px = float(direction) * max(5.0, min(10.0, self.conductor.box_height * 0.25))
-
+    def start_vertical_refusal(self, direction: int) -> None:
         self.is_bumping_vertically = True
-        self.sync_cache_mode()
+        target_offset              = float(direction) * 10.0
 
-        self.bump_y_offset_handle.play_curve(
-            keyframes                  = [
-                (0.0,  0.0),
-                (0.35, offset_px),
-                (1.0,  0.0)
-            ],
-            duration_ms                = 220,
+        self.bump_y_offset_handle.stop()
+        self.bump_y_offset_handle.set_target(
+            value                      = target_offset,
+            duration_ms                = 90,
             easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False,
-            finished                   = self.on_vertical_refusal_finished
+            multiply_duration_by_speed = False
+        )
+
+    def end_vertical_refusal(self) -> None:
+        self.is_bumping_vertically = False
+        self.bump_y_offset_handle.stop_targeting()
+        self.bump_y_offset_handle.set_target(
+            value                      = 0.0,
+            duration_ms                = 160,
+            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            multiply_duration_by_speed = False
         )
 
     def animate_width_resize(self, target_width_px: float) -> None:
@@ -1496,7 +1508,6 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             self.current_width_px = target_width_px
             self.prepareGeometryChange()
             self.update()
-
             return
 
         self.is_resizing_width = True
@@ -1545,7 +1556,7 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         if not self.is_animating_keyframes:
             return
 
-        self.pending_fade_keyframes = interpolate_keyframe_lists(
+        self.pending_fade_keyframes = self.conductor.glyph_fade_controller.interpolate_keyframes(
             self.keyframe_animation_start,
             self.keyframe_animation_target,
             progress
@@ -1622,7 +1633,7 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             self.spawn_scale_handle.stop()
             self.spawn_scale_handle.set_base(1.0)
             self.set_animating(False)
-        
+
         if self.is_animating_keyframes:
             self.stop_keyframe_animation()
             self.pending_fade_keyframes = list(self.keyframe_animation_target)
@@ -1641,8 +1652,7 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         current_start_ms    = max(0, int(round(self.px_to_ms(self.pos().x()))))
         current_duration_ms = max(10, int(round(self.px_to_ms(self.visual_width_px))))
-
-        glyph_data = self.data
+        glyph_data          = self.data
 
         if glyph_data is not None:
             glyph_data["start"]    = current_start_ms
@@ -1697,10 +1707,6 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.sync_cache_mode()
         self.conductor.glyph_controller.schedule_occlusion_refresh_for_track(self.track)
 
-    def on_vertical_refusal_finished(self) -> None:
-        self.is_bumping_vertically = False
-        self.sync_cache_mode()
-
     def on_width_animation_finished(self) -> None:
         self.is_resizing_width = False
         self.sync_cache_mode()
@@ -1718,11 +1724,14 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.set_animating(False)
 
     def on_despawn_finished(self) -> None:
+        self.clear_edge_cursor_target()
         self.stop_keyframe_animation()
         self.stop_horizontal_move()
         self.stop_vertical_move()
         self.stop_vertical_refusal()
         self.stop_width_animation()
+
+        LoomEngine.ui_engine.unbind_owner(self)
 
         if self.scene():
             self.prepareGeometryChange()
@@ -1730,33 +1739,183 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         self.deleteLater()
 
-    # Events
+    # Cursor
 
+    def resolve_edge_side(
+            self,
+            x_coordinate_px: float,
+            alt_pressed:     bool | None = None
+        ) -> str | None:
+
+        if self.is_occluded or self.is_despawning:
+            return None
+
+        mouse_controller = self.conductor.mouse_controller
+
+        if mouse_controller.is_marquee_selecting or mouse_controller.is_scrubbing_ruler:
+            return None
+
+        is_alt = (
+            alt_pressed
+            if alt_pressed is not None
+            else bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.AltModifier)
+        )
+
+        if is_alt:
+            return None
+
+        visual_width_px = self.visual_width_px
+        margin_px       = int(Constants.current_settings.get("glyph_resize_handle_width", 10))
+
+        if -margin_px < x_coordinate_px < margin_px:
+            return "left"
+
+        if (visual_width_px - margin_px) < x_coordinate_px < (visual_width_px + margin_px):
+            return "right"
+
+        return None
+
+    def push_edge_cursor_target(self, side: str) -> None:
+        host_window = self.conductor.window()
+
+        if host_window is None:
+            return
+
+        edge_x_px     = 0.0 if side == "left" else self.visual_width_px
+        center_y_px   = float(self.conductor.box_height) * 0.5
+        scene_point   = self.mapToScene(QPointF(edge_x_px, center_y_px))
+        view_point    = self.conductor.viewportTransform().map(scene_point)
+        origin_global = QPointF(self.conductor.viewport().mapToGlobal(QPoint(0, 0)))
+        global_anchor = origin_global + view_point
+
+        AnimatedCursorOverlay.set_external_glyph_target(
+            host_window   = host_window,
+            source        = self,
+            kind          = "edge",
+            side          = side,
+            global_anchor = global_anchor,
+            target_height = float(self.conductor.box_height),
+            target_width  = float(Constants.CURSOR_GLYPH_EDGE_BAR_WIDTH)
+        )
+
+    def push_glyph_cursor_kind(self, kind: str) -> None:
+        host_window = self.conductor.window()
+
+        if host_window is None:
+            return
+
+        AnimatedCursorOverlay.set_external_glyph_target(
+            host_window = host_window,
+            source      = self,
+            kind        = kind
+        )
+
+    def clear_edge_cursor_target(self) -> None:
+        host_window = self.conductor.window()
+
+        if host_window is None:
+            return
+
+        AnimatedCursorOverlay.clear_external_glyph_target(host_window, self)
+
+    def sync_cursor_at_position(
+            self,
+            local_pos:    QPointF,
+            alt_override: bool | None = None
+        ) -> None:
+
+        if self.is_occluded or self.is_despawning:
+            self.clear_edge_cursor_target()
+            return
+
+        mouse_controller = self.conductor.mouse_controller
+
+        if mouse_controller.is_marquee_selecting or mouse_controller.is_scrubbing_ruler:
+            self.clear_edge_cursor_target()
+            return
+
+        x_coordinate_px = local_pos.x()
+        y_coordinate_px = local_pos.y()
+        visual_width_px = self.visual_width_px
+        inside_vertical = 0.0 <= y_coordinate_px <= self.conductor.box_height
+        alt_pressed     = (
+            alt_override
+            if alt_override is not None
+            else bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.AltModifier)
+        )
+
+        if alt_pressed and inside_vertical and 0.0 <= x_coordinate_px <= visual_width_px:
+            self.setCursor(Qt.CursorShape.CrossCursor)
+
+            is_video = bool(self.data and self.data.get("video"))
+            self.push_glyph_cursor_kind("body" if is_video else "aim")
+            return
+
+        edge_side = self.resolve_edge_side(x_coordinate_px, alt_pressed) if inside_vertical else None
+
+        if edge_side is not None:
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+            self.push_edge_cursor_target(edge_side)
+            return
+
+        if inside_vertical and 0.0 <= x_coordinate_px <= visual_width_px:
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            self.push_glyph_cursor_kind("body")
+            return
+
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.clear_edge_cursor_target()
+
+    def refresh_hover_cursor(self, alt_override: bool | None = None) -> None:
+        if self.last_hover_local_pos is None:
+            return
+
+        self.sync_cursor_at_position(self.last_hover_local_pos, alt_override = alt_override)
+
+    def sync_edge_cursor_from_interaction(self) -> None:
+        if self.interaction_mode == "resize_left":
+            self.push_edge_cursor_target("left")
+            return
+
+        if self.interaction_mode == "resize_right":
+            self.push_edge_cursor_target("right")
+            return
+
+        if self.interaction_mode == "move":
+            self.push_glyph_cursor_kind("body")
+            return
+
+        if self.last_hover_local_pos is not None:
+            self.sync_cursor_at_position(self.last_hover_local_pos)
+            return
+
+        self.clear_edge_cursor_target()
+
+    # Events
+    
     def hoverEnterEvent(self, event: QGraphicsSceneHoverEvent) -> None:
-        if not self.conductor.glyph_controller.drag_session:
+        self.last_hover_local_pos = event.pos()
+
+        if not self.conductor.glyph_drag_controller.is_dragging:
             self.conductor.glyph_controller.set_hovered_item(self)
+            self.sync_cursor_at_position(event.pos())
 
         super().hoverEnterEvent(event)
 
     def hoverLeaveEvent(self, event: QGraphicsSceneHoverEvent) -> None:
+        self.last_hover_local_pos = None
+
+        if self.interaction_mode not in ("resize_left", "resize_right", "move") and not self.fade_is_dragging:
+            self.clear_edge_cursor_target()
+
         self.conductor.glyph_controller.clear_hovered_item()
         self.conductor.tooltip.hide_tooltip()
 
         super().hoverLeaveEvent(event)
 
     def hoverMoveEvent(self, event: QGraphicsSceneHoverEvent) -> None:
-        x_coordinate_px = event.pos().x()
-        visual_width_px = self.visual_width_px
-        margin_px       = int(Constants.current_settings.get("glyph_resize_handle_width", 10))
-
-        if -margin_px < x_coordinate_px < margin_px or visual_width_px - margin_px < x_coordinate_px < visual_width_px + margin_px:
-            self.setCursor(Qt.CursorShape.SizeHorCursor)
-
-        elif 0.0 <= x_coordinate_px <= visual_width_px:
-            self.setCursor(Qt.CursorShape.OpenHandCursor)
-
-        else:
-            self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.last_hover_local_pos = event.pos()
+        self.sync_cursor_at_position(event.pos())
 
         if not self.interaction_mode:
             self.conductor.glyph_controller.set_hovered_item(self)
@@ -1775,40 +1934,27 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         glyph_controller = self.conductor.glyph_controller
 
         if value:
-            should_animate_selection = not self.is_occluded
-            was_clicked = self.was_clicked
+            was_clicked      = self.was_clicked
             self.was_clicked = False
 
-            if should_animate_selection:
+            if not self.is_occluded:
                 if not was_clicked:
                     self.marquee_select_animation()
 
                 self.fade_in_animation()
 
             elif glyph_controller.bulk_selection_depth > 0:
-                self.border_opacity_handle.stop_targeting()
-                self.border_opacity_handle.set_base(0.0)
-                self.is_fading_out_border = False
-                self.update_border_pen()
-                self.sync_cache_mode()
+                self.reset_border_opacity()
 
             else:
                 self.sync_cache_mode()
 
         else:
             if self.is_occluded:
-                self.border_opacity_handle.stop_targeting()
-                self.border_opacity_handle.set_base(0.0)
-                self.is_fading_out_border = False
-                self.update_border_pen()
-                self.sync_cache_mode()
+                self.reset_border_opacity()
 
             elif glyph_controller.bulk_selection_depth > 0:
-                self.border_opacity_handle.stop_targeting()
-                self.border_opacity_handle.set_base(0.0)
-                self.is_fading_out_border = False
-                self.update_border_pen()
-                self.sync_cache_mode()
+                self.reset_border_opacity()
                 self.update()
 
             else:
@@ -1819,25 +1965,11 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         return super().itemChange(change, value)
 
     def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
-        if event.button() != Qt.MouseButton.LeftButton:
+        if event.button() != Qt.MouseButton.LeftButton or self.is_despawning:
             return
 
-        if self.is_despawning:
-            return
-
-        controller = self.conductor.glyph_controller
-
-        if controller.expanded_stack and self.glyph_id in controller.expanded_stack:
-            controller.collapse_stack()
-            event.accept()
-
-            return
-
-        if len(controller.get_overlapping_group(self.glyph_id)) > 1:
-            controller.expand_stack(self.glyph_id)
-            event.accept()
-
-            return
+        self.stack_toggle_requested.emit(self.glyph_id)
+        event.accept()
 
         super().mouseDoubleClickEvent(event)
 
@@ -1845,21 +1977,32 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         if self.is_despawning:
             return
 
+        local_pos                 = event.pos()
+        self.last_hover_local_pos = local_pos
+
         alt_pressed = bool(
             (event.modifiers() & Qt.KeyboardModifier.AltModifier) or
             (QApplication.keyboardModifiers() & Qt.KeyboardModifier.AltModifier)
         )
 
+        fade_controller = self.conductor.glyph_fade_controller
+
         if event.button() == Qt.MouseButton.RightButton:
             self.marquee_select_animation()
 
             if alt_pressed and (self.keyframes or self.pending_fade_keyframes):
-                controller = self.conductor.glyph_controller
-                controller.glyph_keyframe_edited.emit()
-                self.handle_fade_delete(event)
+                self.push_glyph_cursor_kind("aim")
+                fade_controller.glyph_keyframe_edited.emit()
+                fade_controller.handle_fade_delete(
+                    self,
+                    local_pos,
+                    self.visual_width_px,
+                    self.keyframe_line_padding
+                )
                 event.accept()
-
                 return
+
+            self.clear_edge_cursor_target()
 
             if not self.isSelected():
                 if not (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
@@ -1868,56 +2011,73 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
                 self.setSelected(True)
 
             event.accept()
-
             return
 
         self.capture_current_visual_state()
 
-        controller = self.conductor.glyph_controller
-
-        if controller.expanded_stack and self.glyph_id not in controller.expanded_stack:
-            controller.collapse_stack()
-
+        self.stack_outside_click_pressed.emit(self.glyph_id)
         self.was_clicked = True
-        self.conductor.glyph_controller.clear_hovered_item()
 
         super().mousePressEvent(event)
 
         if alt_pressed and not self.keyframes:
             if self.data and self.data.get("video"):
+                self.push_glyph_cursor_kind("body")
+                fade_controller.tooltip_requested.emit("Keyframes are not supported on video glyphs.")
                 self.standard_press(event)
                 return
 
-            controller.glyph_keyframe_edited.emit()
-            self.apply_default_fade_effect(event)
-
+            self.push_glyph_cursor_kind("aim")
+            fade_controller.glyph_keyframe_edited.emit()
+            fade_controller.apply_default_fade_at_click(
+                self,
+                local_pos,
+                self.visual_width_px,
+                self.conductor.box_height,
+                self.keyframe_line_padding
+            )
             return
 
         if not self.keyframes:
             self.standard_press(event)
-
+            self.sync_edge_cursor_from_interaction()
             return
 
         if alt_pressed:
-            controller.glyph_keyframe_edited.emit()
-            self.handle_fade_press(event)
-
+            self.push_glyph_cursor_kind("aim")
+            fade_controller.glyph_keyframe_edited.emit()
+            fade_controller.handle_fade_press(
+                self,
+                local_pos,
+                self.visual_width_px,
+                self.conductor.box_height,
+                self.border_width_px,
+                self.keyframe_line_padding
+            )
+            event.accept()
             return
 
         self.standard_press(event)
+        self.sync_edge_cursor_from_interaction()
 
     def mouseMoveEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if self.is_despawning:
             return
 
         if self.keyframes and self.fade_is_dragging and self.fade_dragged_index is not None:
-            self.handle_fade_move(event)
-
+            self.conductor.glyph_fade_controller.handle_fade_move(
+                self,
+                event.pos(),
+                self.visual_width_px,
+                self.conductor.box_height,
+                self.border_width_px,
+                self.keyframe_line_padding
+            )
+            event.accept()
             return
 
         if not self.interaction_mode:
             super().mouseMoveEvent(event)
-
             return
 
         global_drag_position = event.screenPos()
@@ -1925,57 +2085,40 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         delta_px = event.scenePos().x() - self.drag_start_position.x()
 
-        self.conductor.glyph_controller.update_drag_state(
+        self.conductor.glyph_drag_controller.update_drag_state(
             self.px_to_ms(delta_px),
             self.interaction_mode,
-            self
+            self,
+            self.conductor.playback_manager.duration_ms
         )
+
+        if self.interaction_mode in ("resize_left", "resize_right"):
+            self.sync_edge_cursor_from_interaction()
 
     def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if self.is_despawning:
             return
 
+        local_pos = event.pos()
+
         if self.keyframes and self.fade_is_dragging:
-            target_items = self.get_multi_keyframe_targets()
-            mutations    = {}
-
-            for item in target_items:
-                if not item.fade_is_dragging:
-                    continue
-
-                item.fade_is_dragging   = False
-                item.fade_dragged_index = None
-
-                active_keyframes = (
-                    item.keyframe_animation_target
-                    if item.is_animating_keyframes
-                    else item.pending_fade_keyframes
-                )
-
-                formatted_keyframes = [
-                    (round(float(time_fraction), 2), int(round(float(brightness_value))))
-                    for time_fraction, brightness_value in active_keyframes
-                ]
-
-                if item.fade_initial_keyframes != formatted_keyframes:
-                    mutations[item.glyph_id] = (
-                        list(item.fade_initial_keyframes),
-                        list(formatted_keyframes)
-                    )
-
-                item.fade_initial_keyframes = list(formatted_keyframes)
-
-            if mutations:
-                self.conductor.glyph_controller.commit_fade_keyframes_mutations(mutations)
-                self.conductor.glyph_controller.glyph_keyframe_action.emit("move")
-
+            self.conductor.glyph_fade_controller.handle_fade_release(self)
+            self.last_hover_local_pos = local_pos
+            self.sync_cursor_at_position(local_pos)
             event.accept()
 
         if self.interaction_mode:
-            self.reset_interaction_state()
-            self.conductor.glyph_controller.end_drag()
+            self.interaction_mode   = None
+            self.fade_is_dragging   = False
+            self.fade_dragged_index = None
+
+            self.conductor.glyph_drag_controller.end_drag()
             self.conductor.mouse_controller.drag_scroll_stopped.emit()
             self.conductor.tooltip.hide_tooltip()
+
+            self.last_hover_local_pos = local_pos
+            self.sync_cursor_at_position(local_pos)
+
             event.accept()
 
         super().mouseReleaseEvent(event)
@@ -1988,17 +2131,7 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.fade_dragged_index = None
 
         self.setCursor(Qt.CursorShape.ArrowCursor)
-
-    def get_multi_keyframe_targets(self) -> list[GlyphItem]:
-        if not self.isSelected():
-            return [self]
-
-        selected_items = self.conductor.glyph_controller.get_selected_glyph_items()
-
-        if self not in selected_items:
-            return [self]
-
-        return selected_items
+        self.clear_edge_cursor_target()
 
     def standard_press(self, event: QGraphicsSceneMouseEvent) -> None:
         self.drag_start_position = event.scenePos()
@@ -2010,28 +2143,9 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             return
 
         self.determine_interaction_mode(event.pos().x())
-        self.conductor.glyph_controller.start_drag()
+        self.conductor.glyph_drag_controller.start_drag()
 
         event.accept()
-
-    def apply_default_fade_effect(self, event: QGraphicsSceneMouseEvent) -> None:
-        target_items = self.get_multi_keyframe_targets()
-
-        width_px  = max(1.0, self.visual_width_px - self.keyframe_line_padding * 2)
-        height_px = self.conductor.box_height
-        position  = event.pos()
-
-        fraction_x = round(max(0.01, min(0.99, (position.x() - self.keyframe_line_padding) / width_px)), 2)
-        fraction_y = int(round((1.0 - max(0.0, min(1.0, position.y() / height_px))) * 100.0))
-
-        self.conductor.glyph_controller.apply_default_fade_to_glyphs(
-            target_items,
-            click_point = (fraction_x, fraction_y)
-        )
-
-        self.fade_is_dragging   = True
-        self.fade_dragged_index = 1
-        self.update()
 
     def determine_interaction_mode(self, x_position_px: float) -> None:
         visual_width_px = self.visual_width_px
@@ -2046,277 +2160,6 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         else:
             self.interaction_mode = "move"
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
-
-    def handle_fade_press(self, event: QGraphicsSceneMouseEvent) -> None:
-        target_items = self.get_multi_keyframe_targets()
-
-        for item in target_items:
-            if not item.fade_is_dragging:
-                item.fade_initial_keyframes = [
-                    (round(float(time_fraction), 2), int(round(float(brightness_value))))
-                    for time_fraction, brightness_value in item.pending_fade_keyframes
-                ]
-
-        width_px  = max(1.0, self.visual_width_px - self.keyframe_line_padding * 2)
-        height_px = self.conductor.box_height
-        position  = event.pos()
-
-        hit_index = None
-
-        for index, (time_fraction, brightness_value) in enumerate(self.pending_fade_keyframes):
-            point_x_px = time_fraction * width_px + self.keyframe_line_padding
-            point_y_px = (1.0 - brightness_value / 100.0) * (height_px - 2 * self.border_width_px) + self.border_width_px
-
-            delta_x = position.x() - point_x_px
-            delta_y = position.y() - point_y_px
-
-            if math.hypot(delta_x, delta_y * 0.6) < 18.0:
-                hit_index = index
-
-                break
-
-        if hit_index is not None:
-            self.fade_is_dragging   = True
-            self.fade_dragged_index = hit_index
-
-            target_time = self.pending_fade_keyframes[hit_index][0]
-
-            for item in target_items:
-                if item == self or not item.pending_fade_keyframes:
-                    continue
-
-                if len(item.pending_fade_keyframes) == len(self.pending_fade_keyframes):
-                    item.fade_dragged_index = hit_index
-
-                else:
-                    item.fade_dragged_index = min(
-                        range(len(item.pending_fade_keyframes)),
-                        key = lambda candidate_index: abs(item.pending_fade_keyframes[candidate_index][0] - target_time)
-                    )
-
-                item.fade_is_dragging = True
-                item.update()
-
-            current_brightness = self.pending_fade_keyframes[hit_index][1]
-            tone               = 0.85 + (current_brightness / 100.0) * 0.35
-
-            Player.ui_player.play_sound("Alerts/Clicks/Toggle3", speed = tone)
-            Haptics.ui_haptics.step()
-
-            self.update()
-            event.accept()
-
-            return
-
-        fraction_x = round(max(0.0, min(1.0, (position.x() - self.keyframe_line_padding) / width_px)), 2)
-        fraction_y = int(round((1.0 - max(0.0, min(1.0, position.y() / height_px))) * 100.0))
-        new_point  = (fraction_x, fraction_y)
-
-        for item in target_items:
-            if not item.pending_fade_keyframes:
-                continue
-
-            start_keyframes  = list(item.pending_fade_keyframes)
-            target_keyframes = list(start_keyframes)
-            insert_position  = bisect.bisect_left([point[0] for point in target_keyframes], fraction_x)
-
-            target_keyframes.insert(insert_position, new_point)
-
-            item.fade_initial_keyframes = list(start_keyframes)
-            item.fade_is_dragging       = True
-            item.fade_dragged_index     = insert_position
-
-            item.animate_keyframes_transition(target_keyframes)
-
-        Player.ui_player.play_sound("Alerts/Clicks/Toggle3", speed = 1.15)
-        Haptics.ui_haptics.step()
-
-        self.conductor.glyph_controller.glyph_keyframe_action.emit("add")
-        event.accept()
-
-    def handle_fade_delete(self, event: QGraphicsSceneMouseEvent) -> None:
-        width_px   = max(1.0, self.visual_width_px - self.keyframe_line_padding * 2)
-        position   = event.pos()
-        last_index = len(self.pending_fade_keyframes) - 1
-
-        if last_index < 2:
-            target_items = self.get_multi_keyframe_targets()
-            self.conductor.glyph_controller.remove_fade_effect_from_glyphs(target_items)
-            self.conductor.glyph_controller.glyph_keyframe_action.emit("delete")
-            Player.ui_player.play_sound("Alerts/Clicks/Toggle3", speed = 0.8)
-            event.accept()
-
-            return
-
-        candidate_distances = [
-            (
-                index,
-                abs(position.x() - (time_fraction * width_px + self.keyframe_line_padding))
-            )
-            for index, (time_fraction, _) in enumerate(self.pending_fade_keyframes)
-            if 0 < index < last_index
-        ]
-
-        if not candidate_distances:
-            target_items = self.get_multi_keyframe_targets()
-            self.conductor.glyph_controller.remove_fade_effect_from_glyphs(target_items)
-            self.conductor.glyph_controller.glyph_keyframe_action.emit("delete")
-            Player.ui_player.play_sound("Alerts/Clicks/Toggle3", speed = 0.8)
-            event.accept()
-
-            return
-
-        closest_index, min_dx = min(candidate_distances, key = lambda item: item[1])
-
-        max_allowed_distance = float("inf") if last_index == 2 else max(30.0, width_px * 0.35)
-
-        if min_dx > max_allowed_distance:
-            event.accept()
-
-            return
-
-        deleted_time = self.pending_fade_keyframes[closest_index][0]
-        target_items = self.get_multi_keyframe_targets()
-        mutations    = {}
-
-        for item in target_items:
-            item_last = len(item.pending_fade_keyframes) - 1
-
-            if item_last < 2:
-                continue
-
-            old_keyframes = [
-                (round(float(time_part), 2), int(round(float(brightness_part))))
-                for time_part, brightness_part in item.pending_fade_keyframes
-            ]
-
-            match_index = None
-
-            if item == self:
-                match_index = closest_index
-
-            else:
-                for candidate_index in range(1, item_last):
-                    if abs(item.pending_fade_keyframes[candidate_index][0] - deleted_time) <= 0.08:
-                        match_index = candidate_index
-
-                        break
-
-            if match_index is None:
-                continue
-
-            new_keyframes = [
-                (round(float(time_part), 2), int(round(float(brightness_part))))
-                for candidate_index, (time_part, brightness_part) in enumerate(item.pending_fade_keyframes)
-                if candidate_index != match_index
-            ]
-
-            mutations[item.glyph_id]    = (old_keyframes, new_keyframes)
-            item.fade_initial_keyframes = list(new_keyframes)
-            item.animate_keyframes_transition(new_keyframes)
-
-        if mutations:
-            self.conductor.glyph_controller.commit_fade_keyframes_mutations(mutations)
-            self.conductor.glyph_controller.glyph_keyframe_action.emit("delete")
-            Player.ui_player.play_sound("Alerts/Clicks/Toggle3", speed = 0.85)
-            Haptics.ui_haptics.step()
-
-        event.accept()
-
-    def handle_fade_move(self, event: QGraphicsSceneMouseEvent) -> None:
-        if not self.fade_is_dragging or self.fade_dragged_index is None:
-            return
-
-        if self.is_animating_keyframes:
-            self.stop_keyframe_animation()
-            self.pending_fade_keyframes = list(self.keyframe_animation_target)
-
-        target_items = self.get_multi_keyframe_targets()
-
-        for item in target_items:
-            if item != self and item.is_animating_keyframes:
-                item.stop_keyframe_animation()
-                item.pending_fade_keyframes = list(item.keyframe_animation_target)
-
-        width_px        = max(1.0, self.visual_width_px - self.keyframe_line_padding * 2)
-        height_px       = self.conductor.box_height
-        inner_height_px = height_px - 2 * self.border_width_px
-        index           = self.fade_dragged_index
-
-        raw_fraction_x = round(max(0.0, min(1.0, (event.pos().x() - self.keyframe_line_padding) / width_px)), 2)
-        raw_fraction_y = int(round((1.0 - max(0.0, min(1.0, (event.pos().y() - self.border_width_px) / inner_height_px))) * 100.0))
-
-        keyframes = self.pending_fade_keyframes
-
-        if index == 0:
-            new_self_x = 0.0
-            new_self_y = raw_fraction_y
-
-        elif index == len(keyframes) - 1:
-            new_self_x = 1.0
-            new_self_y = raw_fraction_y
-
-        else:
-            clamped_fraction_x = max(
-                keyframes[index - 1][0] + 0.01,
-                min(keyframes[index + 1][0] - 0.01, raw_fraction_x)
-            )
-
-            new_self_x = round(clamped_fraction_x, 2)
-            new_self_y = raw_fraction_y
-
-        initial_self_point = (
-            self.fade_initial_keyframes[index]
-            if index < len(self.fade_initial_keyframes)
-            else (new_self_x, new_self_y)
-        )
-
-        delta_fraction_x = new_self_x - initial_self_point[0]
-        delta_fraction_y = new_self_y - initial_self_point[1]
-
-        keyframes[index] = (new_self_x, new_self_y)
-        self.update()
-
-        for item in target_items:
-            if item == self or not item.fade_is_dragging or item.fade_dragged_index is None:
-                continue
-
-            item_index     = item.fade_dragged_index
-            item_keyframes = item.pending_fade_keyframes
-
-            if not (0 <= item_index < len(item_keyframes)):
-                continue
-
-            item_initial_point = (
-                item.fade_initial_keyframes[item_index]
-                if item_index < len(item.fade_initial_keyframes)
-                else item_keyframes[item_index]
-            )
-
-            target_x = item_initial_point[0] + delta_fraction_x
-            target_y = item_initial_point[1] + delta_fraction_y
-
-            if item_index == 0:
-                resolved_x = 0.0
-                resolved_y = max(0, min(100, int(round(target_y))))
-
-            elif item_index == len(item_keyframes) - 1:
-                resolved_x = 1.0
-                resolved_y = max(0, min(100, int(round(target_y))))
-
-            else:
-                clamped_x = max(
-                    item_keyframes[item_index - 1][0] + 0.01,
-                    min(item_keyframes[item_index + 1][0] - 0.01, target_x)
-                )
-
-                resolved_x = round(clamped_x, 2)
-                resolved_y = max(0, min(100, int(round(target_y))))
-
-            item_keyframes[item_index] = (resolved_x, resolved_y)
-            item.update()
-
-        event.accept()
 
     def calculate_target_tilt(self, position: QPointF) -> tuple[float, float]:
         width_px    = self.visual_width_px
@@ -2345,6 +2188,10 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             return
 
         self.is_occluded = state
+
+        if state:
+            self.clear_edge_cursor_target()
+
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemHasNoContents, state)
         self.setAcceptedMouseButtons(
             Qt.MouseButton.NoButton
@@ -2422,6 +2269,8 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.update()
 
     def remove_glyph(self, animate: bool = True) -> None:
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.clear_edge_cursor_target()
         self.prepare_for_despawn()
         self.is_despawning = True
         self.sync_cache_mode()

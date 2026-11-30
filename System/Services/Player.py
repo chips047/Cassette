@@ -402,17 +402,17 @@ class PlaybackManager(QObject):
 
         with self.lock:
             if self.data is not None and self.sample_rate > 0:
-                max_sample  = float(len(self.data) - 1)
+                max_sample    = float(len(self.data) - 1)
                 target_sample = max(
                     0.0,
                     min(max_sample, (target_position_ms * self.sample_rate) / 1000.0)
                 )
                 self.position = target_sample
 
-            self.is_scrubbing            = False
-            self.scrub_speed             = 0.0
-            self.scrub_gain              = 0.0
-            self.playback_start_audio_ms = target_position_ms
+            self.is_scrubbing             = False
+            self.scrub_speed              = 0.0
+            self.scrub_gain               = 0.0
+            self.playback_start_audio_ms  = target_position_ms
             self.playback_start_wall_time = time.time()
 
         bpm_informer.set_speed(self.base_speed if self.was_playing_before_scrub else 1.0)
@@ -421,7 +421,8 @@ class PlaybackManager(QObject):
             self.playback_state_changed.emit(True)
             return
 
-        self.stop()
+        with self.lock:
+            self.is_playing = False
 
     def update_scrub_servo(self, frames: int) -> float:
         if self.sample_rate <= 0 or self.data is None or len(self.data) == 0:
