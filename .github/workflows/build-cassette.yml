@@ -109,10 +109,12 @@ jobs:
         run: |
           if [ "${{ runner.os }}" == "Windows" ]; then
             source venv/Scripts/activate
-            PYTHRAN_EXT=".pyd";
+            PYTHRAN_EXT=".pyd"
+            EXTRA_FLAGS="-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
           else
             source venv/bin/activate
-            PYTHRAN_EXT=".so";
+            PYTHRAN_EXT=".so"
+            EXTRA_FLAGS=""
           fi
 
           for file in System/Accelerated/*.py; do
@@ -120,7 +122,7 @@ jobs:
               FILENAME=$(basename "$file" .py)
               DIR_NAME=$(dirname "$file")
 
-              pythran "$file" -o "$DIR_NAME/$FILENAME$PYTHRAN_EXT"
+              pythran "$file" -o "$DIR_NAME/$FILENAME$PYTHRAN_EXT" $EXTRA_FLAGS
             fi
           done
 
