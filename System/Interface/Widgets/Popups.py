@@ -6,6 +6,8 @@ import random
 
 from weakref import WeakSet
 
+from PyQt6 import sip
+
 from PyQt6.QtCore import (
     Qt,
     QRect,
@@ -326,11 +328,11 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
 
     @classmethod
     def instance(cls) -> KeybindPopup:
-        if cls.shared_instance is not None:
-            try:
-                cls.shared_instance.objectName()
-            except RuntimeError:
-                cls.shared_instance = None
+        if cls.shared_instance is not None and (
+            sip.isdeleted(cls.shared_instance) or
+            sip.isdeleted(cls.shared_instance.leave_hide_timer)
+        ):
+            cls.shared_instance = None
 
         if cls.shared_instance is None:
             cls.shared_instance = cls()
@@ -721,18 +723,18 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
             fallback_text: str | None = None
         ) -> str | None:
 
+        if target_widget.property("keybind_text"):
+            return str(target_widget.property("keybind_text"))
+
+        get_keybind = getattr(target_widget, "get_keybind", None)
+
+        if callable(get_keybind):
+            resolved = get_keybind()
+
+            if resolved:
+                return resolved
+
         if isinstance(target_widget, QAbstractButton):
-            if target_widget.property("keybind_text"):
-                return str(target_widget.property("keybind_text"))
-
-            get_keybind = getattr(target_widget, "get_keybind", None)
-
-            if callable(get_keybind):
-                resolved = get_keybind()
-
-                if resolved:
-                    return resolved
-
             shortcut = target_widget.shortcut()
 
             if not shortcut.isEmpty():

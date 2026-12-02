@@ -688,6 +688,7 @@ class MarqueeItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
     STACK_LABEL_FONT  = Utils.NType(9)
     STACK_LABEL_COLOR = QColor(0, 0, 0)
+    SIZE_ANIMATION_REFERENCE_PX = 180.0
 
     stack_toggle_requested      = pyqtSignal(int)
     stack_outside_click_pressed = pyqtSignal(int)
@@ -1319,6 +1320,10 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         )
 
     def fade_out_animation(self) -> None:
+        if self.is_occluded:
+            self.reset_border_opacity()
+            return
+
         self.is_fading_out_border = True
         self.sync_cache_mode()
 
@@ -1393,10 +1398,11 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
     def marquee_select_animation(self) -> None:
         self.set_animating(True)
 
+        scale_delta = 0.075 * self.size_animation_factor()
         self.scale_handle.play_curve(
             keyframes       = [
                 (0.0, 1.000),
-                (0.5, 1.075),
+                (0.5, 1.0 + scale_delta),
                 (1.0, 1.000)
             ],
             duration_ms     = 500,
@@ -1404,11 +1410,18 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             finished        = lambda: self.set_animating(False)
         )
 
+    def size_animation_factor(self) -> float:
+        glyph_size_px = max(self.visual_width_px, float(self.conductor.box_height), 1.0)
+        return min(1.0, self.SIZE_ANIMATION_REFERENCE_PX / glyph_size_px)
+
     def press_animation(self, position: QPointF) -> None:
         if not Constants.current_settings["glyph_tilt_animation"]:
             return
 
         target_tilt_x, target_tilt_y = self.calculate_target_tilt(position)
+        animation_factor            = self.size_animation_factor()
+        target_tilt_x              *= animation_factor
+        target_tilt_y              *= animation_factor
 
         self.set_animating(True)
 
@@ -1804,10 +1817,29 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         if host_window is None:
             return
 
+        global_anchor = None
+        target_height  = 0.0
+
+        if kind == "body":
+            center_x      = self.visual_width_px * 0.5
+            glyph_height  = float(self.conductor.box_height)
+            center_scene  = self.mapToScene(QPointF(center_x, glyph_height * 0.5))
+            top_scene     = self.mapToScene(QPointF(center_x, 0.0))
+            bottom_scene  = self.mapToScene(QPointF(center_x, glyph_height))
+            transform     = self.conductor.viewportTransform()
+            center_view   = transform.map(center_scene)
+            top_view      = transform.map(top_scene)
+            bottom_view   = transform.map(bottom_scene)
+            origin_global = QPointF(self.conductor.viewport().mapToGlobal(QPoint(0, 0)))
+            global_anchor = origin_global + center_view
+            target_height = math.hypot(bottom_view.x() - top_view.x(), bottom_view.y() - top_view.y())
+
         AnimatedCursorOverlay.set_external_glyph_target(
-            host_window = host_window,
-            source      = self,
-            kind        = kind
+            host_window   = host_window,
+            source        = self,
+            kind          = kind,
+            global_anchor = global_anchor,
+            target_height = target_height
         )
 
     def clear_edge_cursor_target(self) -> None:
@@ -1952,10 +1984,6 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         else:
             if self.is_occluded:
                 self.reset_border_opacity()
-
-            elif glyph_controller.bulk_selection_depth > 0:
-                self.reset_border_opacity()
-                self.update()
 
             else:
                 self.fade_out_animation()
@@ -2190,6 +2218,7 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.is_occluded = state
 
         if state:
+            self.reset_border_opacity()
             self.clear_edge_cursor_target()
 
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemHasNoContents, state)
@@ -2201,6 +2230,9 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         if not state and not self.is_moving_vertically:
             self.update_geometry()
+
+        if not state and self.isSelected():
+            self.fade_in_animation()
 
         self.sync_cache_mode()
 

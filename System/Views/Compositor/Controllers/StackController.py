@@ -374,12 +374,12 @@ class StackController(QObject):
         group                 = list(self.expanded_stack)
         self.expanded_stack   = None
         self.collapsing_stack = group
+        self.restore_collapsed_stack_z_order(group, all_glyph_ids, glyph_items, composition)
 
         collapse_duration = 220
         finished_assigned = False
 
         def on_collapse_done() -> None:
-            self.restore_collapsed_stack_z_order(self.collapsing_stack, all_glyph_ids, glyph_items, composition)
             self.collapsing_stack.clear()
             self.refresh_stack_indicators(glyph_items, composition)
             self.stack_collapsed.emit()

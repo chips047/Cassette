@@ -103,7 +103,7 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         super().__init__(host_window)
 
         self.host_window              = host_window
-        self.enabled                  = bool(Constants.current_settings.get("custom_cursor", True))
+        self.enabled                  = bool(Constants.current_settings.get("custom_cursor", False))
         self.magnetic_buttons         = (
             bool(magnetic_buttons)
             if magnetic_buttons is not None
@@ -119,8 +119,12 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         self.external_drag_active     = False
         self.pending_slider_press     = False
         self.transition_token         = 0
+        self.pulse_scale_in_next      = True
+        self.pulse_mode: CursorMode | None = None
+        self.fallback_pulse_active    = False
 
-        self.target_frame_interval_sec   = 1.0 / 120.0
+        self.cursor_update_throttled     = bool(Constants.current_settings.get("cursor_throttle_60fps", True))
+        self.target_frame_interval_sec   = 1.0 / 60.0
         self.last_update_timestamp_sec   = 0.0
         self.is_update_scheduled         = False
         self.last_dirty_rectangle        = QRect()
@@ -189,7 +193,18 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         AnimatedCursorOverlay.instances_by_host[host_window] = self
 
         weak_self = weakref.ref(self)
-        self.destroyed.connect(lambda: AnimatedCursorOverlay.cleanup_cursor_hide_on_destroy(weak_self))
+        engine_update_callback = lambda: (
+            instance.on_animation_engine_updated()
+            if (instance := weak_self()) is not None
+            else None
+        )
+        LoomEngine.ui_engine.updated.connect(engine_update_callback)
+        self.destroyed.connect(
+            lambda: (
+                LoomEngine.ui_engine.updated.disconnect(engine_update_callback),
+                AnimatedCursorOverlay.cleanup_cursor_hide_on_destroy(weak_self)
+            )
+        )
 
         Constants.current_settings.setting_changed.connect(self.on_setting_changed)
         Constants.current_settings.settings_reloaded.connect(self.apply_settings)
@@ -264,6 +279,14 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         self.press_scale_property = engine.bind(
             owner      = self,
             name       = "press_scale",
+            base_value = 1.0,
+            mix_mode   = mix,
+            on_change  = self.on_animation_tick
+        )
+
+        self.close_scale_property = engine.bind(
+            owner      = self,
+            name       = "close_scale",
             base_value = 1.0,
             mix_mode   = mix,
             on_change  = self.on_animation_tick
@@ -459,14 +482,33 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
             value: object
         ) -> None:
 
-        if key in ("custom_cursor", "cursor_magnetic_buttons", "bpm_animations"):
+        if key in (
+            "custom_cursor",
+            "cursor_magnetic_buttons",
+            "cursor_throttle_60fps",
+            "bpm_animations"
+        ):
             self.apply_settings()
 
     def apply_settings(self) -> None:
-        should_enable = bool(Constants.current_settings.get("custom_cursor", True))
-        should_magnet = bool(Constants.current_settings.get("cursor_magnetic_buttons", True))
+        should_enable   = bool(Constants.current_settings.get("custom_cursor", False))
+        should_magnet   = bool(Constants.current_settings.get("cursor_magnetic_buttons", True))
+        should_throttle = bool(Constants.current_settings.get("cursor_throttle_60fps", True))
 
         self.set_magnetic_buttons(should_magnet)
+        if should_throttle != self.cursor_update_throttled:
+            self.cursor_update_throttled = should_throttle
+
+            if should_throttle:
+                self.throttle_timer.stop()
+                self.is_update_scheduled = False
+
+                if not self.accumulated_dirty_rectangle.isEmpty():
+                    self.request_cursor_update()
+
+            else:
+                self.throttle_timer.stop()
+                self.is_update_scheduled = not self.accumulated_dirty_rectangle.isEmpty()
 
         if self.enabled and self.is_pulsing_mode(self.mode):
             self.sync_pulse_animation()
@@ -569,6 +611,13 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
             easing_function = LoomEngine.Easing.ease_out_cubic
         )
 
+    def shrink_for_window_close(self) -> None:
+        self.close_scale_property.set_target(
+            value           = 0.0,
+            duration_ms     = Constants.CURSOR_CLOSE_SCALE_MS,
+            easing_function = LoomEngine.Easing.ease_in_out_cubic
+        )
+
     # Helpers
 
     def enable_mouse_tracking_recursive(self, root: QWidget) -> None:
@@ -603,10 +652,11 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         angle        = float(self.rotation_property.value)
         press_scale  = float(self.press_scale_property.value)
         pulse_scale  = float(self.pulse_scale_property.value)
+        close_scale  = float(self.close_scale_property.value)
 
         center = self.compute_cursor_center()
 
-        total_scale = abs(press_scale * pulse_scale)
+        total_scale = abs(press_scale * pulse_scale * close_scale)
         width       = max(1.0, float(size.width()))
         height      = max(1.0, float(size.height()))
         half_w      = width * 0.5
@@ -734,6 +784,10 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
             else dirty_rectangle
         )
 
+        if not self.cursor_update_throttled:
+            self.is_update_scheduled = True
+            return
+
         if self.is_update_scheduled:
             return
 
@@ -748,6 +802,12 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
 
         self.is_update_scheduled = True
         self.throttle_timer.start(delay_ms)
+
+    def on_animation_engine_updated(self) -> None:
+        if self.cursor_update_throttled or not self.is_update_scheduled:
+            return
+
+        self.flush_cursor_update()
 
     def flush_cursor_update(self) -> None:
         self.is_update_scheduled       = False
@@ -857,21 +917,44 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         if not Constants.current_settings.get("bpm_animations", True):
             return
 
-        peak        = self.pulse_peak_for(self.mode)
-        interval_ms = Player.bpm_informer.get_interval(4)
+        target_scale = (
+            self.pulse_peak_for(self.mode)
+            if self.pulse_scale_in_next
+            else 1.0
+        )
+        self.pulse_scale_in_next = not self.pulse_scale_in_next
+        interval_ms              = Player.bpm_informer.get_interval(4)
+        pulse_duration_ms        = max(
+            1,
+            int(interval_ms * Constants.CURSOR_BEAT_PULSE_DURATION_RATIO)
+        )
+        self.fallback_pulse_active = False
 
         self.pulse_scale_property.play_curve(
-            keyframes                  = [(0.0, 1.0), (0.2, peak), (1.0, 1.0)],
-            duration_ms                = interval_ms,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            keyframes                  = [
+                (0.0, float(self.pulse_scale_property.value)),
+                (1.0, target_scale)
+            ],
+            duration_ms                = pulse_duration_ms,
+            easing_function            = LoomEngine.Easing.ease_in_out_sine,
             multiply_duration_by_speed = False,
             tag                        = "beat_pulse"
         )
 
     def sync_pulse_animation(self) -> None:
-        self.pulse_scale_property.stop(tag = "beat_pulse")
+        mode_changed = self.pulse_mode != self.mode
+
+        if mode_changed:
+            self.pulse_scale_property.stop(tag = "beat_pulse")
+            self.pulse_mode = self.mode
+            self.pulse_scale_in_next = True
+            self.fallback_pulse_active = False
+            self.pulse_scale_property.set_base(1.0)
 
         if not Constants.current_settings.get("bpm_animations", True):
+            self.pulse_scale_property.stop(tag = "beat_pulse")
+            self.pulse_scale_in_next = True
+            self.fallback_pulse_active = False
             self.pulse_scale_property.set_target(
                 value           = 1.0,
                 duration_ms     = Constants.CURSOR_SLIDER_PULSE_EXIT_MS,
@@ -880,20 +963,36 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
             return
 
         if Player.bpm_informer.timer.isActive():
-            self.trigger_single_beat_pulse()
+            if self.fallback_pulse_active:
+                self.pulse_scale_property.stop(tag = "beat_pulse")
+                self.pulse_scale_property.set_base(1.0)
+                self.fallback_pulse_active = False
+
             return
 
+        self.pulse_scale_property.stop(tag = "beat_pulse")
         peak = self.pulse_peak_for(self.mode)
+        interval_ms       = Player.bpm_informer.get_interval(4)
+        pulse_duration_ms = max(
+            1,
+            int(interval_ms * Constants.CURSOR_BEAT_PULSE_DURATION_RATIO)
+        )
 
         self.pulse_scale_property.set_base(1.0)
-        self.pulse_scale_property.play_curve(
-            keyframes                  = [(0.0, 1.0), (0.2, peak), (1.0, 1.0)],
-            duration_ms                = Constants.CURSOR_FALLBACK_BEAT_MS,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
+        self.pulse_scale_property.play_timeline(
+            moments                    = [
+                (0, 1.0),
+                (pulse_duration_ms, peak),
+                (interval_ms, peak),
+                (interval_ms + pulse_duration_ms, 1.0),
+                (interval_ms * 2, 1.0)
+            ],
+            easing_function            = LoomEngine.Easing.ease_in_out_sine,
             multiply_duration_by_speed = False,
             loop                       = True,
             tag                        = "beat_pulse"
         )
+        self.fallback_pulse_active = True
 
     def on_bpm_beat(self) -> None:
         if not self.enabled or not self.cursor_visible:
@@ -926,6 +1025,13 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
             target_size   = QSizeF(target_width, max(4.0, target_height))
 
             return "edge", local_anchor, target_size
+
+        if kind == "body" and global_anchor is not None:
+            origin_global = QPointF(self.host_window.mapToGlobal(QPoint(0, 0)))
+            local_anchor  = global_anchor - origin_global
+            square_side = max(1.0, target_height + Constants.CURSOR_GLYPH_VERTICAL_PADDING_PX)
+
+            return "body", local_anchor, QSizeF(square_side, square_side)
 
         return kind, None, None
 
@@ -1232,7 +1338,21 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
 
             desired_mode = CursorMode.KEYFRAME_AIM if kind == "aim" else CursorMode.GLYPH_HOVER
 
-            if self.mode != desired_mode:
+            if kind == "body" and target_anchor is not None and target_size is not None:
+                self.update_snap_target(
+                    local_pos      = local_pos,
+                    target_mode    = CursorMode.GLYPH_HOVER,
+                    target_anchor  = QPointF(local_pos.x(), target_anchor.y()),
+                    target_size    = target_size,
+                    target_radius  = Constants.CURSOR_SLIDER_RADIUS,
+                    snap_duration  = Constants.CURSOR_GLYPH_GLIDE_DURATION_MS,
+                    glide_duration = Constants.CURSOR_GLYPH_GLIDE_DURATION_MS
+                )
+
+            elif desired_mode == CursorMode.GLYPH_HOVER:
+                self.transition_to(desired_mode)
+
+            elif self.mode != desired_mode:
                 self.transition_to(desired_mode)
 
             return
@@ -1459,6 +1579,9 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
 
         if self.is_pulsing_mode(old_mode) and not self.is_pulsing_mode(new_mode):
             self.pulse_scale_property.stop(tag = "beat_pulse")
+            self.pulse_mode = None
+            self.pulse_scale_in_next = True
+            self.fallback_pulse_active = False
             self.pulse_scale_property.set_target(
                 value           = 1.0,
                 duration_ms     = Constants.CURSOR_SLIDER_PULSE_EXIT_MS,
@@ -1603,9 +1726,9 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
 
         elif new_mode == CursorMode.GLYPH_HOVER:
             self.apply_shape_targets(
-                snap         = 0.0,
-                size         = QSizeF(*Constants.CURSOR_GLYPH_HOVER_SIZE),
-                radius       = Constants.CURSOR_GLYPH_HOVER_RADIUS,
+                snap         = 1.0,
+                size         = target_size if target_size is not None else QSizeF(*Constants.CURSOR_SLIDER_SIZE),
+                radius       = target_radius if target_radius is not None else Constants.CURSOR_SLIDER_RADIUS,
                 fill_color   = QColor(*Constants.CURSOR_GLYPH_HOVER_FILL),
                 stroke_color = QColor(*Constants.CURSOR_GLYPH_HOVER_STROKE),
                 stroke_width = Constants.CURSOR_GLYPH_HOVER_STROKE_WIDTH,
@@ -2284,6 +2407,7 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         angle        = float(self.rotation_property.value)
         press_scale  = float(self.press_scale_property.value)
         pulse_scale  = float(self.pulse_scale_property.value)
+        close_scale  = float(self.close_scale_property.value)
 
         if self.use_native_surface and self.frame_center is not None:
             center = QPointF(self.frame_center)
@@ -2291,7 +2415,7 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         else:
             center = self.compute_cursor_center()
 
-        total_scale    = press_scale * pulse_scale
+        total_scale    = press_scale * pulse_scale * close_scale
         width          = max(1.0, size.width())
         height         = max(1.0, size.height())
         clamped_radius = max(0.0, min(radius, width * 0.5, height * 0.5))

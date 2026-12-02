@@ -63,9 +63,12 @@ class SegmentEditorKeybindMixin:
         button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         button.set_keybind(keybind_text)
 
-        popup = Widgets.KeybindPopup.instance()
-        button.hovered.connect(popup.handle_hover)
-        button.hovered_long.connect(popup.handle_long_hover)
+        button.hovered.connect(
+            lambda: Widgets.KeybindPopup.instance().handle_hover(target_widget=button)
+        )
+        button.hovered_long.connect(
+            lambda: Widgets.KeybindPopup.instance().handle_long_hover(target_widget=button)
+        )
 
         if callback is None:
             return

@@ -31,6 +31,7 @@ class FluorescentLamp:
         self.position_z:         float                   = position_z
         self.is_broken:          bool                    = False
         self.flicker_factor:     float                   = 1.0
+        self.broken_elapsed_seconds: float               = 0.0
         self.active_sparks_list: list[LampSparkParticle] = []
 
     def update(

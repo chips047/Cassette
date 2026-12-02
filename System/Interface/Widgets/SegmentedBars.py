@@ -765,9 +765,11 @@ class MatrixSegmentBar(InteractiveSegmentsMixin, QWidget):
     def get_geometry_metrics(self) -> tuple[float, float, float]:
         center_coordinate = float(self.width()) / 2.0
         padding           = 20.0
-        drawing_radius    = (float(self.width()) - padding) / 2.0
+        available_radius  = (float(self.width()) - padding) / 2.0
         maximum_rows      = len(self.device.matrix_rows) if self.device.matrix_rows else 25
-        dot_radius        = max(3.0, (drawing_radius / float(maximum_rows)) * 0.88)
+        dot_scale         = 0.88 / float(maximum_rows)
+        dot_radius        = max(3.0, (available_radius / (1.0 + dot_scale)) * dot_scale)
+        drawing_radius    = available_radius - dot_radius
 
         return center_coordinate, drawing_radius, dot_radius
 

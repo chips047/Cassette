@@ -40,6 +40,7 @@ from System.Interface import (
 )
 
 from System.Interface.Animation import LoomEngine
+from System.Interface.Widgets.Controls import BaseControlWidget
 
 from . import Timeline
 
@@ -127,6 +128,11 @@ class CompositorWidget(QWidget):
             ]
         )
 
+        self.register_keybind_tooltip(self.glyph_dur_control, "D")
+        self.register_keybind_tooltip(self.brightness_control, "B / [ ]")
+        self.register_keybind_tooltip(self.playspeed_button, "S")
+        self.register_keybind_tooltip(self.default_effect, "E")
+
         self.device_status_button = Widgets.ButtonWithOutline(
             icon                 = QIcon("System/Assets/Icons/Compositor/Receiver.png"),
             enable_glitch_effect = False
@@ -145,6 +151,15 @@ class CompositorWidget(QWidget):
         self.top_status_label.setMinimumHeight(Styles.Metrics.ElementHeight)
         self.top_status_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.top_status_label.setStyleSheet(Styles.Other.StatusBar)
+
+    def register_keybind_tooltip(self, widget: BaseControlWidget, keybind_text: str) -> None:
+        widget.set_keybind(keybind_text)
+        widget.hovered.connect(
+            lambda: Widgets.KeybindPopup.instance().handle_hover(target_widget=widget)
+        )
+        widget.hovered_long.connect(
+            lambda: Widgets.KeybindPopup.instance().handle_long_hover(target_widget=widget)
+        )
 
     def setup_layout(self) -> None:
         control_bar = self.top_control_bar_layout

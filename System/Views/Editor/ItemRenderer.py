@@ -74,7 +74,6 @@ class ItemRenderer:
         self.televisions.update_ambient_audio(delta_time_seconds, player_camera_position, calculate_audio_pan)
         self.paintings.update_falling(delta_time_seconds, player_camera_position, calculate_audio_pan)
         self.laptops.update(delta_time_seconds)
-        self.shadows.update(player_camera_position)
 
     def render_televisions(self) -> None:
         self.televisions.draw()

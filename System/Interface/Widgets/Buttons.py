@@ -99,6 +99,7 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
         self.press_corrupted      = False
         self.external_scale       = 1.0
         self.keybind_text         = None
+        self.paint_opacity        = 1.0
 
         self.long_hover_timer = Timing.Timer(
             interval    = self.long_hover_delay_ms,
@@ -138,9 +139,12 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
 
         self.set_keybind(keybind_text)
 
-        popup = KeybindPopup.instance()
-        self.hovered.connect(lambda: popup.handle_hover(keybind_text, self))
-        self.hovered_long.connect(lambda: popup.handle_long_hover(keybind_text, self))
+        self.hovered.connect(
+            lambda: KeybindPopup.instance().handle_hover(keybind_text, self)
+        )
+        self.hovered_long.connect(
+            lambda: KeybindPopup.instance().handle_long_hover(keybind_text, self)
+        )
 
         keys_to_bind = [key_sequence]
         
@@ -206,6 +210,10 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
 
     def set_external_scale(self, scale: float) -> None:
         self.external_scale = float(scale)
+        self.update()
+
+    def set_paint_opacity(self, opacity: float) -> None:
+        self.paint_opacity = max(0.0, min(1.0, float(opacity)))
         self.update()
 
     def animate_press(self) -> None:
@@ -434,6 +442,9 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
         super().changeEvent(event)
 
     def paintEvent(self, event: QPaintEvent) -> None:
+        if self.paint_opacity <= 0.001:
+            return
+
         painter     = QPainter(self)
         total_scale = (
             float(self.press_scale_handle.value) *
@@ -442,6 +453,9 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
         )
 
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        if self.paint_opacity < 0.999:
+            painter.setOpacity(self.paint_opacity)
 
         painter.translate(self.width() / 2, self.height() / 2)
         painter.scale(total_scale, total_scale)

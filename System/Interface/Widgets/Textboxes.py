@@ -8,8 +8,8 @@ import webbrowser
 
 from PyQt6.QtGui import (
     QMoveEvent,
-    QFontMetrics,
     QFocusEvent,
+    QFontMetrics,
     QKeySequence
 )
 
@@ -18,6 +18,7 @@ from PyQt6.QtCore import (
     QEvent,
     QPoint,
     QTimer,
+    QObject,
     pyqtSignal
 )
 
@@ -41,6 +42,8 @@ from System.Interface.Animation import (
     Lifecycle,
     LoomEngine
 )
+
+from System.Interface.Animation.WindowAnimator import WindowAnimator
 
 # Textbox
 
@@ -191,6 +194,7 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
                 self.normalize_time_display()
 
             super().keyPressEvent(event)
+
             return
 
         if event.matches(QKeySequence.StandardKey.Paste):
@@ -223,6 +227,7 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
 
         else:
             super().keyPressEvent(event)
+
             return
 
         if not (key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Enter) or self.is_key_pressed):
@@ -845,7 +850,7 @@ class SearchTextbox(Textbox):
 
     glitch_lengths: tuple = (
         "y̶̠̓o̶̗͐u̸̡͐ ̴̙͘d̷͙͝ị̴̈d̶͇̾ ̸̜̕n̷̙̈o̸̠͝t̴̬̒ ̶̙͘n̷̙̈ë̴̗́ë̷̠́d̶͇̾ ̸̜̕t̷̬̒ḧ̷̙ï̴̈s̸̠͝ ̴̙͘m̶̠̓ü̷̗c̸̡͐h̴̙͘",
-        "t̶̠̓h̶̗͐ë̸̡͐ ̴̙͘s̷͙͝ë̴̈ȧ̶r̴̬̒c̷̙̈h̸̠͝ ̴̙͘b̶̠̓o̷̗x̸̡͐ ̴̙͘c̷͙͝ä̴̈ṅ̶n̴̬̒ö̷̙t̸̠͝ ̴̙͘c̶̠̓o̷̗n̸̡͐t̴̙͘ä̷͙͝ï̴̈ṅ̶ ̴̬̒ẗ̷̙h̸̠͝ï̴̈s̶̠̓",
+        "t̶̠̓h̶̗͐ë̸̡͐ ̴̙͘s̷͙͝ë̴̈ȧ̶r̴̬̒c̷̙̈h̸͝ ̴̙͘b̶̠̓o̷̗x̸̡͐ ̴̙͘c̷͙͝ä̴̈ṅ̶n̴̬̒ö̷̙t̸fn̴̙͘",
         "1̸͓̈́̌̂̚1̸͔̼̭̙̲́̑0̵͎̕͟",
         "Longer than the Cassette's creator body height. Still shorter than his... Uhm. PEGI - 16."
     )
@@ -858,10 +863,12 @@ class SearchTextbox(Textbox):
         )
 
         self.search_box_glitch_count = 0
-        self.random_quote_enabled: bool = True
-        self.megalovania_active: bool = False
-        self.last_typed_symbol: str = ""
-        self.recent_digit_taps: list[tuple[str, float]] = []
+        self.random_quote_enabled    = True
+        self.megalovania_active      = False
+        self.last_typed_symbol       = ""
+        self.recent_digit_taps       = []
+        self.easter_egg_active       = False
+        self.easter_egg_step         = 0
 
         self.setStyleSheet(Styles.Controls.FloatingSearchTextBox)
         self.setMinimumHeight(35)
@@ -890,6 +897,21 @@ class SearchTextbox(Textbox):
 
         if random.random() > 0.9:
             QTimer.singleShot(30000, self.set_random_quote)
+
+    # Event Filtering
+
+    def eventFilter(
+            self,
+            watched: QObject,
+            event:   QEvent
+        ) -> bool:
+
+        if self.easter_egg_active and event.type() == QEvent.Type.MouseButtonPress:
+            self.advance_easter_egg()
+
+            return True
+
+        return super().eventFilter(watched, event)
 
     # Quotes and Glitches
 
@@ -936,6 +958,92 @@ class SearchTextbox(Textbox):
 
         self.random_title_timer.start(random.randint(30, 400))
 
+    # Easter Egg Management
+
+    def start_easter_egg(self) -> None:
+        self.easter_egg_active = True
+        self.easter_egg_step   = 1
+
+        QApplication.instance().installEventFilter(self)
+
+        animator = WindowAnimator.get(self.window())
+
+        if animator is not None:
+            animator.display_text(
+                text            = "There is no peace either in the demon realm or in the world of people...",
+                text_rotation   = 0.0,
+                text_size       = 14.0,
+                trigger_shatter = False
+            )
+
+    def advance_easter_egg(self) -> None:
+        animator = WindowAnimator.get(self.window())
+
+        if animator is None:
+            return
+
+        if self.easter_egg_step == 1:
+            self.easter_egg_step = 2
+
+            animator.display_text(
+                text            = "So what did you need?",
+                text_rotation   = 0.0,
+                text_size       = 18.0,
+                trigger_shatter = False
+            )
+
+        elif self.easter_egg_step == 2:
+            self.easter_egg_step = 3
+
+            animator.display_text(
+                text            = "Coward♡",
+                text_rotation   = -5.0,
+                text_size       = 24.0,
+                trigger_shatter = True
+            )
+
+        elif self.easter_egg_step == 3:
+            self.easter_egg_step = 4
+
+            animator.display_text(
+                text            = "Weak♡",
+                text_rotation   = 5.0,
+                text_size       = 30.0,
+                trigger_shatter = True
+            )
+
+        elif self.easter_egg_step == 4:
+            self.easter_egg_step = 5
+
+            animator.display_text(
+                text            = "Pathetic weakling♡",
+                text_rotation   = -8.0,
+                text_size       = 36.0,
+                trigger_shatter = True
+            )
+
+        elif self.easter_egg_step == 5:
+            self.easter_egg_step = 6
+
+            animator.display_text(
+                text            = "NOOB♡",
+                text_rotation   = 10.0,
+                text_size       = 44.0,
+                trigger_shatter = True
+            )
+
+        elif self.easter_egg_step == 6:
+            QApplication.quit()
+
+    def stop_easter_egg(self) -> None:
+        if not self.easter_egg_active:
+            return
+
+        self.easter_egg_active = False
+        self.easter_egg_step   = 0
+
+        QApplication.instance().removeEventFilter(self)
+
     # Megalovania Easter Egg
 
     def deactivate_megalovania_mode(self) -> None:
@@ -956,6 +1064,7 @@ class SearchTextbox(Textbox):
 
         if self.megalovania_active:
             self.megalovania_reset_timer.start(5000)
+
             return
 
         if len(self.recent_digit_taps) < 3:
@@ -993,6 +1102,7 @@ class SearchTextbox(Textbox):
     def schedule_input_animation(self) -> None:
         if not self.megalovania_active or self.last_typed_symbol not in MEGALOVANIA_NOTE_SPEEDS:
             super().schedule_input_animation()
+
             return
 
         note_speed             = MEGALOVANIA_NOTE_SPEEDS[self.last_typed_symbol]
@@ -1065,6 +1175,14 @@ class SearchTextbox(Textbox):
     def on_text_changed(self, text: str) -> None:
         normalized_text = (text or "").lower().strip().replace(" ", "")
 
+        if normalized_text == "debirun":
+            self.start_easter_egg()
+
+            return
+
+        if self.easter_egg_active and normalized_text != "debirun":
+            self.stop_easter_egg()
+
         if not normalized_text and self.megalovania_active:
             self.deactivate_megalovania_mode()
 
@@ -1072,6 +1190,7 @@ class SearchTextbox(Textbox):
 
         if easter_response:
             self.setText(easter_response)
+
             return
 
         easter_eggs = {

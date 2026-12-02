@@ -792,6 +792,8 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         return geometry.width(), geometry.height()
 
     def request_close(self) -> None:
+        self.cursor_overlay.shrink_for_window_close()
+
         if not self.enable_close_animation:
             self.really_close()
             return

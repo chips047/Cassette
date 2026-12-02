@@ -41,7 +41,10 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtOpenGLWidgets import QOpenGLWidget
 
 from System.Common import Constants
-from System.Services import Player
+from System.Services import (
+    Player,
+    RealTimeVisualizer
+)
 from System.Interface.Animation import (
     Lifecycle,
     LoomEngine
@@ -292,6 +295,32 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                     self.world_grid_array[spawn_x, spawn_z] = 0
                     carve_corridors_recursive(spawn_x, spawn_z)
 
+        open_hall_bounds: list[tuple[int, int, int, int]] = []
+
+        for _ in range(random.randint(4, 6)):
+            hall_width  = random.randint(9, 13)
+            hall_height = random.randint(9, 13)
+            origin_x    = random.randint(2, dimension - hall_width - 3)
+            origin_z    = random.randint(2, dimension - hall_height - 3)
+
+            self.world_grid_array[
+                origin_x:origin_x + hall_width,
+                origin_z:origin_z + hall_height
+            ] = 0
+            open_hall_bounds.append((origin_x, origin_z, hall_width, hall_height))
+
+            for column_x in range(origin_x + 3, origin_x + hall_width - 2, 4):
+                for column_z in range(origin_z + 3, origin_z + hall_height - 2, 4):
+                    if abs(column_x - 3) <= 2 and abs(column_z - 3) <= 2:
+                        continue
+
+                    self.world_grid_array[column_x, column_z] = 1
+
+        unlit_hall_bounds = random.sample(
+            open_hall_bounds,
+            random.randint(2, min(3, len(open_hall_bounds)))
+        )
+
         start_coordinate = (3, 3)
         self.world_grid_array[2:5, 2:5] = 0
         self.camera_position = numpy.array([(start_coordinate[0] + 0.5) * scale_unit, 1.4, (start_coordinate[1] + 0.5) * scale_unit], dtype = numpy.float32)
@@ -346,6 +375,14 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
         for index in range(0, len(self.solution_path_points), 3):
             path_x, path_z = self.solution_path_points[index]
+
+            if any(
+                origin_x <= path_x < origin_x + hall_width
+                and origin_z <= path_z < origin_z + hall_height
+                for origin_x, origin_z, hall_width, hall_height in unlit_hall_bounds
+            ):
+                continue
+
             self.lamp_world_positions.append(((path_x + 0.5) * scale_unit, (path_z + 0.5) * scale_unit))
 
     def choose_random_floor_coordinate(self, minimum_distance_from_player: float = 8.0) -> tuple[float, float]:
@@ -1014,6 +1051,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
     def hideEvent(self, event: QHideEvent) -> None:
         super().hideEvent(event)
+        RealTimeVisualizer.rt_visualizer.clear_backrooms_lamp()
 
         if self.simulation_connected:
             LoomEngine.ui_engine.updated.disconnect(self.process_game_loop_tick)
@@ -1430,6 +1468,12 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
             if self.radar_refresh_timer <= 0.0:
                 self.radar_refresh_timer = 0.055
+                (
+                    lamp_glyph_intensity,
+                    lamp_flicker_factor,
+                    lamp_broken,
+                    lamp_broken_elapsed
+                ) = self.lamp_renderer.get_phone_lamp_state(self.camera_position)
 
                 Radar.render_radar_to_image(
                     target_image           = self.scanner_qimage,
@@ -1449,7 +1493,11 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                     sprite_position        = self.sprite_entity_position,
                     monster_active         = self.monster_entity_active,
                     monster_position       = self.monster_entity_position,
-                    finale_sequence_active = self.finale_sequence_active
+                    finale_sequence_active = self.finale_sequence_active,
+                    lamp_glyph_intensity   = lamp_glyph_intensity,
+                    lamp_flicker_factor    = lamp_flicker_factor,
+                    lamp_broken            = lamp_broken,
+                    lamp_broken_elapsed    = lamp_broken_elapsed
                 )
 
                 self.scanner_texture_dirty = True
@@ -1681,10 +1729,20 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.roll_degrees += (target_roll - self.roll_degrees) * min(1.0, delta_time * 12.0)
 
         self.update_lamp_hum(delta_time)
+        self.sync_phone_lamp()
         self.item_renderer.update_paintings_fall(delta_time, self.camera_position, self.calculate_audio_pan)
         self.update()
 
     # Audio Calculation
+
+    def sync_phone_lamp(self) -> None:
+        visualizer = RealTimeVisualizer.rt_visualizer
+
+        if visualizer.client_socket is None:
+            return
+
+        intensity, _, is_broken, broken_elapsed = self.lamp_renderer.get_phone_lamp_state(self.camera_position)
+        visualizer.set_backrooms_lamp_state(intensity, is_broken, broken_elapsed)
 
     def calculate_audio_pan(self, source_x: float, source_z: float) -> float:
         offset_x        = source_x - float(self.camera_position[0])
@@ -1783,6 +1841,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
     def finalize_easter_egg_termination(self, message: str) -> None:
         self.simulation_terminated = True
         self.cut_to_black_factor   = 1.0
+        RealTimeVisualizer.rt_visualizer.clear_backrooms_lamp()
 
         for state in self.lamp_hum_sounds.values():
             state.sound.stop()

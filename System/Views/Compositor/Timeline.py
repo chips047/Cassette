@@ -528,6 +528,7 @@ class ScrollableContent(Lifecycle.LoomAnimationMixin, QGraphicsView):
 
         self.stop_scroll_tick()
         self.scroll_controller.cleanup()
+        self.horizontalScrollBar().setValue(0)
         self.playback_controller.cleanup()
         self.scale_controller.cleanup()
         self.stack_controller.cleanup()

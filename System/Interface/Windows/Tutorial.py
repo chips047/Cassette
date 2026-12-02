@@ -438,7 +438,7 @@ class Tutorial(FloatingWindowGPU):
             pages_list.append(
                 {
                     "label":      "2D Matrix Effects",
-                    "text":       "Right - click a glyph on track `A` to apply full - matrix 2D effects: `Wave`, `Radar`, `Spiral`, `Scan`, `Diamond`, `Clock`, and `Noise`.",
+                    "text":       "Right - click a glyph on track `A` to apply full - matrix 2D effects.",
                     "keep_focus": True
                 }
             )

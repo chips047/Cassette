@@ -28,6 +28,8 @@ from System.Interface import Timing
 RECEIVER_TCP_PORT = 7777
 RECEIVER_UDP_PORT = 7778
 
+BACKROOMS_LAMP_FLASH_DURATION_SECONDS = 0.1
+
 if sys.platform == "win32":
     ADB_PATH = Utils.get_resource_path("System/ADB/adb.exe")
 
@@ -824,6 +826,37 @@ class GlyphSyncer(QObject):
 
     def pulse_track(self, track_identifier: str) -> None:
         self.send_payload({"action": "pulse", "track": track_identifier})
+
+    def set_backrooms_lamp_state(
+            self,
+            intensity:       float,
+            is_broken:       bool,
+            broken_elapsed:  float
+        ) -> None:
+
+        normalized_elapsed = max(0.0, float(broken_elapsed))
+        flash_intensity = (
+            1.0
+            if is_broken and normalized_elapsed < BACKROOMS_LAMP_FLASH_DURATION_SECONDS
+            else 0.0
+        )
+        phone_intensity = (
+            flash_intensity
+            if is_broken
+            else max(0.0, min(1.0, float(intensity)))
+        )
+
+        self.send_payload(
+            {
+                "action":         "backrooms_lamp",
+                "intensity":      phone_intensity,
+                "broken":         bool(is_broken),
+                "broken_elapsed": normalized_elapsed
+            }
+        )
+
+    def clear_backrooms_lamp(self) -> None:
+        self.send_payload({"action": "backrooms_lamp_clear"})
 
     def exit_app(self) -> None:
         self.send_payload({"action": "stop_app"})

@@ -73,6 +73,7 @@ from System.Interface.Windows.Helpers    import DropFeedbackMixin
 
 from System.Services import (
     Player,
+    Encoder,
     ProjectSaver,
     RealTimeVisualizer
 )
@@ -961,16 +962,19 @@ class MainMenu(DropFeedbackMixin, QWidget):
         self.stop_drag_loop_sound()
         self.window_animator.scale_handle.set_target(1.0, 160)
 
-        file_to_process = None
+        file_to_process  = None
+        audio_extensions = (".wav", ".mp3", ".ogg", ".flac", ".opus", ".mp4", ".mkv", ".mov", ".avi", ".webm")
 
         for url in event.mimeData().urls():
             candidate_path = url.toLocalFile()
-            mime_type      = mimetypes.guess_type(candidate_path)[0]
+            mime_type      = mimetypes.guess_type(candidate_path)[0] or ""
 
-            if not mime_type:
-                continue
-
-            if mime_type.startswith("audio") or mime_type.startswith("video"):
+            if (
+                mime_type.startswith("audio") or
+                mime_type.startswith("video") or
+                mime_type == "application/ogg" or
+                candidate_path.lower().endswith(audio_extensions)
+            ):
                 file_to_process = candidate_path
 
                 break
@@ -1004,7 +1008,18 @@ class MainMenu(DropFeedbackMixin, QWidget):
             setting_key = "drag_drop_sounds"
         )
 
-        self.process_new_composition(file_to_process)
+        is_shift = bool((event.modifiers() | QApplication.keyboardModifiers()) & Qt.KeyboardModifier.ShiftModifier)
+
+        if Encoder.is_glyph_ogg(file_to_process):
+            if is_shift:
+                self.process_imported_glyph_ogg(file_to_process)
+
+            else:
+                self.open_import_with_glyph_ogg(file_to_process)
+
+        else:
+            self.process_new_composition(file_to_process)
+
         event.acceptProposedAction()
 
         super().dropEvent(event)
@@ -1026,7 +1041,72 @@ class MainMenu(DropFeedbackMixin, QWidget):
 
         self.composition_created.emit(composition)
 
+    def process_imported_glyph_ogg(self, file_path: str) -> None:
+        if not Windows.ImportWindow.confirm_import_rules(self):
+            return
+
+        Player.player.emergency_stop(600)
+
+        try:
+            model, glyphs = Encoder.ogg_to_glyphs(file_path)
+            duration_ms   = int(round(Encoder.get_audio_duration(file_path) * 1000.0))
+
+        except Encoder.ZeroGlyphsError:
+            Windows.ErrorWindow("No glyphs?", "The OGG file doesn't contain any valid glyphs.").exec()
+
+            return
+
+        except Encoder.LabelsNoModelError:
+            Windows.ErrorWindow("Woops.", "Unable to determine the model from the OGG file.").exec()
+
+            return
+
+        except Encoder.UnknownFileFormatError:
+            Windows.ErrorWindow("Woops.", "Invalid or corrupted glyph OGG file.").exec()
+
+            return
+
+        settings = {
+            "model": model,
+            "audio": {
+                "bpm":           120,
+                "beats":         [],
+                "start_ms":      0,
+                "end_ms":        duration_ms,
+                "fade_in":       0,
+                "fade_out":      0,
+                "fade_in_type":  "fade",
+                "fade_out_type": "fade"
+            },
+            "glyphs": glyphs
+        }
+
+        composition = ProjectSaver.Composition(file_path, settings)
+
+        self.composition_created.emit(composition)
+
+    def open_import_with_glyph_ogg(self, file_path: str) -> None:
+        if not Windows.ImportWindow.confirm_import_rules(self):
+            return
+
+        Player.player.emergency_stop(600)
+
+        import_window = Windows.ImportWindow(audio_path = file_path)
+
+        if not import_window.exec():
+            return
+
+        composition = ProjectSaver.Composition(
+            import_window.audio_path,
+            import_window.saved_settings
+        )
+
+        self.composition_created.emit(composition)
+
     def on_import(self) -> None:
+        if not Windows.ImportWindow.confirm_import_rules(self):
+            return
+
         Player.player.emergency_stop(600)
 
         import_window = Windows.ImportWindow()

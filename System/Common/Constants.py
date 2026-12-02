@@ -360,6 +360,7 @@ CURSOR_FORBIDDEN_SPIN_MS            = 3200
 CURSOR_FORBIDDEN_PRESS_SCALE        = 0.86
 
 CURSOR_VISIBILITY_FADE_MS           = 130
+CURSOR_CLOSE_SCALE_MS               = 220
 CURSOR_MORPH_DURATION_MS            = 230
 CURSOR_ROTATION_SETTLE_MS           = 130
 CURSOR_EDGE_SNAP_DURATION_MS        = 250
@@ -389,13 +390,15 @@ CURSOR_CHECKBOX_PULSE_PEAK           = 1.18
 
 CURSOR_GLYPH_HOVER_SIZE              = (20.0, 20.0)
 CURSOR_GLYPH_HOVER_RADIUS            = 10.0
-CURSOR_GLYPH_HOVER_FILL              = (0, 0, 0, 0)
-CURSOR_GLYPH_HOVER_STROKE            = (15, 15, 18, 240)
-CURSOR_GLYPH_HOVER_STROKE_WIDTH      = 2.2
+CURSOR_GLYPH_HOVER_FILL              = (214, 20, 31, 20)
+CURSOR_GLYPH_HOVER_STROKE            = (214, 20, 31)
+CURSOR_GLYPH_HOVER_STROKE_WIDTH      = 1.8
 CURSOR_GLYPH_HOVER_PRESS_SCALE       = 0.84
 CURSOR_GLYPH_PULSE_PEAK              = 1.16
 CURSOR_GLYPH_GRAB_IN_MS              = 170
 CURSOR_GLYPH_GRAB_OUT_MS             = 220
+CURSOR_GLYPH_GLIDE_DURATION_MS       = 100
+CURSOR_GLYPH_VERTICAL_PADDING_PX     = 4.0
 
 CURSOR_KEYFRAME_AIM_SIZE             = (16.0, 16.0)
 CURSOR_KEYFRAME_AIM_RADIUS           = 8.0
@@ -427,6 +430,7 @@ CURSOR_DRAG_DROP_LINES_MS            = 1300
 CURSOR_DRAG_LEAVE_GRACE_MS           = 35
 
 CURSOR_FALLBACK_BEAT_MS              = 500
+CURSOR_BEAT_PULSE_DURATION_RATIO     = 0.3
 
 # BR EE
 
@@ -2083,6 +2087,13 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                     "title":       "Animated Custom Cursor",
                     "description": "Replaces the system cursor with an animated stylish cursor.",
                     "key":         "custom_cursor",
+                    "default":     False
+                },
+                {
+                    "type":        "checkbox",
+                    "title":       "Limit Custom Cursor to 60 FPS",
+                    "description": "Throttles the animated cursor updates to 60 frames per second.",
+                    "key":         "cursor_throttle_60fps",
                     "default":     True
                 },
                 {

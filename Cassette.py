@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-import faulthandler
-faulthandler.enable()
-
 import os
 import sys
 import time
 import random
 import threading
 import traceback
+
+if not getattr(sys, "frozen", False):
+    import faulthandler
+    faulthandler.enable()
 
 from datetime import datetime
 from functools import partial
@@ -17,6 +18,7 @@ from loguru import logger
 
 from PyQt6.QtCore import (
     Qt,
+    QPoint,
     QRect,
     QTimer,
     pyqtSlot,
@@ -585,6 +587,19 @@ class StartupFadeOverlay(QWidget):
 
 # Main Window
 
+class TransitionPage(QWidget):
+    def __init__(self, content_widget: QWidget) -> None:
+        super().__init__()
+
+        self.content_widget = content_widget
+        self.content_widget.setParent(self)
+        self.content_widget.setGeometry(self.rect())
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self.content_widget.setGeometry(self.rect())
+
+
 class ApplicationWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -604,6 +619,7 @@ class ApplicationWindow(QMainWindow):
         self.main_menu_widget       = MainMenu(self)
         self.compositor_widget      = CompositorWidget(self)
         self.audit_container_widget = None
+        self.transition_pages: dict[QWidget, TransitionPage] = {}
 
         for widget, opacity in (
             (self.main_menu_widget, 1.0),
@@ -613,14 +629,16 @@ class ApplicationWindow(QMainWindow):
             opacity_effect.setOpacity(opacity)
             opacity_effect.setEnabled(opacity < 0.999)
             widget.setGraphicsEffect(opacity_effect)
-            self.stack.addWidget(widget)
+            page = TransitionPage(widget)
+            self.transition_pages[widget] = page
+            self.stack.addWidget(page)
 
         self.main_menu_widget.edit_requested.connect(self.on_edit_requested)
         self.main_menu_widget.composition_created.connect(self.show_compositor_view)
         self.compositor_widget.back_to_main_menu_requested.connect(self.show_main_menu_view)
         self.compositor_widget.loading_finished.connect(self.show_compositor_view_after_transition)
 
-        self.stack.setCurrentWidget(self.main_menu_widget)
+        self.stack.setCurrentWidget(self.transition_pages[self.main_menu_widget])
         self.setStyleSheet(f"background-color: {Styles.Colors.Background};")
 
         self.intro_overlay = StartupFadeOverlay(self)
@@ -673,7 +691,7 @@ class ApplicationWindow(QMainWindow):
         if self.is_closing:
             return
 
-        if self.stack.currentWidget() == self.main_menu_widget:
+        if self.stack.currentWidget() == self.transition_pages[self.main_menu_widget]:
             return self.begin_shutdown()
 
         if not Constants.current_settings.get("quit_dialog"):
@@ -797,7 +815,7 @@ class ApplicationWindow(QMainWindow):
         return animation
 
     def setup_animations(self) -> None:
-        self.entry_move_animation = QPropertyAnimation(None, b"geometry")
+        self.entry_move_animation = QPropertyAnimation(None, b"pos")
         self.entry_fade_animation = QPropertyAnimation(None, b"opacity")
 
         self.main_menu_fadeout  = self.create_fadeout_animation(self.main_menu_widget.graphicsEffect())
@@ -857,7 +875,6 @@ class ApplicationWindow(QMainWindow):
 
     def show_main_menu_view_after_transition(self) -> None:
         self.compositor_widget.setVisible(False)
-        self.compositor_widget.content_widget.unload_composition()
         self.animate_widget_entry(self.main_menu_widget)
 
         Player.ui_player.play_sound("App/Eject")
@@ -868,6 +885,7 @@ class ApplicationWindow(QMainWindow):
 
     @pyqtSlot()
     def show_main_menu_view(self) -> None:
+        self.compositor_widget.content_widget.unload_composition()
         self.main_menu_widget.setEnabled(True)
 
         opacity_effect = self.compositor_widget.graphicsEffect()
@@ -878,7 +896,9 @@ class ApplicationWindow(QMainWindow):
         self.compositor_fadeout.start()
 
     def animate_widget_entry(self, widget: QWidget) -> None:
-        self.stack.setCurrentWidget(widget)
+        page = self.transition_pages[widget]
+        self.stack.setCurrentWidget(page)
+        widget.setGeometry(page.rect())
         widget.setVisible(True)
 
         opacity_effect = widget.graphicsEffect()
@@ -904,18 +924,16 @@ class ApplicationWindow(QMainWindow):
             opacity_effect.setEnabled(False)
 
     def sync_entry_animation_geometry(self) -> None:
-        stack_rectangle = self.stack.geometry()
+        widget = self.entry_move_animation.targetObject()
 
+        if not isinstance(widget, QWidget) or widget.parentWidget() is None:
+            return
+
+        page_rectangle = widget.parentWidget().rect()
         self.entry_move_animation.setStartValue(
-            QRect(
-                stack_rectangle.x(),
-                stack_rectangle.y() + Constants.ENTRY_VERTICAL_OFFSET_PX,
-                stack_rectangle.width(),
-                stack_rectangle.height()
-            )
+            QPoint(page_rectangle.x(), page_rectangle.y() + Constants.ENTRY_VERTICAL_OFFSET_PX)
         )
-
-        self.entry_move_animation.setEndValue(stack_rectangle)
+        self.entry_move_animation.setEndValue(page_rectangle.topLeft())
 
     # Easter Eggs
 
@@ -944,7 +962,7 @@ class ApplicationWindow(QMainWindow):
             QTimer.singleShot(1400, self.spawn_portal_gun_easter_egg)
 
     def spawn_portal_gun_easter_egg(self) -> None:
-        if self.stack.currentWidget() != self.main_menu_widget:
+        if self.stack.currentWidget() != self.transition_pages[self.main_menu_widget]:
             return
 
         self.portal_gun_overlay = PortalGunOverlay(self)

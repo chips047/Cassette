@@ -761,6 +761,9 @@ class BaseComposition(QObject):
 
     def expand_saved_video_glyphs(self) -> None:
         for glyph_id, glyph_data in self.glyphs.items():
+            if not glyph_data.get("video"):
+                continue
+
             try:
                 self.start_video_expansion(glyph_id, glyph_data)
 

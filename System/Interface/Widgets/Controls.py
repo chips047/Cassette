@@ -6,16 +6,20 @@ from PyQt6.QtGui import (
     QIcon,
     QColor,
     QPainter,
+    QEnterEvent,
     QMouseEvent,
     QPaintEvent,
+    QHideEvent,
     QWheelEvent,
     QFontMetrics
 )
 
 from PyQt6.QtCore import (
     Qt,
+    QEvent,
     QSize,
     QRectF,
+    QTimer,
     pyqtSignal
 )
 
@@ -90,6 +94,10 @@ class BaseControlContainer(QWidget):
 # Base Control Widget
 
 class BaseControlWidget(Lifecycle.LoomAnimationMixin, QWidget):
+    hovered      = pyqtSignal()
+    unhovered    = pyqtSignal()
+    hovered_long = pyqtSignal()
+
     def __init__(
             self,
             icon:              QIcon   | None = None,
@@ -104,9 +112,20 @@ class BaseControlWidget(Lifecycle.LoomAnimationMixin, QWidget):
         self.top_label         = None
         self.icon_label        = None
         self.value_label       = None
+        self.keybind_text      = None
+        self.long_hover_timer = QTimer(self)
+        self.long_hover_timer.setSingleShot(True)
+        self.long_hover_timer.setInterval(2000)
+        self.long_hover_timer.timeout.connect(self.hovered_long.emit)
 
         self.setup_flash_animation()
         self.setup_user_interface()
+
+    def set_keybind(self, keybind: str | None) -> None:
+        self.keybind_text = keybind
+
+    def get_keybind(self) -> str | None:
+        return self.keybind_text
 
     # Setup
 
@@ -172,6 +191,7 @@ class BaseControlWidget(Lifecycle.LoomAnimationMixin, QWidget):
         self.top_label.setStyleSheet(Styles.Other.SecondFont + Styles.Other.Transparent)
         self.top_label.setContentsMargins(0, 0, 0, 0)
         self.top_label.setFixedHeight(18)
+        self.top_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
         self.labels_layout.addWidget(self.top_label)
 
@@ -184,6 +204,7 @@ class BaseControlWidget(Lifecycle.LoomAnimationMixin, QWidget):
         self.value_label.setContentsMargins(0, 0, 0, 0)
         self.value_label.setFixedHeight(18)
         self.value_label.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self.value_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
         self.labels_layout.addWidget(self.value_label)
 
@@ -199,8 +220,24 @@ class BaseControlWidget(Lifecycle.LoomAnimationMixin, QWidget):
         self.icon_label.setFixedWidth(25)
         self.icon_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.icon_label.setStyleSheet(Styles.Other.Transparent)
+        self.icon_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
         self.main_layout.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def enterEvent(self, event: QEnterEvent) -> None:
+        super().enterEvent(event)
+        self.hovered.emit()
+        self.long_hover_timer.start()
+
+    def leaveEvent(self, event: QEvent) -> None:
+        super().leaveEvent(event)
+        self.long_hover_timer.stop()
+        self.unhovered.emit()
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        self.long_hover_timer.stop()
+        self.unhovered.emit()
+        super().hideEvent(event)
 
     # Painting
 
@@ -533,6 +570,7 @@ class CycleButton(BaseControlWidget):
     def setup_value_label(self) -> None:
         self.rolling_label = RollingTextLabel(self)
         self.value_label   = self.rolling_label
+        self.value_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
         self.labels_layout.addWidget(self.rolling_label)
 

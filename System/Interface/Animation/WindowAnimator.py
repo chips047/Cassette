@@ -23,6 +23,7 @@ from PyQt6.QtGui import (
     QPainter,
     QVector4D,
     QMatrix4x4,
+    QFontMetrics,
     QSurfaceFormat
 )
 
@@ -34,6 +35,8 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtOpenGLWidgets import QOpenGLWidget
 
 from System.Common import (
+    Dev,
+    Utils,
     Styles,
     Constants
 )
@@ -152,37 +155,56 @@ class WindowAnimationOverlay(QOpenGLWidget):
         GL.glClearColor(0.0, 0.0, 0.0, 0.0)
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
 
-        if self.shader_program is None:
-            return
+        if self.shader_program is not None:
+            GL.glUseProgram(self.shader_program)
 
-        GL.glUseProgram(self.shader_program)
+            width_pixels  = float(self.width())
+            height_pixels = float(self.height())
 
-        width_pixels  = float(self.width())
-        height_pixels = float(self.height())
+            orthographic_matrix = QMatrix4x4()
+            orthographic_matrix.ortho(0.0, 1.0, 1.0, 0.0, -1000.0, 1000.0)
 
-        orthographic_matrix = QMatrix4x4()
-        orthographic_matrix.ortho(0.0, 1.0, 1.0, 0.0, -1000.0, 1000.0)
+            projection_matrix     = self.animator.calculate_projection_transform_matrix()
+            model_view_projection = orthographic_matrix * projection_matrix
 
-        projection_matrix     = self.animator.calculate_projection_transform_matrix()
-        model_view_projection = orthographic_matrix * projection_matrix
+            GL.glUniformMatrix4fv(GL.glGetUniformLocation(self.shader_program, "u_mvp"), 1, GL.GL_FALSE, model_view_projection.data())
+            GL.glUniform2f(GL.glGetUniformLocation(self.shader_program, "u_resolution"), width_pixels, height_pixels)
+            GL.glUniform1f(GL.glGetUniformLocation(self.shader_program, "u_time"), float(time.time() % 1000.0))
+            GL.glUniform1i(GL.glGetUniformLocation(self.shader_program, "u_shatter_active"), 1 if self.animator.glass_shatter_active else 0)
 
-        GL.glUniformMatrix4fv(GL.glGetUniformLocation(self.shader_program, "u_mvp"), 1, GL.GL_FALSE, model_view_projection.data())
-        GL.glUniform2f(GL.glGetUniformLocation(self.shader_program, "u_resolution"), width_pixels, height_pixels)
-        GL.glUniform1f(GL.glGetUniformLocation(self.shader_program, "u_time"), float(time.time() % 1000.0))
-        GL.glUniform1i(GL.glGetUniformLocation(self.shader_program, "u_shatter_active"), 1 if self.animator.glass_shatter_active else 0)
+            GL.glUniform2f(GL.glGetUniformLocation(self.shader_program, "u_impact_pos"), self.animator.impact_point_x, self.animator.impact_point_y)
+            GL.glUniform1f(GL.glGetUniformLocation(self.shader_program, "u_impact_count"), float(self.animator.impact_count))
+            GL.glUniform1f(GL.glGetUniformLocation(self.shader_program, "u_concussion_flash"), self.animator.concussion_flash)
+            GL.glUniform1f(GL.glGetUniformLocation(self.shader_program, "u_impact_seed"), self.animator.impact_seed)
 
-        GL.glUniform2f(GL.glGetUniformLocation(self.shader_program, "u_impact_pos"), self.animator.impact_point_x, self.animator.impact_point_y)
-        GL.glUniform1f(GL.glGetUniformLocation(self.shader_program, "u_impact_count"), float(self.animator.impact_count))
-        GL.glUniform1f(GL.glGetUniformLocation(self.shader_program, "u_concussion_flash"), self.animator.concussion_flash)
-        GL.glUniform1f(GL.glGetUniformLocation(self.shader_program, "u_impact_seed"), self.animator.impact_seed)
+            GL.glActiveTexture(GL.GL_TEXTURE0)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, self.scene_texture)
+            GL.glUniform1i(GL.glGetUniformLocation(self.shader_program, "u_scene_tex"), 0)
 
-        GL.glActiveTexture(GL.GL_TEXTURE0)
-        GL.glBindTexture(GL.GL_TEXTURE_2D, self.scene_texture)
-        GL.glUniform1i(GL.glGetUniformLocation(self.shader_program, "u_scene_tex"), 0)
+            GL.glBindVertexArray(self.quad_vao)
+            GL.glDrawArrays(GL.GL_TRIANGLES, 0, 6)
+            GL.glBindVertexArray(0)
 
-        GL.glBindVertexArray(self.quad_vao)
-        GL.glDrawArrays(GL.GL_TRIANGLES, 0, 6)
-        GL.glBindVertexArray(0)
+        if self.animator.current_text:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+
+            painter.save()
+            painter.translate(self.width() / 2.0, self.height() / 2.0)
+            painter.rotate(self.animator.current_text_rotation)
+
+            font = Utils.NType(int(self.animator.current_text_size))
+            painter.setFont(font)
+            painter.setPen(QColor(255, 255, 255))
+
+            font_metrics = QFontMetrics(font)
+            text_width   = font_metrics.horizontalAdvance(self.animator.current_text)
+            text_height  = font_metrics.height()
+
+            painter.drawText(int(-text_width / 2.0), int(text_height / 4.0), self.animator.current_text)
+            painter.restore()
+            painter.end()
 
 # Window Animator
 
@@ -207,6 +229,10 @@ class WindowAnimator(QObject):
         self.impact_point_x        = 0.0
         self.impact_point_y        = 0.0
         self.impact_seed           = 42.0
+
+        self.current_text          = ""
+        self.current_text_rotation = 0.0
+        self.current_text_size     = 14.0
 
         self.collapse_duration_ms       = 5000.0
         self.collapse_start_time_sec    = 0.0
@@ -316,9 +342,9 @@ class WindowAnimator(QObject):
     def calculate_projection_transform_matrix(self) -> QMatrix4x4:
         scale_ratio = max(0.60, min(1.35, float(self.scale_handle.value)))
 
-        rotation_x = max(-35.0, min(35.0, float(self.rotation_x_handle.value)))
-        rotation_y = max(-35.0, min(35.0, float(self.rotation_y_handle.value)))
-        rotation_z = max(-30.0, min(30.0, float(self.rotation_z_handle.value)))
+        rotation_x  = max(-35.0, min(35.0, float(self.rotation_x_handle.value)))
+        rotation_y  = max(-35.0, min(35.0, float(self.rotation_y_handle.value)))
+        rotation_z  = max(-30.0, min(30.0, float(self.rotation_z_handle.value)))
 
         matrix = QMatrix4x4()
         matrix.translate(0.5, 0.5, 0.0)
@@ -375,8 +401,11 @@ class WindowAnimator(QObject):
 
         self.overlay.hide()
 
-        self.captured_pixmap     = None
-        self.static_frame_pixmap = None
+        self.captured_pixmap       = None
+        self.static_frame_pixmap   = None
+        self.current_text          = ""
+        self.current_text_rotation = 0.0
+        self.current_text_size     = 14.0
 
         LoomEngine.ui_engine.release()
 
@@ -490,6 +519,31 @@ class WindowAnimator(QObject):
         )
 
         self.overlay.update()
+
+    # Text Presentation
+
+    def display_text(
+            self,
+            text:            str,
+            text_rotation:   float,
+            text_size:       float,
+            trigger_shatter: bool = False
+        ) -> None:
+
+        if not self.is_visual_animating:
+            self.activate_visual_transformation()
+
+        self.current_text          = text
+        self.current_text_rotation = text_rotation
+        self.current_text_size     = text_size
+
+        self.overlay.update()
+
+        if trigger_shatter:
+            self.trigger_glass_shatter(
+                impact_point_x = float(self.overlay.width() / 2.0),
+                impact_point_y = float(self.overlay.height() / 2.0)
+            )
 
     # Corrupt Glitch Collapse
 
@@ -613,8 +667,6 @@ class WindowAnimator(QObject):
             callback = self.collapse_finished_callback
             self.collapse_finished_callback = None
             callback()
-
-        self.shake_timer_handle.stop()
 
     # Static Registry
 

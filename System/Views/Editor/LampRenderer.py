@@ -144,6 +144,9 @@ class LampRenderer:
                 distance_to_player
             )
 
+            if lamp.is_broken:
+                lamp.broken_elapsed_seconds += delta_time_seconds
+
             if visual_state_changed:
                 self.tubes_need_rebuild = True
 
@@ -254,6 +257,36 @@ class LampRenderer:
             numpy.multiply(self.base_lamp_color, lamp.flicker_factor, out = colors_array[lamp_index])
 
         return positions_array, colors_array, len(selected_lamps)
+
+    def get_phone_lamp_state(
+            self,
+            player_camera_position: numpy.ndarray
+        ) -> tuple[float, float, bool, float]:
+
+        nearest_lamp = None
+        nearest_distance = float("inf")
+        player_x = float(player_camera_position[0])
+        player_z = float(player_camera_position[2])
+
+        for lamp in self.lamps_list:
+            distance = math.hypot(lamp.position_x - player_x, lamp.position_z - player_z)
+            if distance < nearest_distance:
+                nearest_distance = distance
+                nearest_lamp = lamp
+
+        if nearest_lamp is None:
+            return 0.0, 1.0, False, 0.0
+
+        proximity = max(0.0, 1.0 - nearest_distance / 7.0)
+        flicker_factor = max(0.0, min(1.2, float(nearest_lamp.flicker_factor)))
+        intensity = proximity * (flicker_factor if not nearest_lamp.is_broken else 1.0)
+
+        return (
+            max(0.0, min(1.0, intensity)),
+            flicker_factor,
+            nearest_lamp.is_broken,
+            nearest_lamp.broken_elapsed_seconds
+        )
 
     def render_fixtures(self) -> None:
         if self.fixtures_mesh is not None:

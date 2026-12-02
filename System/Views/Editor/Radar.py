@@ -41,13 +41,25 @@ def render_radar_to_image(
         sprite_position:        numpy.ndarray,
         monster_active:         bool,
         monster_position:       numpy.ndarray,
-        finale_sequence_active: bool
+        finale_sequence_active: bool,
+        lamp_glyph_intensity:   float = 0.0,
+        lamp_flicker_factor:    float = 1.0,
+        lamp_broken:            bool = False,
+        lamp_broken_elapsed:    float = 0.0
     ) -> None:
 
     target_image.fill(QColor(0, 0, 0, 0))
 
     painter = QPainter(target_image)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+    glyph_intensity = max(0.0, min(1.0, lamp_glyph_intensity))
+
+    def scale_glyph_alpha(alpha: int) -> int:
+        if lamp_broken:
+            return int(alpha * (0.08 + 0.92 * (0.5 + 0.5 * math.sin(lamp_broken_elapsed * 31.0))))
+
+        return int(alpha * (0.28 + 0.72 * glyph_intensity))
 
     painter.setPen(QPen(QColor(16, 20, 18), 4))
     painter.setBrush(QBrush(QColor(28, 34, 31)))
@@ -85,8 +97,8 @@ def render_radar_to_image(
         )
     )
 
-    painter.setPen(QPen(QColor(20, 110, 40, 180), 1))
-    painter.setBrush(QBrush(QColor(8, 48, 18, 200)))
+    painter.setPen(QPen(QColor(20, 110, 40, scale_glyph_alpha(180)), 1))
+    painter.setBrush(QBrush(QColor(8, 48, 18, scale_glyph_alpha(200))))
 
     current_grid_x   = int(camera_x / cell_scale_units)
     current_grid_z   = int(camera_z / cell_scale_units)

@@ -16,8 +16,10 @@ import platform
 import subprocess
 import webbrowser
 
-from loguru    import logger
-from OpenGL    import GL
+from loguru import logger
+
+from OpenGL import GL
+
 from OpenGL.GL import shaders
 
 from PyQt6.QtCore import (
@@ -62,11 +64,10 @@ from System.Services import (
     Haptics
 )
 
-from System.Interface           import Widgets
-from System.Interface.Animation import (
-    Lifecycle,
-    LoomEngine
-)
+from System.Interface import Widgets
+
+from System.Interface.Animation import Lifecycle
+from System.Interface.Animation import LoomEngine
 
 from System.Interface.Windows import (
     ErrorWindow,
@@ -402,8 +403,6 @@ class AboutWindow(FloatingWindowGPU):
         cassette_path = Utils.get_resource_path("System/Assets/3D/Cassette.glb")
         self.load_model_data(cassette_path)
 
-    # Setup User Interface
-
     def setup_user_interface(self) -> None:
         self.about_label = Widgets.DescriptionLabel(self.about_text, 500)
         self.about_label.setProperty("paint_opacity", 1.0)
@@ -552,8 +551,6 @@ class AboutWindow(FloatingWindowGPU):
         self.content_layout.addWidget(self.status_label)
         self.content_layout.addWidget(self.pulse_status_widget)
         self.content_layout.addWidget(self.buttons_stack_wrapper)
-
-    # Animation Setup
 
     def setup_window_animations(self) -> None:
         self.transition_gate_property = LoomEngine.ui_engine.bind(
@@ -795,8 +792,6 @@ class AboutWindow(FloatingWindowGPU):
 
     def enable_about_buttons(self) -> None:
         self.about_buttons_widget.setEnabled(True)
-
-    # Model Loader
 
     def load_model_data(self, file_path: str) -> None:
         if not os.path.exists(file_path):
@@ -1049,8 +1044,6 @@ class AboutWindow(FloatingWindowGPU):
 
         self.model_batches = batches
 
-    # Fallback Mesh Generator
-
     def create_fallback_mesh(self) -> numpy.ndarray:
         half_width  = 0.50
         half_height = 0.32
@@ -1081,8 +1074,6 @@ class AboutWindow(FloatingWindowGPU):
                 vertices.extend([*position, *normal_direction, *uv_coordinates, 1.0, 0.0, 0.0, 1.0])
 
         return numpy.array(vertices, dtype = numpy.float32)
-
-    # Texture Management
 
     def upload_parsed_textures(self) -> None:
         raw_images             = self.pending_image_bytes
@@ -1162,8 +1153,6 @@ class AboutWindow(FloatingWindowGPU):
         GL.glActiveTexture(texture_unit)
         GL.glBindTexture(GL.GL_TEXTURE_2D, texture_id)
         GL.glUniform1i(has_texture_location, 1)
-
-    # OpenGL Lifecycle
 
     def initializeGL(self) -> None:
         super().initializeGL()
@@ -1357,8 +1346,6 @@ class AboutWindow(FloatingWindowGPU):
         self.doneCurrent()
         super().really_close()
 
-    # User Actions
-
     def on_credits(self) -> None:
         if self.is_closing:
             return
@@ -1474,8 +1461,6 @@ class AboutWindow(FloatingWindowGPU):
             parent = self
         ).exec()
 
-    # Update Checker Handlers
-
     def on_update_info_received(
             self,
             resource_identifier: str,
@@ -1551,8 +1536,6 @@ class AboutWindow(FloatingWindowGPU):
             "I hate my Wi - Fi"
         ).exec()
 
-    # Transition Sequences
-
     def prepare_update_view(self) -> None:
         self.update_action_button.setEnabled(True)
         self.update_cancel_button.setText("Later")
@@ -1594,21 +1577,43 @@ class AboutWindow(FloatingWindowGPU):
             offset_delay_ms:   int = 0
         ) -> None:
 
-        opacity_property.set_target(
-            value                      = 0.0,
-            duration_ms                = duration_ms,
-            delay_ms                   = opacity_delay_ms,
-            easing_function            = LoomEngine.Easing.ease_in_quad,
-            multiply_duration_by_speed = False
-        )
-        
-        offset_y_property.set_target(
-            value                      = 40.0,
-            duration_ms                = duration_ms,
-            delay_ms                   = offset_delay_ms,
-            easing_function            = LoomEngine.Easing.ease_in_quad,
-            multiply_duration_by_speed = False
-        )
+        if opacity_delay_ms > 0:
+            QTimer.singleShot(
+                opacity_delay_ms,
+                lambda: opacity_property.set_target(
+                    value                      = 0.0,
+                    duration_ms                = duration_ms,
+                    easing_function            = LoomEngine.Easing.ease_in_quad,
+                    multiply_duration_by_speed = False
+                )
+            )
+
+        else:
+            opacity_property.set_target(
+                value                      = 0.0,
+                duration_ms                = duration_ms,
+                easing_function            = LoomEngine.Easing.ease_in_quad,
+                multiply_duration_by_speed = False
+            )
+
+        if offset_delay_ms > 0:
+            QTimer.singleShot(
+                offset_delay_ms,
+                lambda: offset_y_property.set_target(
+                    value                      = 40.0,
+                    duration_ms                = duration_ms,
+                    easing_function            = LoomEngine.Easing.ease_in_quad,
+                    multiply_duration_by_speed = False
+                )
+            )
+
+        else:
+            offset_y_property.set_target(
+                value                      = 40.0,
+                duration_ms                = duration_ms,
+                easing_function            = LoomEngine.Easing.ease_in_quad,
+                multiply_duration_by_speed = False
+            )
 
     def animate_panel_in(
             self,
@@ -1686,13 +1691,25 @@ class AboutWindow(FloatingWindowGPU):
             multiply_duration_by_speed = False,
             finished                   = on_accel_finished
         )
-        self.model_smear_intensity_property.set_target(
-            value                      = 1.0,
-            duration_ms                = accel_duration_ms,
-            delay_ms                   = accel_delay_ms,
-            easing_function            = LoomEngine.Easing.ease_in_quad,
-            multiply_duration_by_speed = False
-        )
+
+        if accel_delay_ms > 0:
+            QTimer.singleShot(
+                accel_delay_ms,
+                lambda: self.model_smear_intensity_property.set_target(
+                    value                      = 1.0,
+                    duration_ms                = accel_duration_ms,
+                    easing_function            = LoomEngine.Easing.ease_in_quad,
+                    multiply_duration_by_speed = False
+                )
+            )
+
+        else:
+            self.model_smear_intensity_property.set_target(
+                value                      = 1.0,
+                duration_ms                = accel_duration_ms,
+                easing_function            = LoomEngine.Easing.ease_in_quad,
+                multiply_duration_by_speed = False
+            )
 
     def start_forward_transition_to_update(self) -> None:
         Player.ui_player.play_sound("Alerts/UpdateFound")
@@ -1717,13 +1734,24 @@ class AboutWindow(FloatingWindowGPU):
             Constants.FORWARD_DURATION_TITLE_OUT_MS
         )
 
-        self.model_scale_multiplier_property.set_target(
-            value                      = Constants.FORWARD_TARGET_SCALE,
-            duration_ms                = Constants.FORWARD_DURATION_MODEL_PULSE_MS,
-            delay_ms                   = Constants.FORWARD_DELAY_MODEL_PULSE_MS,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
-        )
+        if Constants.FORWARD_DELAY_MODEL_PULSE_MS > 0:
+            QTimer.singleShot(
+                Constants.FORWARD_DELAY_MODEL_PULSE_MS,
+                lambda: self.model_scale_multiplier_property.set_target(
+                    value                      = Constants.FORWARD_TARGET_SCALE,
+                    duration_ms                = Constants.FORWARD_DURATION_MODEL_PULSE_MS,
+                    easing_function            = LoomEngine.Easing.ease_out_cubic,
+                    multiply_duration_by_speed = False
+                )
+            )
+
+        else:
+            self.model_scale_multiplier_property.set_target(
+                value                      = Constants.FORWARD_TARGET_SCALE,
+                duration_ms                = Constants.FORWARD_DURATION_MODEL_PULSE_MS,
+                easing_function            = LoomEngine.Easing.ease_out_cubic,
+                multiply_duration_by_speed = False
+            )
 
         self.start_model_spin_sequence(
             stage_one_degrees      = float(Constants.FORWARD_SPIN_STAGE_ONE_DEGREES),
@@ -1737,13 +1765,24 @@ class AboutWindow(FloatingWindowGPU):
             is_reverse             = False
         )
 
-        self.model_iridescence_intensity_property.set_target(
-            value                      = 1.0,
-            duration_ms                = Constants.FORWARD_DURATION_IRIDESCENCE_MS,
-            delay_ms                   = Constants.FORWARD_DELAY_IRIDESCENCE_MS,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
-        )
+        if Constants.FORWARD_DELAY_IRIDESCENCE_MS > 0:
+            QTimer.singleShot(
+                Constants.FORWARD_DELAY_IRIDESCENCE_MS,
+                lambda: self.model_iridescence_intensity_property.set_target(
+                    value                      = 1.0,
+                    duration_ms                = Constants.FORWARD_DURATION_IRIDESCENCE_MS,
+                    easing_function            = LoomEngine.Easing.ease_out_cubic,
+                    multiply_duration_by_speed = False
+                )
+            )
+
+        else:
+            self.model_iridescence_intensity_property.set_target(
+                value                      = 1.0,
+                duration_ms                = Constants.FORWARD_DURATION_IRIDESCENCE_MS,
+                easing_function            = LoomEngine.Easing.ease_out_cubic,
+                multiply_duration_by_speed = False
+            )
 
         self.transition_gate_property.play_steps(
             steps    = [(Constants.FORWARD_DELAY_UPDATE_IN_MS, 1.0)],
@@ -1821,13 +1860,24 @@ class AboutWindow(FloatingWindowGPU):
             Constants.REVERSE_DURATION_TITLE_OUT_MS
         )
 
-        self.model_scale_multiplier_property.set_target(
-            value                      = 1.0,
-            duration_ms                = Constants.REVERSE_DURATION_MODEL_SCALE_MS,
-            delay_ms                   = Constants.REVERSE_DELAY_MODEL_SCALE_MS,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
-        )
+        if Constants.REVERSE_DELAY_MODEL_SCALE_MS > 0:
+            QTimer.singleShot(
+                Constants.REVERSE_DELAY_MODEL_SCALE_MS,
+                lambda: self.model_scale_multiplier_property.set_target(
+                    value                      = 1.0,
+                    duration_ms                = Constants.REVERSE_DURATION_MODEL_SCALE_MS,
+                    easing_function            = LoomEngine.Easing.ease_out_cubic,
+                    multiply_duration_by_speed = False
+                )
+            )
+
+        else:
+            self.model_scale_multiplier_property.set_target(
+                value                      = 1.0,
+                duration_ms                = Constants.REVERSE_DURATION_MODEL_SCALE_MS,
+                easing_function            = LoomEngine.Easing.ease_out_cubic,
+                multiply_duration_by_speed = False
+            )
 
         self.start_model_spin_sequence(
             stage_one_degrees      = float(Constants.REVERSE_SPIN_STAGE_ONE_DEGREES),
@@ -1841,13 +1891,24 @@ class AboutWindow(FloatingWindowGPU):
             is_reverse             = True
         )
 
-        self.model_iridescence_intensity_property.set_target(
-            value                      = 0.0,
-            duration_ms                = Constants.REVERSE_DURATION_IRIDESCENCE_MS,
-            delay_ms                   = Constants.REVERSE_DELAY_IRIDESCENCE_OUT_MS,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
-        )
+        if Constants.REVERSE_DELAY_IRIDESCENCE_OUT_MS > 0:
+            QTimer.singleShot(
+                Constants.REVERSE_DELAY_IRIDESCENCE_OUT_MS,
+                lambda: self.model_iridescence_intensity_property.set_target(
+                    value                      = 0.0,
+                    duration_ms                = Constants.REVERSE_DURATION_IRIDESCENCE_MS,
+                    easing_function            = LoomEngine.Easing.ease_out_cubic,
+                    multiply_duration_by_speed = False
+                )
+            )
+
+        else:
+            self.model_iridescence_intensity_property.set_target(
+                value                      = 0.0,
+                duration_ms                = Constants.REVERSE_DURATION_IRIDESCENCE_MS,
+                easing_function            = LoomEngine.Easing.ease_out_cubic,
+                multiply_duration_by_speed = False
+            )
 
         self.transition_gate_property.play_steps(
             steps    = [(Constants.REVERSE_DELAY_ABOUT_IN_MS, 1.0)],
@@ -1898,8 +1959,6 @@ class AboutWindow(FloatingWindowGPU):
             30.0,
             Constants.REVERSE_DURATION_BUTTONS_IN_MS
         )
-
-    # Asset Resolution
 
     def resolve_target_asset(self) -> None:
         if not self.pending_release_information:
@@ -1959,8 +2018,6 @@ class AboutWindow(FloatingWindowGPU):
                 return asset
 
         return None
-
-    # Safety And Verification
 
     def has_sufficient_disk_space(self) -> bool:
         temporary_directory   = tempfile.gettempdir()
@@ -2065,8 +2122,6 @@ class AboutWindow(FloatingWindowGPU):
 
         except OSError:
             pass
-
-    # Network Operations
 
     def start_download(self) -> None:
         if not self.download_target_url:
@@ -2281,8 +2336,6 @@ class AboutWindow(FloatingWindowGPU):
         self.update_action_button.setEnabled(True)
         self.update_cancel_button.setText("Later")
 
-    # Installation And Restart
-
     def apply_update_and_restart(self) -> None:
         if not getattr(sys, "frozen", False):
             logger.warning("Running from Python source code. Binary replacement skipped.")
@@ -2394,8 +2447,6 @@ rm -f "$0"
 
         sys.exit(0)
 
-    # Event Handlers
-
     def handle_action_clicked(self) -> None:
         if self.is_ready_to_install:
             self.apply_update_and_restart()
@@ -2436,8 +2487,6 @@ rm -f "$0"
 
     def open_github_release(self) -> None:
         webbrowser.open(self.pending_release_url)
-
-    # Text Formatting
 
     @staticmethod
     def format_changelog_text(changelog: str) -> str:
