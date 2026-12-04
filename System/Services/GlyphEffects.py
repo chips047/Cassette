@@ -169,6 +169,16 @@ def effect_to_glyph(
     settings_metadata = effect_information["settings"]
     keyword_arguments = parse_effect_arguments(configuration, settings_metadata)
 
+    if name == "Matrix Scan" and "angle" not in configuration:
+        legacy_angles = {
+            "Top to Bottom":    0,
+            "Left to Right":    90,
+            "Bottom to Top":    180,
+            "Right to Left":    270,
+            "Diagonal":         45
+        }
+        keyword_arguments["angle"] = legacy_angles.get(configuration.get("direction"), 0)
+
     events = effect_function(
         glyph,
         model,
@@ -186,7 +196,12 @@ def effect_to_glyph(
             event_segments = event.get("segments")
 
             if event_segments is not None:
-                event["segment_levels"] = [level_map.get(segment_index, 1.0) for segment_index in event_segments]
+                effect_levels = event.get("segment_levels", [])
+                event["segment_levels"] = [
+                    level_map.get(segment_index, 1.0) *
+                    (effect_levels[index] if index < len(effect_levels) else 1.0)
+                    for index, segment_index in enumerate(event_segments)
+                ]
 
             else:
                 event["segments"]       = list(active_segments)
@@ -1034,6 +1049,104 @@ def shocker_effect(
 
     return output
 
+
+def random_walk_effect(
+        glyph:     dict,
+        model:     str | None,
+        bpm:       int | float,
+        frequency: int   = 5,
+        width:     int   = 1,
+        bpm_snap:  int | float | bool = False
+    ) -> list[dict]:
+
+    if bpm_snap:
+        if bpm <= 0:
+            return []
+
+        frequency = (bpm / 60.0) * float(bpm_snap)
+
+    glyph_data      = extract_glyph_data(glyph, model)
+    target_segments = resolve_target_segments(glyph_data)
+
+    if not target_segments or frequency <= 0 or glyph_data["duration"] <= 0:
+        return []
+
+    interval_ms  = 1000.0 / frequency
+    cluster_size = max(1, min(int(width), len(target_segments)))
+    head_position = random.randrange(len(target_segments))
+    current_time  = glyph_data["start"]
+    output        = []
+
+    while current_time < glyph_data["end"] - 1e-9:
+        step_duration = min(interval_ms, glyph_data["end"] - current_time)
+        cluster_start = max(0, min(len(target_segments) - cluster_size, head_position - cluster_size // 2))
+        cluster       = target_segments[cluster_start:cluster_start + cluster_size]
+
+        output.append(
+            create_glyph_event(
+                track      = glyph_data["track"],
+                start      = current_time,
+                duration   = step_duration,
+                segments   = cluster,
+                brightness = glyph_data["brightness"]
+            )
+        )
+
+        if len(target_segments) > 1:
+            possible_steps = []
+
+            if head_position > 0:
+                possible_steps.append(-1)
+
+            if head_position < len(target_segments) - 1:
+                possible_steps.append(1)
+
+            head_position += random.choice(possible_steps)
+
+        current_time += step_duration
+
+    return output
+
+
+def binary_counter_effect(
+        glyph:      dict,
+        model:      str | None,
+        bpm:        int | float,
+        multiplier: int | float = 1
+    ) -> list[dict]:
+
+    glyph_data      = extract_glyph_data(glyph, model)
+    target_segments = resolve_target_segments(glyph_data)
+
+    if not target_segments or bpm <= 0 or multiplier <= 0 or glyph_data["duration"] <= 0:
+        return []
+
+    interval_ms  = 60000.0 / (bpm * multiplier)
+    current_time = glyph_data["start"]
+    count        = 1
+    output       = []
+
+    while current_time < glyph_data["end"] - 1e-9:
+        step_duration = min(interval_ms, glyph_data["end"] - current_time)
+        bit_values    = [(count >> bit_index) & 1 for bit_index in range(len(target_segments))]
+
+        output.append(
+            create_glyph_event(
+                track          = glyph_data["track"],
+                start          = current_time,
+                duration       = step_duration,
+                segments       = target_segments,
+                brightness     = glyph_data["brightness"],
+                segment_levels = bit_values
+            )
+        )
+
+        count        = (count + 1) % (1 << len(target_segments))
+        current_time += step_duration
+
+    return output
+
+
 # Motion Effects
 
 def calculate_tail_brightness(
@@ -1260,7 +1373,8 @@ def matrix_diamond_effect(
         model: str | None,
         bpm:   int | float,
         shape: str = "Diamond",
-        mode:  str = "Outward"
+        mode:  str = "Outward",
+        angle: int = 0
     ) -> list[dict]:
 
     glyph_data = extract_glyph_data(glyph, model)
@@ -1278,12 +1392,19 @@ def matrix_diamond_effect(
     step_interval_ms = 25.0
     current_time_ms  = start_ms
     coordinates      = device.matrix_led_coordinates
+    angle_radians    = math.radians(float(angle) % 360.0)
+    cosine           = math.cos(angle_radians)
+    sine             = math.sin(angle_radians)
+    rotated_coordinates = [
+        (point_x * cosine - point_y * sine, point_x * sine + point_y * cosine)
+        for point_x, point_y in coordinates
+    ]
 
     if shape == "Diamond":
-        metrics = [abs(point_x) + abs(point_y) for point_x, point_y in coordinates]
+        metrics = [abs(point_x) + abs(point_y) for point_x, point_y in rotated_coordinates]
 
     else:
-        metrics = [max(abs(point_x), abs(point_y)) for point_x, point_y in coordinates]
+        metrics = [max(abs(point_x), abs(point_y)) for point_x, point_y in rotated_coordinates]
 
     maximum_metric = max(metrics) if metrics else 1.0
     thickness      = 0.30
@@ -1386,7 +1507,7 @@ def matrix_scan_effect(
         glyph:      dict,
         model:      str | None,
         bpm:        int | float,
-        direction:  str = "Top to Bottom",
+        angle:      int = 0,
         line_width: int = 25
     ) -> list[dict]:
 
@@ -1405,24 +1526,13 @@ def matrix_scan_effect(
     step_interval_ms = 25.0
     current_time_ms  = start_ms
     coordinates      = device.matrix_led_coordinates
-
-    projected_positions: list[float] = []
-
-    for point_x, point_y in coordinates:
-        if direction == "Top to Bottom":
-            projected_positions.append(point_y)
-
-        elif direction == "Bottom to Top":
-            projected_positions.append(-point_y)
-
-        elif direction == "Left to Right":
-            projected_positions.append(point_x)
-
-        elif direction == "Right to Left":
-            projected_positions.append(-point_x)
-
-        else:
-            projected_positions.append((point_x + point_y) * 0.7071)
+    angle_radians = math.radians(float(angle) % 360.0)
+    direction_x   = math.sin(angle_radians)
+    direction_y   = math.cos(angle_radians)
+    projected_positions = [
+        point_x * direction_x + point_y * direction_y
+        for point_x, point_y in coordinates
+    ]
 
     min_position   = min(projected_positions)
     max_position   = max(projected_positions)
@@ -1567,6 +1677,89 @@ def matrix_noise_effect(
 
     return output_events
 
+
+def matrix_rain_effect(
+        glyph:     dict,
+        model:     str | None,
+        bpm:       int | float,
+        density:   int = 50,
+        speed:     int = 3,
+        tail:      int = 4,
+        direction: str = "Down"
+    ) -> list[dict]:
+
+    glyph_data = extract_glyph_data(glyph, model)
+    device     = Constants.DEVICES.get(model) if model else None
+
+    if not device or not device.is_matrix or glyph_data["duration"] <= 0:
+        return []
+
+    coordinates = device.matrix_led_coordinates
+    row_positions = sorted({point_y for _, point_y in coordinates})
+    columns: dict[float, list[tuple[int, int]]] = {}
+
+    for led_index, (point_x, point_y) in enumerate(coordinates):
+        row_index = row_positions.index(point_y)
+        columns.setdefault(point_x, []).append((led_index, row_index))
+
+    column_positions = sorted(columns)
+    column_count     = max(1, min(len(column_positions), round(len(column_positions) * density / 100.0)))
+    selected_columns = random.sample(column_positions, column_count)
+    row_count        = len(row_positions)
+    tail_length      = max(1, min(int(tail), row_count))
+    frame_interval   = 50.0
+    start_ms         = glyph_data["start"]
+    end_ms           = glyph_data["end"]
+    current_time_ms  = start_ms
+    brightness       = glyph_data["brightness"]
+    reverse          = direction == "Up"
+    drops = {
+        column: (
+            random.uniform(0.0, row_count),
+            random.uniform(0.65, 1.35) * max(0.1, float(speed))
+        )
+        for column in selected_columns
+    }
+    output_events = []
+
+    while current_time_ms < end_ms - 1e-9:
+        elapsed_seconds = (current_time_ms - start_ms) / 1000.0
+        lit_levels: dict[int, float] = {}
+
+        for column, (initial_head, drop_speed) in drops.items():
+            head_position = (initial_head + elapsed_seconds * drop_speed) % row_count
+
+            if reverse:
+                head_position = (row_count - head_position) % row_count
+
+            for led_index, row_index in columns[column]:
+                distance = (
+                    (row_index - head_position) % row_count
+                    if reverse
+                    else (head_position - row_index) % row_count
+                )
+
+                if distance < tail_length:
+                    lit_levels[led_index] = max(0.05, 1.0 - distance / tail_length)
+
+        if lit_levels:
+            led_indices = sorted(lit_levels)
+            output_events.append(
+                create_glyph_event(
+                    track          = glyph_data["track"],
+                    start          = current_time_ms,
+                    duration       = min(frame_interval, end_ms - current_time_ms) + 0.5,
+                    segments       = led_indices,
+                    brightness     = brightness,
+                    segment_levels = [lit_levels[index] for index in led_indices]
+                )
+            )
+
+        current_time_ms += frame_interval
+
+    return output_events
+
+
 # Matrix A-Track Effects
 
 def matrix_mirror_effect(
@@ -1622,73 +1815,6 @@ def matrix_mirror_effect(
 
     return output
 
-
-def matrix_meteor_effect(
-        glyph:      dict,
-        model:      str | None,
-        bpm:        int | float,
-        tail:       float = 24.0,
-        direction:  str   = "Down Right"
-    ) -> list[dict]:
-
-    glyph_data = extract_glyph_data(glyph, model)
-    device     = Constants.DEVICES.get(model) if model else None
-
-    if not device or not device.is_matrix or glyph_data["duration"] <= 0:
-        return []
-
-    coordinates = device.matrix_led_coordinates
-
-    if direction == "Down Left":
-        projection = [x - y for x, y in coordinates]
-
-    elif direction == "Up Right":
-        projection = [y - x for x, y in coordinates]
-
-    elif direction == "Up Left":
-        projection = [-(x + y) for x, y in coordinates]
-
-    else:
-        projection = [x + y for x, y in coordinates]
-
-    minimum      = min(projection)
-    maximum      = max(projection)
-    span         = max(1e-6, maximum - minimum)
-    tail_span    = max(0.05, min(1.0, float(tail) / 100.0)) * span
-    interval_ms  = max(40.0, glyph_data["duration"] / 10000.0)
-    output       = []
-    previous     = None
-    time_ms      = glyph_data["start"]
-
-    while time_ms < glyph_data["end"] - 1e-9:
-        progress   = ((time_ms - glyph_data["start"]) / glyph_data["duration"]) % 1.0
-        head       = minimum - tail_span + progress * (span + tail_span * 2.0)
-        lit        = [
-            index
-            for index, position in enumerate(projection)
-            if head - tail_span <= position <= head
-        ]
-        signature  = tuple(lit)
-        step       = min(interval_ms, glyph_data["end"] - time_ms)
-
-        if signature and signature == previous and output:
-            output[-1]["duration"] += step
-
-        elif signature:
-            output.append(
-                create_glyph_event(
-                    track      = glyph_data["track"],
-                    start      = time_ms,
-                    duration   = step,
-                    segments   = lit,
-                    brightness = glyph_data["brightness"]
-                )
-            )
-
-        previous = signature
-        time_ms += interval_ms
-
-    return output
 
 # Configuration and Utilities
 
@@ -2102,6 +2228,63 @@ EffectsConfig = {
         ]
     },
 
+    "Random Walk": {
+        "segmented":             True,
+        "supports_segmentation": True,
+        "function":              random_walk_effect,
+        "settings": [
+            {
+                "type":    "selector",
+                "title":   "Snap to BPM",
+                "key":     "bpm_snap",
+                "map": {
+                    "Disabled": False,
+                    "BPM x0.5": 0.5,
+                    "BPM x1":   1,
+                    "BPM x2":   2,
+                    "BPM x4":   4
+                },
+                "default": "Disabled"
+            },
+            {
+                "type":    "slider",
+                "title":   "Steps per second",
+                "key":     "frequency",
+                "min":     1,
+                "max":     20,
+                "default": 5
+            },
+            {
+                "type":    "slider",
+                "title":   "Cluster width",
+                "key":     "width",
+                "min":     1,
+                "max":     8,
+                "default": 1
+            }
+        ]
+    },
+
+    "Binary Counter": {
+        "segmented":             True,
+        "supports_segmentation": True,
+        "function":              binary_counter_effect,
+        "settings": [
+            {
+                "type":    "selector",
+                "title":   "BPM",
+                "key":     "multiplier",
+                "map": {
+                    "BPM x0.5": 0.5,
+                    "BPM x1":   1,
+                    "BPM x2":   2,
+                    "BPM x4":   4
+                },
+                "default": "BPM x1"
+            }
+        ]
+    },
+
     "Chase": {
         "segmented":             True,
         "supports_segmentation": True,
@@ -2217,36 +2400,6 @@ EffectsConfig = {
         ]
     },
 
-    "Matrix Meteor": {
-        "segmented":             True,
-        "supports_segmentation": True,
-        "matrix_only":           True,
-        "master_only":           True,
-        "function":              matrix_meteor_effect,
-        "settings": [
-            {
-                "type":    "slider",
-                "title":   "Tail Length (%)",
-                "min":     5,
-                "max":     60,
-                "key":     "tail",
-                "default": 24
-            },
-            {
-                "type":    "selector",
-                "title":   "Direction",
-                "key":     "direction",
-                "map": {
-                    "Down Right": "Down Right",
-                    "Down Left":  "Down Left",
-                    "Up Right":   "Up Right",
-                    "Up Left":    "Up Left"
-                },
-                "default": "Down Right"
-            }
-        ]
-    },
-
     "Matrix Radar": {
         "segmented":             True,
         "supports_segmentation": True,
@@ -2281,17 +2434,12 @@ EffectsConfig = {
         "function":              matrix_scan_effect,
         "settings": [
             {
-                "type":    "selector",
-                "title":   "Direction",
-                "key":     "direction",
-                "map": {
-                    "Top to Bottom": "Top to Bottom",
-                    "Bottom to Top": "Bottom to Top",
-                    "Left to Right": "Left to Right",
-                    "Right to Left": "Right to Left",
-                    "Diagonal":      "Diagonal"
-                },
-                "default": "Top to Bottom"
+                "type":    "slider",
+                "title":   "Angle",
+                "key":     "angle",
+                "min":     0,
+                "max":     359,
+                "default": 0
             },
             {
                 "type":    "slider",
@@ -2356,6 +2504,14 @@ EffectsConfig = {
                     "Inward":  "Inward"
                 },
                 "default": "Outward"
+            },
+            {
+                "type":    "slider",
+                "title":   "Angle",
+                "key":     "angle",
+                "min":     0,
+                "max":     359,
+                "default": 0
             }
         ]
     },
@@ -2423,6 +2579,49 @@ EffectsConfig = {
                     "BPM x4":   4
                 },
                 "default": "Disabled"
+            }
+        ]
+    },
+
+    "Matrix Rain": {
+        "segmented":             True,
+        "supports_segmentation": True,
+        "matrix_only":           True,
+        "function":              matrix_rain_effect,
+        "settings": [
+            {
+                "type":    "slider",
+                "title":   "Column density (%)",
+                "key":     "density",
+                "min":     10,
+                "max":     100,
+                "default": 50
+            },
+            {
+                "type":    "slider",
+                "title":   "Speed (rows/s)",
+                "key":     "speed",
+                "min":     1,
+                "max":     30,
+                "default": 3
+            },
+            {
+                "type":    "slider",
+                "title":   "Tail length (rows)",
+                "key":     "tail",
+                "min":     1,
+                "max":     10,
+                "default": 4
+            },
+            {
+                "type":    "selector",
+                "title":   "Direction",
+                "key":     "direction",
+                "map": {
+                    "Down": "Down",
+                    "Up":   "Up"
+                },
+                "default": "Down"
             }
         ]
     }

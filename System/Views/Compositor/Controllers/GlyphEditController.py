@@ -535,13 +535,7 @@ class GlyphEditController(QObject):
 
             self.elements_changed.emit()
             self.glyph_property_changed.emit("segments")
-
-            Player.ui_player.play_sound(
-                name        = "Alerts/Clicks/Toggle1",
-                speed       = 0.85,
-                setting_key = "other_glyph_sounds"
-            )
-
+        
         finally:
             self.composition.stop_batching()
 
