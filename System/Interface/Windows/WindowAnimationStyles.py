@@ -26,7 +26,7 @@ def play_sound_choice(
     resolved = resolved[0] if isinstance(resolved, list) else resolved
 
     Player.ui_player.play_sound(
-        resolved,
+        name        = resolved,
         setting_key = setting_key,
         speed       = speed
     )
@@ -92,10 +92,10 @@ class WindowAnimationStyle:
     def load(cls, name: str) -> dict:
         if name == "disabled":
             return {
-                "title": "Disabled",
-                "sounds": {},
-                "open": {},
-                "close": {},
+                "title":   "Disabled",
+                "sounds":  {},
+                "open":    {},
+                "close":   {},
                 "disturb": {}
             }
 
@@ -142,7 +142,12 @@ class WindowAnimationStyle:
             self.play_schedule(owner, name, resolver.resolve_schedule(schedule))
 
         for name, curve in stage_data.get("curves", {}).items():
-            self.play_curve(owner, name, curve, resolver)
+            self.play_curve(
+                owner,
+                name,
+                curve,
+                resolver
+            )
 
         after_ms = stage_data.get("close_after_ms")
 
@@ -151,7 +156,7 @@ class WindowAnimationStyle:
 
     @classmethod
     def get_available_styles(cls) -> dict[str, str]:
-        styles: dict[str, str] = {}
+        styles = {}
 
         if not cls.styles_directory.is_dir():
             return styles

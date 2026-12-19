@@ -12,7 +12,7 @@ from PyQt6.QtCore import (
     QTimer
 )
 
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets  import QApplication
 
 from System.Common    import Constants
 from System.Services  import Player
@@ -73,7 +73,7 @@ def not_done_action(window: QuitWindow) -> int:
     ok_button.start_glitch()
 
     ok_button.setText("No")
-    window.phrase_label.setText("Did I say we are done?")
+    window.phrase_label.setText("*/Did I say we are done?/*")
     window.title_label.setText("No")
     window.get_cancel_button().setText("No")
 
@@ -97,7 +97,12 @@ def terminal_action(window: QuitWindow) -> int:
     if quit_button:
         quit_button.setText("Flatline...")
 
-    window.player.set_passes([200], q = 2.0, mix = 1.0, duration_ms = 1000)
+    window.player.set_passes(
+        [200],
+        q           = 2.0,
+        mix         = 1.0,
+        duration_ms = 1000
+    )
 
     return 1200
 
@@ -361,8 +366,19 @@ class QuitWindow(FloatingWindowGPU):
             self.get_cancel_button().hide()
             self.get_ok_button().hide()
 
-            self.set_rect_color(0.04, 0.04, 0.06, 0.9)
-            self.set_border_color(0.09, 0.09, 0.13, 0.4)
+            self.set_rect_color(
+                0.04,
+                0.04,
+                0.06,
+                0.9
+            )
+
+            self.set_border_color(
+                0.09,
+                0.09,
+                0.13,
+                0.4
+            )
 
         elif self.is_angry:
             self.title_label.setText("WHY?")
@@ -381,11 +397,27 @@ class QuitWindow(FloatingWindowGPU):
             self.get_cancel_button().hide()
             self.get_ok_button().hide()
 
-            self.set_rect_color(0.18, 0.13, 0.22, 1.0)
-            self.set_border_color(0.35, 0.20, 0.40, 1.0)
+            self.set_rect_color(
+                0.18,
+                0.13,
+                0.22,
+                1.0
+            )
+
+            self.set_border_color(
+                0.35,
+                0.20,
+                0.40,
+                1.0
+            )
 
             self.player.set_speed(0.35, duration_ms = 700)
-            self.player.set_passes([140], q = 3.5, mix = 1.0, duration_ms = 700)
+            self.player.set_passes(
+                [140],
+                q           = 3.5,
+                mix         = 1.0,
+                duration_ms = 700
+            )
 
         else:
             self.player.set_passes([random.randint(100, 3000)], duration_ms = 500)
@@ -443,7 +475,7 @@ class QuitWindow(FloatingWindowGPU):
 
     def handle_angry_attempt(self) -> None:
         Player.ui_player.play_sound(
-            ".vault/NOK/Scratch",
+            name   = ".vault/NOK/Scratch",
             speed  = max(0.35, 1.0 - (0.06 * self.angry_attempts)),
             volume = min(1.0, 0.75 + (0.03 * self.angry_attempts))
         )
@@ -462,13 +494,31 @@ class QuitWindow(FloatingWindowGPU):
         border_green = (0.20 * (1.0 - progress)) + (0.08 * progress)
         border_blue  = (0.40 * (1.0 - progress)) + (0.18 * progress)
 
-        self.set_rect_color(rect_red, rect_green, rect_blue, 1.0, duration_ms = 240)
-        self.set_border_color(border_red, border_green, border_blue, 1.0, duration_ms = 240)
+        self.set_rect_color(
+            rect_red,
+            rect_green,
+            rect_blue,
+            1.0,
+            duration_ms = 240
+        )
+
+        self.set_border_color(
+            border_red,
+            border_green,
+            border_blue,
+            1.0,
+            duration_ms = 240
+        )
 
         target_cutoff = max(45, 140 - (self.angry_attempts * 10))
         target_q      = 3.5 + (self.angry_attempts * 0.5)
 
-        self.player.set_passes([target_cutoff], q = target_q, mix = 1.0, duration_ms = 250)
+        self.player.set_passes(
+            [target_cutoff],
+            q           = target_q,
+            mix         = 1.0,
+            duration_ms = 250
+        )
 
         stage_index    = min(self.angry_attempts - 1, len(PAIN_STAGES) - 1)
         title, phrases = PAIN_STAGES[stage_index]
@@ -530,7 +580,13 @@ class QuitWindow(FloatingWindowGPU):
             text:  str
         ) -> None:
 
-        window = ErrorWindow(title, text, title, dialog = False)
+        window = ErrorWindow(
+            title,
+            text,
+            title,
+            dialog = False
+        )
+        
         self.error_windows.append(window)
         window.show()
 
@@ -550,7 +606,12 @@ class QuitWindow(FloatingWindowGPU):
         Player.ui_player.play_sound(".vault/NOK/Cut6", speed = 1.0)
 
         self.player.set_speed(0.01, duration_ms = 3600)
-        self.player.set_passes([40], q = 1.0, mix = 1.0, duration_ms = 3200)
+        self.player.set_passes(
+            [40],
+            q           = 1.0,
+            mix         = 1.0,
+            duration_ms = 3200
+        )
 
         self.title_label.setText("near")
 

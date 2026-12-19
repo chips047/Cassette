@@ -12,7 +12,7 @@ from . import WorldBuilder
 # Base Scenario
 
 class FateScenario:
-    name: str = "BASE"
+    name = "BASE"
 
     def setup_world(self, simulation_widget: object) -> None:
         pass
@@ -31,7 +31,7 @@ class FateScenario:
 # Specific Fate Scenarios
 
 class StandardFate(FateScenario):
-    name: str = "STANDARD"
+    name = "STANDARD"
 
     def update(
             self,
@@ -42,9 +42,9 @@ class StandardFate(FateScenario):
         if not simulation_widget.solution_path_points:
             return
 
-        terminal_point        = simulation_widget.solution_path_points[-1]
-        cell_scale            = simulation_widget.cell_scale_units
-        distance_to_finish    = math.hypot(
+        terminal_point     = simulation_widget.solution_path_points[-1]
+        cell_scale         = simulation_widget.cell_scale_units
+        distance_to_finish = math.hypot(
             simulation_widget.camera_position[0] - (terminal_point[0] + 0.5) * cell_scale,
             simulation_widget.camera_position[2] - (terminal_point[1] + 0.5) * cell_scale
         )
@@ -58,11 +58,14 @@ class StandardFate(FateScenario):
 
         if has_reached_threshold and not simulation_widget.finale_sequence_active:
             simulation_widget.finale_sequence_active = True
+            
             audio_pan = simulation_widget.calculate_audio_pan(
                 float(simulation_widget.corridor_entrance_position[0]),
                 float(simulation_widget.corridor_entrance_position[2])
             )
+            
             Player.ui_player.play_sound(".vault/Anomaly/SparkPop", pan = audio_pan)
+            
             simulation_widget.display_message(Constants.FATE_TEXTS["standard_warning"])
 
             simulation_widget.monster_entity_position    = numpy.copy(simulation_widget.corridor_entrance_position)
@@ -117,11 +120,10 @@ class StandardFate(FateScenario):
             simulation_widget.reality_tear_ratio     = 1.0
 
         if distance_to_monster <= 0.88 or simulation_widget.jumpscare_blood_factor >= 0.96:
-            simulation_widget.finalize_easter_egg_termination(Constants.FATE_TEXTS["standard_caught"])
-
+            simulation_widget.finalize_ee_termination(Constants.FATE_TEXTS["standard_caught"])
 
 class BurnoutFate(FateScenario):
-    name: str = "BURNOUT"
+    name = "BURNOUT"
 
     def setup_world(self, simulation_widget: object) -> None:
         dimension  = simulation_widget.maze_dimension
@@ -129,10 +131,12 @@ class BurnoutFate(FateScenario):
 
         minimum_bound = 12
         maximum_bound = 32
+
         simulation_widget.world_grid_array[minimum_bound:maximum_bound, minimum_bound:maximum_bound] = 0
 
         coordinate_x = 22
         coordinate_z = 22
+        
         simulation_widget.camera_position       = numpy.array([(coordinate_x + 0.5) * scale_unit, 1.4, (coordinate_z + 0.5) * scale_unit], dtype = numpy.float32)
         simulation_widget.device_world_position = numpy.array([(coordinate_x + 0.5) * scale_unit, 0.2, (coordinate_z + 1.4) * scale_unit], dtype = numpy.float32)
 
@@ -166,18 +170,17 @@ class BurnoutFate(FateScenario):
             simulation_widget.display_message(Constants.FATE_TEXTS["burnout_lay_down"])
 
         if simulation_widget.finale_timer_seconds >= 8.5:
-            simulation_widget.finalize_easter_egg_termination(Constants.FATE_TEXTS["burnout_termination"])
+            simulation_widget.finalize_ee_termination(Constants.FATE_TEXTS["burnout_termination"])
 
     def get_radar_status_text(self, simulation_widget: object) -> str:
         return Constants.FATE_TEXTS["burnout_no_exit"]
 
-
 class GravityFate(FateScenario):
-    name: str = "GRAVITY"
+    name = "GRAVITY"
 
     def __init__(self) -> None:
-        self.destruction_started: bool  = False
-        self.destruction_timer:   float = 0.0
+        self.destruction_started = False
+        self.destruction_timer   = 0.0
 
     def setup_world(self, simulation_widget: object) -> None:
         simulation_widget.gravity_tilt = 10.0
@@ -227,12 +230,26 @@ class GravityFate(FateScenario):
 
         candidate_slide_x = simulation_widget.camera_position[0] + sliding_step_vector[0]
 
-        if not WorldBuilder.check_tile_collision(candidate_slide_x, simulation_widget.camera_position[2], 0.35, simulation_widget.world_grid_array, simulation_widget.cell_scale_units, simulation_widget.maze_dimension):
+        if not WorldBuilder.check_tile_collision(
+            candidate_slide_x,
+            simulation_widget.camera_position[2],
+            0.35,
+            simulation_widget.world_grid_array,
+            simulation_widget.cell_scale_units,
+            simulation_widget.maze_dimension
+        ):
             simulation_widget.camera_position[0] = candidate_slide_x
 
         candidate_slide_z = simulation_widget.camera_position[2] + sliding_step_vector[2]
 
-        if not WorldBuilder.check_tile_collision(simulation_widget.camera_position[0], candidate_slide_z, 0.35, simulation_widget.world_grid_array, simulation_widget.cell_scale_units, simulation_widget.maze_dimension):
+        if not WorldBuilder.check_tile_collision(
+            simulation_widget.camera_position[0],
+            candidate_slide_z,
+            0.35,
+            simulation_widget.world_grid_array,
+            simulation_widget.cell_scale_units,
+            simulation_widget.maze_dimension
+        ):
             simulation_widget.camera_position[2] = candidate_slide_z
 
         if path_progress >= 0.5:
@@ -277,7 +294,12 @@ class GravityFate(FateScenario):
                         target_wall_x * simulation_widget.cell_scale_units,
                         target_wall_z * simulation_widget.cell_scale_units
                     )
-                    Player.ui_player.play_sound(".vault/Anomaly/SparkPop", volume = 0.65, pan = destruction_pan)
+                    
+                    Player.ui_player.play_sound(
+                        name        = ".vault/Anomaly/SparkPop",
+                        volume      = 0.65,
+                        pan         = destruction_pan
+                    )
 
                     for lamp in simulation_widget.lamp_renderer.lamps_list:
                         if not lamp.is_broken:
@@ -306,6 +328,7 @@ class GravityFate(FateScenario):
         if has_reached_abyss and not simulation_widget.finale_sequence_active:
             simulation_widget.finale_sequence_active = True
             simulation_widget.display_message(Constants.FATE_TEXTS["gravity_zero"])
+            
             Player.ui_player.play_sound(".vault/Anomaly/PaintingCrash", volume = 1.0)
             Player.ui_player.play_sound(".vault/Anomaly/SparkPop", volume = 0.9)
 
@@ -326,7 +349,7 @@ class GravityFate(FateScenario):
         simulation_widget.gravity_tilt         += delta_time_seconds * 28.0
 
         if simulation_widget.finale_timer_seconds >= 4.5:
-            simulation_widget.finalize_easter_egg_termination(Constants.FATE_TEXTS["gravity_termination"])
+            simulation_widget.finalize_ee_termination(Constants.FATE_TEXTS["gravity_termination"])
 
     def get_radar_status_text(self, simulation_widget: object) -> str:
         if simulation_widget.finale_sequence_active:
@@ -343,6 +366,7 @@ class GravityFate(FateScenario):
 
         if path_progress >= 0.5:
             decay_percentage = int((path_progress - 0.5) * 200.0)
+            
             return Constants.FATE_TEXTS["gravity_decay_status"].format(
                 decay = decay_percentage,
                 tilt  = current_tilt_degrees
@@ -350,9 +374,8 @@ class GravityFate(FateScenario):
 
         return Constants.FATE_TEXTS["gravity_tilt_status"].format(tilt = current_tilt_degrees)
 
-
 class RadarGlitchFate(FateScenario):
-    name: str = "RADAR_GLITCH"
+    name = "RADAR_GLITCH"
 
     def setup_world(self, simulation_widget: object) -> None:
         chosen_point                              = simulation_widget.choose_random_floor_coordinate(10.0)
@@ -373,7 +396,7 @@ class RadarGlitchFate(FateScenario):
             simulation_widget.cut_to_black_factor   = min(1.0, simulation_widget.finale_timer_seconds / 4.0)
 
             if simulation_widget.finale_timer_seconds >= 4.0:
-                simulation_widget.finalize_easter_egg_termination(Constants.FATE_TEXTS["radar_glitch_termination"])
+                simulation_widget.finalize_ee_termination(Constants.FATE_TEXTS["radar_glitch_termination"])
 
             return
 
@@ -388,9 +411,8 @@ class RadarGlitchFate(FateScenario):
 
             if simulation_widget.radar_chase_count < 4:
                 next_signal_number = simulation_widget.radar_chase_count + 1
-                simulation_widget.display_message(
-                    Constants.FATE_TEXTS["radar_bounce"].format(number = next_signal_number)
-                )
+                simulation_widget.display_message(Constants.FATE_TEXTS["radar_bounce"].format(number = next_signal_number))
+                
                 new_floor_coordinate                      = simulation_widget.choose_random_floor_coordinate(10.0)
                 simulation_widget.bogus_waypoint_position = numpy.array(new_floor_coordinate, dtype = numpy.float32)
 
@@ -404,11 +426,11 @@ class RadarGlitchFate(FateScenario):
 
         titles  = Constants.RADAR_GLITCH_STATUS_TITLES
         current = titles[int(simulation_widget.elapsed_time_seconds * 2.0) % len(titles)]
-        return f"{current} #{simulation_widget.radar_chase_count + 1}"
-
+        
+        return f"{current} {simulation_widget.radar_chase_count + 1}"
 
 class SilentHelpFate(FateScenario):
-    name: str = "SILENT_HELP"
+    name = "SILENT_HELP"
 
     def update(
             self,
@@ -475,11 +497,11 @@ class SilentHelpFate(FateScenario):
         simulation_widget.cut_to_black_factor   = min(1.0, simulation_widget.finale_timer_seconds / 4.0)
 
         if simulation_widget.finale_timer_seconds >= 4.0:
-            simulation_widget.finalize_easter_egg_termination(Constants.FATE_TEXTS["silent_help"])
+            simulation_widget.finalize_ee_termination(Constants.FATE_TEXTS["silent_help"])
 
 # Registry
 
-AVAILABLE_FATE_REGISTRY: dict[str, type[FateScenario]] = {
+AVAILABLE_FATE_REGISTRY = {
     "SILENT_HELP":  SilentHelpFate,
     "RADAR_GLITCH": RadarGlitchFate,
     "STANDARD":     StandardFate,

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Callable
-
 from loguru import logger
 
 from PyQt6.QtCore import QSettings
@@ -18,18 +16,34 @@ from System.Common import (
     Constants
 )
 
-from System.Interface import Widgets
-
 from System.Interface.Animation import (
     Lifecycle,
     LoomEngine
 )
 
+from System.Interface         import Widgets
 from System.Interface.Windows import FloatingWindowGPU
 
 # Settings Widget Registry
 
-SETTING_WIDGET_REGISTRY: dict[str, tuple[Callable[[object, dict[str, object]], QWidget], Callable[[QWidget], object]]] = {
+def resolve_slider_value(value: object, configuration: dict[str, object]) -> int:
+    if value is None or str(value) == "":
+        return int(configuration["default"])
+
+    if isinstance(value, bool):
+        return int(configuration["default"]) if value else int(configuration["min"])
+
+    lowered = str(value).strip().lower()
+
+    if lowered == "true":
+        return int(configuration["default"])
+
+    if lowered == "false":
+        return int(configuration["min"])
+
+    return int(value)
+
+SETTING_WIDGET_REGISTRY = {
     "checkbox": (
         lambda value, configuration: Widgets.CheckboxWithLabel(
             title       = str(configuration["title"]),
@@ -44,7 +58,9 @@ SETTING_WIDGET_REGISTRY: dict[str, tuple[Callable[[object, dict[str, object]], Q
             description   = str(configuration["title"]),
             minimum_value = int(configuration["min"]),
             maximum_value = int(configuration["max"]),
-            default_value = int(configuration["default"]) if value is None or str(value) == "" else int(value)
+            default_value = resolve_slider_value(value, configuration),
+            step          = int(configuration.get("step", 1)),
+            unit          = str(configuration.get("unit", ""))
         ),
         lambda widget: widget.value()
     ),
@@ -84,6 +100,7 @@ class AnimatedPageTrack(Lifecycle.LoomAnimationMixin, QWidget):
 
         self.canvas             = QWidget(self)
         self.pages              = []
+        self.animated_controls  = {}
         self.current_page_index = 0
         self.page_width_px      = 0
         self.page_height_px     = 360
@@ -108,6 +125,15 @@ class AnimatedPageTrack(Lifecycle.LoomAnimationMixin, QWidget):
 
     # Navigation
 
+    def replay_page_animations(self, page_widget: QWidget) -> None:
+        controls = self.animated_controls.get(id(page_widget))
+
+        if controls is None:
+            controls = page_widget.findChildren((Widgets.SliderWithLabel, Widgets.Selector, Widgets.SelectorWithLabel))
+
+        for control in controls:
+            control.play_show_animation()
+
     def slide_to_index(self, target_index: int) -> None:
         if target_index == self.current_page_index:
             return
@@ -118,14 +144,13 @@ class AnimatedPageTrack(Lifecycle.LoomAnimationMixin, QWidget):
         self.current_page_index = target_index
         target_x_px             = float(target_index * self.page_width_px)
 
-        if not Constants.current_settings.get("floating_window_animations", True):
-            self.scroll_handle.set_base(target_x_px)
-            self.canvas.move(-int(round(target_x_px)), 0)
-            return
+        if self.isVisible():
+            self.replay_page_animations(self.pages[target_index])
 
         if not self.isVisible() or self.page_width_px <= 0:
             self.scroll_handle.set_base(target_x_px)
             self.canvas.move(-int(round(target_x_px)), 0)
+            
             return
 
         self.scroll_handle.set_target(
@@ -144,6 +169,14 @@ class AnimatedPageTrack(Lifecycle.LoomAnimationMixin, QWidget):
         page_widget.show()
 
         self.pages.append(page_widget)
+        self.animated_controls[id(page_widget)] = page_widget.findChildren(
+            (
+                Widgets.SliderWithLabel,
+                Widgets.Selector,
+                Widgets.SelectorWithLabel
+            )
+        )
+
         self.update_canvas_geometry()
     
     def set_page_width(self, width_px: int) -> None:
@@ -153,6 +186,7 @@ class AnimatedPageTrack(Lifecycle.LoomAnimationMixin, QWidget):
         self.update_canvas_geometry()
 
         current_x_px = float(self.current_page_index * self.page_width_px)
+        
         self.scroll_handle.set_base(current_x_px)
         self.canvas.move(-int(round(current_x_px)), 0)
 

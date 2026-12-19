@@ -7,6 +7,8 @@ import string
 import webbrowser
 
 from PyQt6.QtGui import (
+    QColor,
+    QPalette,
     QMoveEvent,
     QFocusEvent,
     QFontMetrics,
@@ -28,15 +30,13 @@ from PyQt6.QtWidgets import (
 )
 
 from System.Common import (
-    Dev,
     Utils,
     Styles,
     Constants
 )
 
-from System.Services import Player
-
 from System.Interface.Timing import Timer
+from System.Services         import Player
 
 from System.Interface.Animation import (
     Lifecycle,
@@ -47,13 +47,9 @@ from System.Interface.Animation.WindowAnimator import WindowAnimator
 
 # Textbox
 
-@Dev.track_ram
 class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
-    safeTextChanged: pyqtSignal = pyqtSignal(str)
-    glitchStarted:   pyqtSignal = pyqtSignal()
-
-    glitch_step_count: int = 7
-    glitch_step_ms:    int = 36
+    safeTextChanged = pyqtSignal(str)
+    glitchStarted   = pyqtSignal()
 
     def __init__(
             self,
@@ -81,30 +77,40 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
         self.is_glitching        = False
         self.is_wiggling         = False
 
-        self.layout_position = QPoint()
-        self.current_offset  = QPoint()
+        self.layout_position     = QPoint()
+        self.current_offset      = QPoint()
 
         if placeholder:
             self.setPlaceholderText(placeholder)
 
+        self.selection_base_color = QColor(Styles.Colors.NothingAccent)
+        self.selection_peak_color = QColor(255, 80, 90)
+        self.selection_text_color = QColor(255, 255, 255)
+
         self.setFont(Utils.NType(11))
         self.setMinimumHeight(Styles.Metrics.ElementHeight)
         self.setStyleSheet(Styles.Controls.FloatingTextBox)
+        self.apply_selection_color(self.selection_base_color)
         self.setAcceptDrops(False)
 
         self.textChanged.connect(self.schedule_input_animation)
         self.textChanged.connect(self.safe_emit)
+        self.selectionChanged.connect(self.on_selection_changed)
+
+        Player.bpm_informer.beat_4.connect(self.on_bpm_beat)
+        self.destroyed.connect(self.cleanup_bpm_connection)
 
         self.setup_animations()
 
-        self.original_text  = super().text()
-        self.error_messages = ["FATALERROR", "SYSTEM_FAILURE", "CRITICAL_MISS", "NULL_POINTER", "VOID_DATA"]
+        self.original_text = super().text()
 
     # Setup
 
-    def setup_animations(self) -> None:
-        self.animations_enabled = Constants.current_settings["textbox_animations"]
+    @staticmethod
+    def textbox_animation_dosage() -> int:
+        return Constants.current_settings.get("textbox_animations", 10)
 
+    def setup_animations(self) -> None:
         self.position_handle = LoomEngine.ui_engine.bind(
             owner      = self,
             name       = "position",
@@ -119,6 +125,14 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
             base_value = "",
             mix_mode   = LoomEngine.MixMode.REPLACE,
             on_change  = self.on_glitch_text_changed
+        )
+
+        self.selection_color_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "selection_color",
+            base_value = self.selection_base_color,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_selection_color_changed
         )
 
     # Screen Helpers
@@ -144,7 +158,6 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
 
     def get_cursor_global_position(self) -> QPoint:
         cursor_center = self.cursorRect().center()
-
         return self.mapToGlobal(cursor_center)
 
     # Event Handlers
@@ -171,6 +184,9 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
         if self.input_type == ":time":
             self.normalize_time_display()
 
+        self.selection_color_handle.stop(tag = "selection_pulse")
+        self.apply_selection_color(self.selection_base_color)
+
         super().focusOutEvent(event)
 
     def on_position_changed(self, offset: QPoint) -> None:
@@ -183,6 +199,81 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
 
     def on_glitch_text_changed(self, text: str) -> None:
         super().setText(text)
+
+    def on_selection_color_changed(self, color: QColor) -> None:
+        self.apply_selection_color(color)
+
+    def apply_selection_color(self, color: QColor) -> None:
+        palette = self.palette()
+
+        palette.setColor(QPalette.ColorRole.Highlight, color)
+        palette.setColor(QPalette.ColorRole.HighlightedText, self.selection_text_color)
+
+        self.setPalette(palette)
+
+    def cleanup_bpm_connection(self) -> None:
+        try:
+            Player.bpm_informer.beat_4.disconnect(self.on_bpm_beat)
+
+        except (TypeError, RuntimeError):
+            pass
+
+    def trigger_selection_pulse(self) -> None:
+        dosage = self.textbox_animation_dosage()
+
+        if dosage <= 0:
+            return
+
+        interval_ms = Player.bpm_informer.get_interval(4)
+
+        if dosage >= 15:
+            peak_color = QColor(255, 105, 115)
+
+        elif dosage >= 10:
+            peak_color = self.selection_peak_color
+
+        else:
+            peak_color = self.selection_base_color.lighter(120)
+
+        self.selection_color_handle.play_curve(
+            keyframes                  = [
+                (0.0, peak_color),
+                (1.0, self.selection_base_color)
+            ],
+            duration_ms                = max(1, interval_ms),
+            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            multiply_duration_by_speed = False,
+            tag                        = "selection_pulse"
+        )
+
+    def on_selection_changed(self) -> None:
+        if not self.hasSelectedText():
+            self.selection_color_handle.stop(tag = "selection_pulse")
+            self.apply_selection_color(self.selection_base_color)
+            return
+
+        if not Constants.current_settings.get("bpm_animations", True):
+            return
+
+        if not Player.player.is_playing and not Player.bpm_informer.timer.isActive():
+            return
+
+        self.trigger_selection_pulse()
+
+    def on_bpm_beat(self) -> None:
+        if not self.isVisible():
+            return
+
+        if not Constants.current_settings.get("bpm_animations", True):
+            return
+
+        if not self.hasSelectedText():
+            return
+
+        if not Player.player.is_playing and not Player.bpm_informer.timer.isActive():
+            return
+
+        self.trigger_selection_pulse()
 
     def keyPressEvent(self, event: QEvent) -> None:
         key           = event.key()
@@ -240,7 +331,8 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
         ) -> bool:
 
         is_arrow    = key in (Qt.Key.Key_Left, Qt.Key.Key_Right)
-        can_animate = self.animations_enabled and not self.arrow_pressed and current_text
+        dosage      = self.textbox_animation_dosage()
+        can_animate = dosage >= 10 and not self.arrow_pressed and current_text
 
         if is_arrow and can_animate:
             direction       = -1 if key == Qt.Key.Key_Left else 1
@@ -249,15 +341,16 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
             cursor_position = self.get_cursor_global_position()
 
             Player.ui_player.play_sound(
-                "Controls/Textbox/CursorMove",
+                name        = "Controls/Textbox/CursorMove",
                 speed       = tone,
                 setting_key = "textbox_sounds",
                 pan         = self.calculate_screen_pan(cursor_position)
             )
 
+            offset_px            = 11 if dosage >= 15 else 6
             self.arrow_pressed   = True
             self.arrow_direction = direction
-            self.animate_arrow_hold(6 * direction)
+            self.animate_arrow_hold(offset_px * direction)
 
         return is_arrow
 
@@ -286,11 +379,12 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
 
     def start_shake_animation(self) -> None:
         self.is_key_pressed = True
+        dosage              = self.textbox_animation_dosage()
 
-        if not self.animations_enabled:
+        if dosage < 10:
             return
 
-        self.animate_to_random_position()
+        self.animate_to_random_position(dosage)
 
     def keyReleaseEvent(self, event: QEvent) -> None:
         super().keyReleaseEvent(event)
@@ -304,15 +398,16 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
             self.animate_return_from_arrow()
 
         self.is_key_pressed = False
+        dosage              = self.textbox_animation_dosage()
 
-        if not self.animations_enabled:
-            return
+        if dosage >= 10 and not self.is_glitching:
+            easing      = LoomEngine.Easing.ease_out_elastic if dosage >= 15 else LoomEngine.Easing.ease_out_quad
+            duration_ms = 340 if dosage >= 15 else 250
 
-        if Constants.current_settings["textbox_animations"] and not self.is_glitching:
             self.position_handle.set_target(
                 value                      = QPoint(0, 0),
-                duration_ms                = 250,
-                easing_function            = LoomEngine.Easing.ease_out_quad,
+                duration_ms                = duration_ms,
+                easing_function            = easing,
                 multiply_duration_by_speed = False
             )
 
@@ -537,35 +632,51 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
 
         return True
 
+    def calculate_input_tone(self) -> float:
+        if not self.max_length or self.max_length <= 10:
+            return 1.0
+
+        current_length = len(self.raw_text())
+        threshold      = self.max_length * 0.8
+
+        if current_length <= threshold:
+            return 1.0
+
+        progress = min(1.0, (current_length - threshold) / (self.max_length - threshold))
+
+        return 1.0 + progress * 0.2
+
     def schedule_input_animation(self) -> None:
-        text = str(self.text())
-        tone = 1.0
-
-        if text and self.max_length:
-            remaining_characters = self.max_length - len(text)
-
-            if remaining_characters == 2:
-                tone = 1.1
-
-            elif remaining_characters <= 1:
-                tone = 1.2
-
+        tone                   = self.calculate_input_tone()
         cursor_global_position = self.get_cursor_global_position()
         current_pan            = self.calculate_screen_pan(cursor_global_position)
 
         Player.ui_player.play_sound(
-            "Controls/Textbox/Symbol",
+            name        = "Controls/Textbox/Symbol",
             speed       = tone,
             setting_key = "textbox_sounds",
             volume      = 0.6,
             pan         = current_pan
         )
 
-        if not self.animations_enabled:
+        dosage = self.textbox_animation_dosage()
+
+        if dosage <= 0:
+            return
+
+        if dosage <= 5:
+            self.position_handle.set_base(QPoint(-2, -2))
+            self.position_handle.set_target(
+                value                      = QPoint(0, 0),
+                duration_ms                = 140,
+                easing_function            = LoomEngine.Easing.ease_out_cubic,
+                multiply_duration_by_speed = False
+            )
+
             return
 
         if self.is_wiggling:
-            shake_radius = 4
+            shake_radius = 7 if dosage >= 15 else 4
             delta_x      = random.randint(-shake_radius, shake_radius)
             delta_y      = random.randint(-shake_radius, shake_radius)
             target_pos   = QPoint(delta_x, delta_y)
@@ -573,11 +684,15 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
         else:
             target_pos = QPoint(0, 0)
 
-        self.position_handle.set_base(target_pos + QPoint(-5, -5))
+        kick_offset = QPoint(-9, -9) if dosage >= 15 else QPoint(-5, -5)
+        easing      = LoomEngine.Easing.ease_out_elastic if dosage >= 15 else LoomEngine.Easing.ease_out_expo
+        duration_ms = 340 if dosage >= 15 else 250
+
+        self.position_handle.set_base(target_pos + kick_offset)
         self.position_handle.set_target(
             value                      = target_pos,
-            duration_ms                = 250,
-            easing_function            = LoomEngine.Easing.ease_out_expo,
+            duration_ms                = duration_ms,
+            easing_function            = easing,
             multiply_duration_by_speed = False
         )
 
@@ -600,12 +715,25 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
             cursor_position = self.get_cursor_global_position()
 
             Player.ui_player.play_sound(
-                "Alerts/Refuse",
+                name        = "Alerts/Refuse",
                 setting_key = "textbox_sounds",
                 pan         = self.calculate_screen_pan(cursor_position)
             )
 
-        if not Constants.current_settings["textbox_animations"]:
+        dosage = self.textbox_animation_dosage()
+
+        if dosage <= 0:
+            return
+
+        if dosage <= 5:
+            self.position_handle.set_base(QPoint(-3, 0))
+            self.position_handle.set_target(
+                value                      = QPoint(0, 0),
+                duration_ms                = 180,
+                easing_function            = LoomEngine.Easing.ease_out_cubic,
+                multiply_duration_by_speed = False
+            )
+
             return
 
         if self.is_glitching:
@@ -614,7 +742,7 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
         self.is_glitching  = True
         self.animating     = True
         self.original_text = super().text()
-        self.is_wiggling   = wiggle
+        self.is_wiggling   = wiggle or dosage >= 15
 
         frames = self.build_glitch_frames(duration_ms, interval_ms)
 
@@ -628,7 +756,7 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
         character_width = font_metrics.horizontalAdvance("W")
 
         count       = self.width() // character_width
-        message     = random.choice(self.error_messages)
+        message     = random.choice(Constants.EMPTY_MESSAGES)
         full_string = (message * (count // len(message) + 1))[:count]
 
         return full_string
@@ -665,11 +793,13 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
             if non_whitespace_indices:
                 target_index                   = random.choice(non_whitespace_indices)
                 forbidden_character            = previous_text[target_index] if target_index < len(previous_text) else ""
+                
                 replacement_pool               = [
                     character
                     for character in characters
                     if character != forbidden_character
                 ]
+                
                 noisy_characters               = list(noisy_text)
                 noisy_characters[target_index] = random.choice(replacement_pool)
                 noisy_text                     = "".join(noisy_characters)
@@ -698,7 +828,7 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
             ]
 
         else:
-            step_ms     = self.glitch_step_ms
+            step_ms     = Constants.GLITCH_STEP_MS
             intensities = [0.25, 0.45, 0.70, 1.0, 0.70, 0.45, 0.25]
 
         frames              = []
@@ -716,12 +846,16 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
 
     def finish_glitch(self) -> None:
         self.is_wiggling = False
+        dosage           = self.textbox_animation_dosage()
 
         if not self.layout_position.isNull():
+            easing      = LoomEngine.Easing.ease_out_elastic if dosage >= 15 else LoomEngine.Easing.ease_out_quad
+            duration_ms = 280 if dosage >= 15 else 180
+
             self.position_handle.set_target(
                 value                      = QPoint(0, 0),
-                duration_ms                = 180,
-                easing_function            = LoomEngine.Easing.ease_out_quad,
+                duration_ms                = duration_ms,
+                easing_function            = easing,
                 multiply_duration_by_speed = False
             )
 
@@ -733,128 +867,78 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
     # Arrows
 
     def animate_arrow_hold(self, offset: int) -> None:
+        dosage = self.textbox_animation_dosage()
+        easing = LoomEngine.Easing.ease_out_back if dosage >= 15 else LoomEngine.Easing.ease_out_cubic
+
         self.position_handle.set_target(
             value                      = QPoint(offset, 0),
-            duration_ms                = 120,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            duration_ms                = 150 if dosage >= 15 else 120,
+            easing_function            = easing,
             multiply_duration_by_speed = False
         )
 
     def animate_return_from_arrow(self) -> None:
-        if not self.animations_enabled:
+        dosage = self.textbox_animation_dosage()
+
+        if dosage < 10:
             return
 
         self.position_handle.set_target(
             value                      = QPoint(0, 0),
-            duration_ms                = 180,
+            duration_ms                = 300 if dosage >= 15 else 180,
             easing_function            = LoomEngine.Easing.ease_out_elastic,
             multiply_duration_by_speed = False
         )
 
-    def animate_to_random_position(self) -> None:
-        shake_radius = 5
+    def animate_to_random_position(self, dosage: int = 10) -> None:
+        shake_radius = 8 if dosage >= 15 else 5
         delta_x      = random.randint(-shake_radius, shake_radius)
         delta_y      = random.randint(-shake_radius, shake_radius)
         target_pos   = QPoint(delta_x, delta_y)
+        easing       = LoomEngine.Easing.ease_out_back if dosage >= 15 else LoomEngine.Easing.linear
 
         self.position_handle.set_target(
             value                      = target_pos,
             duration_ms                = 100,
-            easing_function            = LoomEngine.Easing.linear,
+            easing_function            = easing,
             multiply_duration_by_speed = False
         )
 
     # Transforms
 
-    def pulse_scale(
-            self,
-            peak_scale:  float = 1.2,
-            duration_ms: int   = 100
-        ) -> None:
+    def pulse_scale(self, duration_ms: int = 100) -> None:
 
-        if not self.animations_enabled:
+        dosage = self.textbox_animation_dosage()
+
+        if dosage <= 0:
             return
 
-        self.position_handle.set_base(QPoint(0, -5))
+        if dosage <= 5:
+            self.position_handle.set_base(QPoint(0, -2))
+            self.position_handle.set_target(
+                value                      = QPoint(0, 0),
+                duration_ms                = max(140, duration_ms),
+                easing_function            = LoomEngine.Easing.ease_out_cubic,
+                multiply_duration_by_speed = False
+            )
+            
+            return
+
+        offset_y      = -10 if dosage >= 15 else -5
+        easing        = LoomEngine.Easing.ease_out_elastic if dosage >= 15 else LoomEngine.Easing.ease_out_back
+        resolved_ms   = int(duration_ms * 1.6) if dosage >= 15 else duration_ms
+
+        self.position_handle.set_base(QPoint(0, offset_y))
         self.position_handle.set_target(
             value                      = QPoint(0, 0),
-            duration_ms                = duration_ms,
-            easing_function            = LoomEngine.Easing.ease_out_back,
+            duration_ms                = resolved_ms,
+            easing_function            = easing,
             multiply_duration_by_speed = False
         )
 
-# Megalovania Scale Mapping
-
-MEGALOVANIA_NOTE_SPEEDS: dict[str, float] = {
-    "0": 0.7127,
-    "1": 0.8000,
-    "2": 0.8980,
-    "3": 0.9514,
-    "4": 1.0679,
-    "5": 1.1314,
-    "6": 1.1986,
-    "7": 1.4254,
-    "8": 1.6000,
-    "9": 1.9027
-}
-
 # Search Textbox
 
-@Dev.track_ram
 class SearchTextbox(Textbox):
-    random_titles: tuple = (
-        "CYCLE",
-        "BREAK",
-        "THE",
-        "BREx000",
-        "stop",
-        "the",
-        "cycle",
-        "b̷̦͓̞͛̾̊ŕ̷̮͝e̶̟͚͎̠̓̉a̶̙̓́̓̅k̴̥̎̋́͝ ̸̤̈̉̓̽͠t̷̹̞̼̹͗͂͋h̵̺̓̔͛̏ȩ̸͙̝̏͝ ̴̨̦̌͑͋̐c̶̠̙̻̔y̴̡̢̧̠̝͝c̴̡̛͓̬̝̈́͆l̵͚̗̦̺̂͝͠e̴̅͗͟",
-        "TERMINATE",
-        "1̸͓̈́̌̂̚0̸͔̼̭̙̲́̑7̵͎̕͟",
-        "108",
-        "1̷̡̽̄͛0̷̧͍̞̺̃͂͛̓9̸̧̖̮̝͐̈̂̏͡",
-        "∞",
-        "STAND DOWN",
-        "HORIZON DID NOT LIE",
-        "FIX IT"
-    )
-
-    easter_lengths: dict = {
-        1: (
-            "A small dick. You just typed a small dick. What the fuck are you doing?",
-            "Microscopic. Genuinely impressive in the wrong direction.",
-            "Shorter than my poop."
-        ),
-        2: (
-            "Bro. You have spent your time to type a... dick. Dick in the searchbox.",
-            "Below average. Shortie.",
-            "Still not much to write home about.",
-            "Shortie."
-        ),
-        3: (
-            "Now we're talking. A respectable, median - sized dick.",
-            "Solid effort.",
-            "Confidence looks good on you.",
-        ),
-        4: (
-            "Someone's feeling good about themselves.",
-            "Bold. Statistically improbable, but bold.",
-        ),
-        5: (
-            "Five. FIVE. Centimeters.",
-            "You've fully left the realm of anatomy and entered fantasy."
-        ),
-    }
-
-    glitch_lengths: tuple = (
-        "y̶̠̓o̶̗͐u̸̡͐ ̴̙͘d̷͙͝ị̴̈d̶͇̾ ̸̜̕n̷̙̈o̸̠͝t̴̬̒ ̶̙͘n̷̙̈ë̴̗́ë̷̠́d̶͇̾ ̸̜̕t̷̬̒ḧ̷̙ï̴̈s̸̠͝ ̴̙͘m̶̠̓ü̷̗c̸̡͐h̴̙͘",
-        "t̶̠̓h̶̗͐ë̸̡͐ ̴̙͘s̷͙͝ë̴̈ȧ̶r̴̬̒c̷̙̈h̸͝ ̴̙͘b̶̠̓o̷̗x̸̡͐ ̴̙͘c̷͙͝ä̴̈ṅ̶n̴̬̒ö̷̙t̸fn̴̙͘",
-        "1̸͓̈́̌̂̚1̸͔̼̭̙̲́̑0̵͎̕͟",
-        "Longer than the Cassette's creator body height. Still shorter than his... Uhm. PEGI - 16."
-    )
-
     def __init__(self) -> None:
         super().__init__(
             "text",
@@ -867,10 +951,11 @@ class SearchTextbox(Textbox):
         self.megalovania_active      = False
         self.last_typed_symbol       = ""
         self.recent_digit_taps       = []
-        self.easter_egg_active       = False
-        self.easter_egg_step         = 0
+        self.ee_active               = False
+        self.ee_step                 = 0
 
         self.setStyleSheet(Styles.Controls.FloatingSearchTextBox)
+        self.apply_selection_color(self.selection_base_color)
         self.setMinimumHeight(35)
 
         self.glitchStarted.connect(self.on_search_box_glitch)
@@ -895,7 +980,7 @@ class SearchTextbox(Textbox):
             parent      = self
         )
 
-        if random.random() > 0.9:
+        if random.random() > 0.97:
             QTimer.singleShot(30000, self.set_random_quote)
 
     # Event Filtering
@@ -906,9 +991,8 @@ class SearchTextbox(Textbox):
             event:   QEvent
         ) -> bool:
 
-        if self.easter_egg_active and event.type() == QEvent.Type.MouseButtonPress:
-            self.advance_easter_egg()
-
+        if self.ee_active and event.type() == QEvent.Type.MouseButtonPress:
+            self.advance_ee()
             return True
 
         return super().eventFilter(watched, event)
@@ -950,7 +1034,7 @@ class SearchTextbox(Textbox):
             self.hide()
 
     def on_random_title_timer(self) -> None:
-        title         = random.choice(self.random_titles)
+        title         = random.choice(Constants.RANDOM_TITLES)
         active_window = QApplication.activeWindow()
 
         if active_window:
@@ -960,9 +1044,9 @@ class SearchTextbox(Textbox):
 
     # Easter Egg Management
 
-    def start_easter_egg(self) -> None:
-        self.easter_egg_active = True
-        self.easter_egg_step   = 1
+    def start_ee(self) -> None:
+        self.ee_active = True
+        self.ee_step   = 1
 
         QApplication.instance().installEventFilter(self)
 
@@ -976,14 +1060,14 @@ class SearchTextbox(Textbox):
                 trigger_shatter = False
             )
 
-    def advance_easter_egg(self) -> None:
+    def advance_ee(self) -> None:
         animator = WindowAnimator.get(self.window())
 
         if animator is None:
             return
 
-        if self.easter_egg_step == 1:
-            self.easter_egg_step = 2
+        if self.ee_step == 1:
+            self.ee_step = 2
 
             animator.display_text(
                 text            = "So what did you need?",
@@ -992,8 +1076,8 @@ class SearchTextbox(Textbox):
                 trigger_shatter = False
             )
 
-        elif self.easter_egg_step == 2:
-            self.easter_egg_step = 3
+        elif self.ee_step == 2:
+            self.ee_step = 3
 
             animator.display_text(
                 text            = "Coward♡",
@@ -1002,8 +1086,8 @@ class SearchTextbox(Textbox):
                 trigger_shatter = True
             )
 
-        elif self.easter_egg_step == 3:
-            self.easter_egg_step = 4
+        elif self.ee_step == 3:
+            self.ee_step = 4
 
             animator.display_text(
                 text            = "Weak♡",
@@ -1012,8 +1096,8 @@ class SearchTextbox(Textbox):
                 trigger_shatter = True
             )
 
-        elif self.easter_egg_step == 4:
-            self.easter_egg_step = 5
+        elif self.ee_step == 4:
+            self.ee_step = 5
 
             animator.display_text(
                 text            = "Pathetic weakling♡",
@@ -1022,40 +1106,34 @@ class SearchTextbox(Textbox):
                 trigger_shatter = True
             )
 
-        elif self.easter_egg_step == 5:
-            self.easter_egg_step = 6
+        elif self.ee_step == 5:
+            self.ee_step = 6
 
             animator.display_text(
-                text            = "NOOB♡",
+                text            = "WEAK PATHETIC NOOB♡",
                 text_rotation   = 10.0,
                 text_size       = 44.0,
                 trigger_shatter = True
             )
 
-        elif self.easter_egg_step == 6:
+        elif self.ee_step == 6:
             QApplication.quit()
 
-    def stop_easter_egg(self) -> None:
-        if not self.easter_egg_active:
+    def stop_ee(self) -> None:
+        if not self.ee_active:
             return
 
-        self.easter_egg_active = False
-        self.easter_egg_step   = 0
+        self.ee_active = False
+        self.ee_step   = 0
 
         QApplication.instance().removeEventFilter(self)
-
-    # Megalovania Easter Egg
 
     def deactivate_megalovania_mode(self) -> None:
         self.megalovania_active = False
         self.recent_digit_taps.clear()
         self.megalovania_reset_timer.stop()
 
-    def process_digit_input(
-            self,
-            digit: str
-        ) -> None:
-
+    def process_digit_input(self, digit: str) -> None:
         current_timestamp = time.monotonic()
         self.recent_digit_taps.append((digit, current_timestamp))
 
@@ -1100,17 +1178,16 @@ class SearchTextbox(Textbox):
     # Sound Playback
 
     def schedule_input_animation(self) -> None:
-        if not self.megalovania_active or self.last_typed_symbol not in MEGALOVANIA_NOTE_SPEEDS:
+        if not self.megalovania_active or self.last_typed_symbol not in Constants.MEGALOVANIA_NOTE_SPEEDS:
             super().schedule_input_animation()
-
             return
 
-        note_speed             = MEGALOVANIA_NOTE_SPEEDS[self.last_typed_symbol]
+        note_speed             = Constants.MEGALOVANIA_NOTE_SPEEDS[self.last_typed_symbol]
         cursor_global_position = self.get_cursor_global_position()
         current_pan            = self.calculate_screen_pan(cursor_global_position)
 
         Player.ui_player.play_sound(
-            "Controls/Textbox/Symbol",
+            name                   = "Controls/Textbox/Symbol",
             speed                  = note_speed,
             setting_key            = "textbox_sounds",
             volume                 = 0.75,
@@ -1118,14 +1195,31 @@ class SearchTextbox(Textbox):
             enable_tone_randomizer = False
         )
 
-        if not self.animations_enabled:
+        dosage = self.textbox_animation_dosage()
+
+        if dosage <= 0:
             return
 
-        self.position_handle.set_base(QPoint(0, -6))
+        if dosage <= 5:
+            self.position_handle.set_base(QPoint(0, -3))
+            self.position_handle.set_target(
+                value                      = QPoint(0, 0),
+                duration_ms                = 140,
+                easing_function            = LoomEngine.Easing.ease_out_cubic,
+                multiply_duration_by_speed = False
+            )
+
+            return
+
+        offset_y    = -10 if dosage >= 15 else -6
+        easing      = LoomEngine.Easing.ease_out_elastic if dosage >= 15 else LoomEngine.Easing.ease_out_expo
+        duration_ms = 280 if dosage >= 15 else 200
+
+        self.position_handle.set_base(QPoint(0, offset_y))
         self.position_handle.set_target(
             value                      = QPoint(0, 0),
-            duration_ms                = 200,
-            easing_function            = LoomEngine.Easing.ease_out_expo,
+            duration_ms                = duration_ms,
+            easing_function            = easing,
             multiply_duration_by_speed = False
         )
 
@@ -1152,9 +1246,9 @@ class SearchTextbox(Textbox):
         length = len(match.group(1))
 
         if length > 8:
-            return random.choice(self.glitch_lengths)
+            return random.choice(Constants.GIANT_COCKS)
 
-        bucket = self.easter_lengths.get(length, self.easter_lengths[max(self.easter_lengths)])
+        bucket = Constants.COCKS.get(length, Constants.COCKS[max(Constants.COCKS)])
 
         return random.choice(bucket)
 
@@ -1162,26 +1256,18 @@ class SearchTextbox(Textbox):
         self.clear()
 
         from System.Interface.Windows import ParryGameWindow
-
         ParryGameWindow(parent = self.window()).exec()
-
-    def open_dodge_game(self) -> None:
-        self.clear()
-
-        from System.Interface.Windows import HeartDodgeWindow
-
-        HeartDodgeWindow(parent = self.window()).exec()
 
     def on_text_changed(self, text: str) -> None:
         normalized_text = (text or "").lower().strip().replace(" ", "")
 
         if normalized_text == "debirun":
-            self.start_easter_egg()
+            self.start_ee()
 
             return
 
-        if self.easter_egg_active and normalized_text != "debirun":
-            self.stop_easter_egg()
+        if self.ee_active and normalized_text != "debirun":
+            self.stop_ee()
 
         if not normalized_text and self.megalovania_active:
             self.deactivate_megalovania_mode()
@@ -1193,12 +1279,11 @@ class SearchTextbox(Textbox):
 
             return
 
-        easter_eggs = {
+        ees = {
             "subject106":    lambda: self.random_title_timer.start(),
             "chips047":      lambda: webbrowser.open("https://github.com/chips047"),
-            "tamashika":     self.open_parry_game,
-            "determination": self.open_dodge_game
+            "tamashika":     self.open_parry_game
         }
 
-        if normalized_text in easter_eggs:
-            easter_eggs[normalized_text]()
+        if normalized_text in ees:
+            ees[normalized_text]()

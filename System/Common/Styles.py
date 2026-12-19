@@ -34,7 +34,6 @@ class Colors:
     class EffectMenu:
         Standard    = "#2d2e31"
         Hover       = "#28292b"
-        Press       = "#252628"
 
     class Waveform:
         MainColor = "#5AFFFFFF"
@@ -64,85 +63,77 @@ class Colors:
     GlassBorder            = "#404040"
 
     class Floating:
-        Background          = "#2b2b2b"
-        Border              = "#404040"
-
-        ElementBackground   = "#343434"
+        Background         = "#2b2b2b"
+        Border             = "#404040"
 
     class Waveline:
-        BeatColor           = "#6A6A6A"
-        TrackNameColor      = "#bbbbbb"
+        BeatColor          = "#6A6A6A"
 
 class Roundings:
     Button          = 13
     Slider          = 5
-    SliderHandle    = 3
 
     RmbMenu         = 13
     RmbMenuItem     = 10
-
-    Selection       = 8
 
 class Metrics:
     ElementHeight    = 40
     GlassBorderThick = 1.2
 
-    SliderHeight    = 12
+    SliderHeight     = 12
 
-    CheckboxSize    = 17
+    CheckboxSize     = 17
 
     class Tracks:
-        RulerHeight = 24
-        RowHeight   = 40
-        LabelWidth  = 40
-        BoxHeight   = 32
-        BoxSpacing  = 3
+        RulerHeight  = 24
+        LabelWidth   = 40
+        BoxSpacing   = 3
 
     class Waveform:
-        Height      = 120
+        Height       = 120
 
 class Buttons:
     NothingStyledButton = make_button_style(
-        Colors.NothingAccent,
-        Colors.NothingAccentHover
+        bg_color    = Colors.NothingAccent,
+        hover_color = Colors.NothingAccentHover
     )
 
     NormalButton = make_button_style(
-        Colors.NormalButton,
-        Colors.NormalButtonSecond
+        bg_color    = Colors.NormalButton,
+        hover_color = Colors.NormalButtonSecond
     )
 
     NormalButtonWithBorder = make_button_style(
-        Colors.NormalButton,
-        Colors.NormalButtonSecond,
-        f"{Metrics.GlassBorderThick}px solid {Colors.GlassBorder}"
+        bg_color    = Colors.NormalButton,
+        hover_color = Colors.NormalButtonSecond,
+        border      = f"{Metrics.GlassBorderThick}px solid {Colors.GlassBorder}"
     )
 
     NormalButtonWithBorderSlim = make_button_style(
-        Colors.NormalButton,
-        Colors.NormalButtonSecond,
-        f"{Metrics.GlassBorderThick}px solid {Colors.GlassBorder}",
-        10
+        bg_color    = Colors.NormalButton,
+        hover_color = Colors.NormalButtonSecond,
+        border      = f"{Metrics.GlassBorderThick}px solid {Colors.GlassBorder}",
+        rounding    = 10
     )
 
     class MainMenu:
         AccentButton = make_button_style(
-            Colors.NothingAccent,
-            Colors.NothingAccentHover,
+            bg_color          = Colors.NothingAccent,
+            hover_color       = Colors.NothingAccentHover,
             rounding          = 16,
             deactivated_color = Colors.NothingAccent
         )
 
         NormalButton = make_button_style(
-            Colors.MainMenu.Button,
-            Colors.MainMenu.ButtonHover,
+            bg_color          = Colors.MainMenu.Button,
+            hover_color       = Colors.MainMenu.ButtonHover,
             rounding          = 16,
             deactivated_color = Colors.MainMenu.Button
         )
 
         SmallButton = make_button_style(
-            Colors.MainMenu.SmallButton,
-            Colors.MainMenu.SmallButtonHover,
+            bg_color          = Colors.MainMenu.SmallButton,
+            hover_color       = Colors.MainMenu.SmallButtonHover,
             rounding          = 11,
             deactivated_color = Colors.MainMenu.SmallButton
         )
@@ -222,19 +213,25 @@ class Controls:
     """
 
     FloatingTextBox = f"""
-        background-color: {Colors.Floating.Background};
-        color: #fff;
-        padding: 0px 8px;
-        border-radius: 13px;
-        border: 1.2px solid {Colors.GlassBorder}
+        QLineEdit {{
+            background-color: {Colors.Floating.Background};
+            color: #ffffff;
+            selection-color: #ffffff;
+            padding: 0px 8px;
+            border-radius: 13px;
+            border: 1.2px solid {Colors.GlassBorder};
+        }}
     """
 
     FloatingSearchTextBox = f"""
-        background-color: transparent;
-        color: #fff;
-        padding: 0px 10px;
-        border-radius: 16px;
-        border: none
+        QLineEdit {{
+            background-color: transparent;
+            color: #ffffff;
+            selection-color: #ffffff;
+            padding: 0px 10px;
+            border-radius: 16px;
+            border: none;
+        }}
     """
 
     EffectSetupper = f"""
@@ -303,6 +300,7 @@ class Controls:
             border: {Metrics.GlassBorderThick}px solid {Colors.GlassBorder};
             min-height: {Metrics.ElementHeight}px;
         }}
+
         CycleButton:hover {{
             background-color: {Colors.ThirdBackground};
         }}
@@ -315,6 +313,7 @@ class Controls:
             border: {Metrics.GlassBorderThick}px solid {Colors.GlassBorder};
             min-height: {Metrics.ElementHeight}px;
         }}
+        
         MiniWaveformPreview:hover {{
             background-color: {Colors.ThirdBackground};
         }}

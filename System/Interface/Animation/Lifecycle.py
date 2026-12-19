@@ -25,8 +25,8 @@ class LoomAnimationMixin:
         super().__init__(*arguments, **keywords)
 
         self.engine_acquired = False
+        weak_self            = weakref.ref(self)
 
-        weak_self: weakref.ReferenceType[LoomAnimationMixin] = weakref.ref(self)
         self.destroyed.connect(lambda: LoomAnimationMixin.safe_cleanup(weak_self))
 
     # Events
@@ -74,8 +74,8 @@ class LoomGraphicsAnimationMixin:
         super().__init__(*arguments, **keywords)
 
         self.engine_acquired = False
-
-        weak_self: weakref.ReferenceType[LoomGraphicsAnimationMixin] = weakref.ref(self)
+        weak_self            = weakref.ref(self)
+        
         self.destroyed.connect(lambda: LoomGraphicsAnimationMixin.safe_cleanup(weak_self))
 
     # Lease Synchronization

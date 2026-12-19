@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import webbrowser
 
-from PyQt6.QtCore    import QTimer
-from PyQt6.QtWidgets import QWidget
+from PyQt6.QtCore     import QTimer
+from PyQt6.QtWidgets  import QWidget
 
 from System.Services  import RealTimeVisualizer
 from System.Interface import Widgets

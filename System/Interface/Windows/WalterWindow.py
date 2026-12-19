@@ -24,16 +24,16 @@ class WalterWindow(FloatingWindowGPU):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__("walter.", parent = parent)
 
-        self.path_open   = "System/Assets/Image/Walter"
-        self.path_closed = "System/Assets/Image/WalterClosed"
+        self.path_open        = "System/Assets/Image/Walter"
+        self.path_closed      = "System/Assets/Image/WalterClosed"
 
         self.is_walter_closed = True
 
-        self.walter        = QPixmap(self.path_open)
-        self.walter_closed = QPixmap(self.path_closed)
+        self.walter           = QPixmap(self.path_open)
+        self.walter_closed    = QPixmap(self.path_closed)
 
-        self.label = Widgets.DescriptionLabel("Turn on the Waltuh, yes, click it.")
-        self.image = Widgets.Image(self.walter_closed)
+        self.label            = Widgets.DescriptionLabel("Turn on the Waltuh, yes, click it.")
+        self.image            = Widgets.Image(self.walter_closed)
 
         self.content_layout.addWidget(self.image)
         self.content_layout.addWidget(self.label)
@@ -63,9 +63,15 @@ class WalterWindow(FloatingWindowGPU):
             self.label.setText("Don't do that.")
             self.chaos_timer.stop()
             self.stop_timer.stop()
+
             return
 
-        Player.ui_player.play_sound(".vault/NOK/HEVCharger", speed = 1.0, enable_tone_randomizer = False)
+        Player.ui_player.play_sound(
+            name                   = ".vault/NOK/HEVCharger",
+            speed                  = 1.0,
+            enable_tone_randomizer = False
+        )
+        
         self.label.setText("Such a good boy.")
         self.chaos_timer.start()
         self.stop_timer.start()

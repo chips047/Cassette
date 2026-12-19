@@ -8,9 +8,9 @@ class OcclusionController(QObject):
     def __init__(self) -> None:
         super().__init__()
 
-        self.track_intervals: dict[str, list[tuple[float, float]]] = {}
-        self.occluded_glyphs: set[int]                             = set()
-        self.expanded_stack:  frozenset[int] | None                = None
+        self.track_intervals = {}
+        self.occluded_glyphs = set()
+        self.expanded_stack  = None
 
     # State
 
@@ -46,7 +46,7 @@ class OcclusionController(QObject):
             reverse = True
         )
 
-        merged_intervals: list[tuple[float, float]] = []
+        merged_intervals = []
 
         for item in sorted_items:
             glyph_id = item.glyph_id

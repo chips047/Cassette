@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from PyQt6.QtCore import QTimer
 from PyQt6.QtGui  import QDragEnterEvent
 
@@ -18,17 +20,12 @@ from System.Services import (
     Workers
 )
 
-from System.Interface import Widgets
-
+from System.Interface           import Widgets
 from System.Interface.Animation import LoomEngine
 
 # Helpers
 
-def build_column(
-        title:   str,
-        widgets: list[QWidget]
-    ) -> QVBoxLayout:
-
+def build_column(title: str, widgets: list[QWidget]) -> QVBoxLayout:
     column = QVBoxLayout()
     column.addWidget(Widgets.DescriptionLabel(title))
 
@@ -39,18 +36,26 @@ def build_column(
 
     return column
 
-
 def make_time_textbox(max_number: int = 3599) -> Widgets.Textbox:
-    textbox = Widgets.Textbox(":time", min_number = 0, max_number = max_number, max_length = 5)
+    textbox = Widgets.Textbox(
+        ":time",
+        min_number = 0,
+        max_number = max_number,
+        max_length = 5
+    )
     textbox.setStyleSheet(Styles.Controls.FloatingTextBox)
     textbox.setFixedHeight(32)
     textbox.setFixedWidth(56)
 
     return textbox
 
-
 def make_fade_textbox(placeholder: str) -> Widgets.Textbox:
-    textbox = Widgets.Textbox("number", 0, 5000, placeholder = placeholder)
+    textbox = Widgets.Textbox(
+        "number",
+        0,
+        5000,
+        placeholder = placeholder
+    )
     textbox.setStyleSheet(Styles.Controls.FloatingTextBox)
     textbox.setFixedHeight(32)
     textbox.setFont(Utils.NType(10))
@@ -58,6 +63,31 @@ def make_fade_textbox(placeholder: str) -> Widgets.Textbox:
     return textbox
 
 # Report Transmission Mixin
+
+REPORT_REDACTIONS = (
+    (re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE), "[REDACTED EMAIL]"),
+    (re.compile(r"(?i)([A-Z]:[\\/](?:Users|Documents and Settings)[\\/])[^\\/\s]+"), r"\1[USER]"),
+    (re.compile(r"(?<![\w/])(/(?:home|Users)/)[^/\s:]+"), r"\1[USER]"),
+    (re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])"), "[REDACTED IP]"),
+    (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*"), "Bearer [REDACTED]"),
+    (re.compile(r"(?i)\b(password|passwd|secret|token|api[_-]?key)(\s*[:=]\s*)([^\s,;\"']+)"), r"\1\2[REDACTED]"),
+)
+
+REPORT_PHONE_PATTERN = re.compile(r"(?<!\w)\+?\d[\d ().-]{7,}\d(?!\w)")
+
+def sanitize_report_text(value: object) -> str:
+    sanitized_text = str(value)
+
+    for pattern, replacement in REPORT_REDACTIONS:
+        sanitized_text = pattern.sub(replacement, sanitized_text)
+
+    return REPORT_PHONE_PATTERN.sub(redact_report_phone, sanitized_text)
+
+def redact_report_phone(match: re.Match[str]) -> str:
+    if sum(character.isdigit() for character in match.group()) < 9:
+        return match.group()
+
+    return "[REDACTED PHONE]"
 
 class ReportTransmissionMixin:
     REPORT_ENDPOINT_URL = "https://cassette-feedback.chips-furs.workers.dev"
@@ -109,7 +139,7 @@ class ReportTransmissionMixin:
         self.transmit_sound.stop()
         self.transmit_sound = None
 
-    # Action & Network Dispatching
+    # Action and Network Dispatching
 
     def handle_cancel_clicked(self) -> None:
         if self.request_in_progress:
@@ -146,7 +176,7 @@ class ReportTransmissionMixin:
         self.pulse_status_widget.set_loading_speed_ratio(loading_ratio, duration_ms = 500)
 
         self.transmit_sound = Player.ui_player.play_sound(
-            "Alerts/Transmit/Loop",
+            name  = "Alerts/Transmit/Loop",
             loop  = True,
             speed = initial_sound_speed
         )
@@ -190,7 +220,7 @@ class ReportTransmissionMixin:
         self.cleanup_transmit_sound()
         super().really_close()
 
-# Drag & Drop Feedback Mixins
+# Drag and Drop Feedback Mixins
 
 class DropFeedbackMixin:
     def init_drop_feedback(self) -> None:
@@ -198,14 +228,14 @@ class DropFeedbackMixin:
 
     def begin_drag_feedback(self, drop_speed: float = 1.03) -> None:
         Player.ui_player.play_sound(
-            "Controls/DragDrop/Drop",
+            name        = "Controls/DragDrop/Drop",
             speed       = drop_speed,
             setting_key = "drag_drop_sounds"
         )
 
         if not self.drag_loop_sound:
             self.drag_loop_sound = Player.ui_player.play_sound(
-                "Controls/DragDrop/Loop",
+                name        = "Controls/DragDrop/Loop",
                 loop        = True,
                 setting_key = "drag_drop_sounds"
             )
@@ -225,13 +255,12 @@ class DropFeedbackMixin:
 
         if play_drop:
             Player.ui_player.play_sound(
-                "Controls/DragDrop/Drop",
+                name        = "Controls/DragDrop/Drop",
                 speed       = drop_speed,
                 setting_key = "drag_drop_sounds"
             )
 
         self.stop_drag_loop_sound()
-
 
 class FloatingWindowDropMixin(DropFeedbackMixin):
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:

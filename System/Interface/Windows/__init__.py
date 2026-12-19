@@ -30,20 +30,16 @@ from System.Interface.Windows.AboutWindow              import AboutWindow
 from System.Interface.Windows.WalterWindow             import WalterWindow
 from System.Interface.Windows.ByteBeatWindow           import ByteBeatWindow
 from System.Interface.Windows.TamashikaWindow          import ParryGameWindow
-from System.Interface.Windows.HeartDodgeWindow         import HeartDodgeWindow
 from System.Interface.Windows.AudioSetupDialog         import AudioSetupDialog
 from System.Interface.Windows.ExistingAudioSetupDialog import ExistingAudioSetupDialog
 from System.Interface.Windows.GlyphtoneEditor          import GlyphtoneEditor
 from System.Interface.Windows.ImportWindow             import ImportWindow
-from System.Interface.Windows.Playground               import Playground
 from System.Interface.Windows.Tutorial                 import Tutorial
 from System.Interface.Windows.GlyphVisualizer          import GlyphVisualizer
 from System.Interface.Windows.FeedbackWindow           import FeedbackWindow
 from System.Interface.Windows.GlyphCacheDebugWindow    import GlyphCacheDebugWindow
 from System.Interface.Windows.DeviceStatusWindow       import DeviceStatusWindow
 
-from System.Interface.Windows.SegmentEditor import (
-    SegmentEditor,
-    MatrixSegmentEditor,
-    VideoGlyphEditor
-)
+from System.Interface.Windows.SegmentEditor       import SegmentEditor
+from System.Interface.Windows.LayerCropDialog     import LayerCropDialog
+from System.Interface.Windows.MatrixSegmentEditor import MatrixSegmentEditor

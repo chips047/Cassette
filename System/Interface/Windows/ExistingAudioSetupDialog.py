@@ -21,12 +21,12 @@ from System.Services import (
 
 from System.Interface import Widgets
 
-from System.Interface.Animation import LoomEngine
-
 from System.Interface.Windows import (
     BPMEditorBase,
     TrimWarningDialog
 )
+
+from System.Interface.Windows.ErrorWindow import ErrorWindow
 
 # Existing Audio Setup Dialog
 
@@ -91,11 +91,7 @@ class ExistingAudioSetupDialog(BPMEditorBase):
 
     # Width Calculation
 
-    def calculate_collapsed_width(
-            self,
-            bpm_text: str
-        ) -> int:
-
+    def calculate_collapsed_width(self, bpm_text: str) -> int:
         clean_text   = str(bpm_text or "").strip() or "120"
         font_metrics = self.bpm_input.fontMetrics()
 
@@ -103,11 +99,7 @@ class ExistingAudioSetupDialog(BPMEditorBase):
 
     # BPM State Management
 
-    def apply_bpm(
-            self,
-            bpm_value: int
-        ) -> None:
-
+    def apply_bpm(self, bpm_value: int) -> None:
         bpm_text     = str(bpm_value)
         target_width = self.calculate_collapsed_width(bpm_text)
 
@@ -124,11 +116,7 @@ class ExistingAudioSetupDialog(BPMEditorBase):
     def apply_saved_bpm_state(self) -> None:
         self.apply_bpm(int(self.composition.bpm))
 
-    def apply_auto_bpm(
-            self,
-            bpm_value: int
-        ) -> None:
-
+    def apply_auto_bpm(self, bpm_value: int) -> None:
         self.auto_bpm_requested = False
         self.apply_bpm(bpm_value)
 
@@ -208,18 +196,12 @@ class ExistingAudioSetupDialog(BPMEditorBase):
     # Value Retrieval
 
     def get_bpm_value(self) -> int:
-        clean_text = str(self.bpm_input.text() or "").strip()
+        bpm = self.bpm_input.text()
 
-        if clean_text.isdigit():
-            return int(clean_text)
+        if not bpm:
+            return 120
 
-        placeholder_text = str(self.bpm_input.placeholderText() or "")
-        digits           = re.findall(r"(\d+)", placeholder_text)
-
-        if digits:
-            return int(digits[-1])
-
-        return int(self.composition.bpm or 120)
+        return bpm
 
     # Actions
 
@@ -243,12 +225,12 @@ class ExistingAudioSetupDialog(BPMEditorBase):
 
         trim_settings = self.get_trim_settings()
 
-        current_start_ms      = int(trim_settings["start_ms"])
-        current_end_ms        = int(trim_settings["end_ms"])
-        current_fade_in       = int(trim_settings["fade_in"])
-        current_fade_out      = int(trim_settings["fade_out"])
-        current_fade_in_type  = str(trim_settings["fade_in_type"]).lower()
-        current_fade_out_type = str(trim_settings["fade_out_type"]).lower()
+        current_start_ms          = int(trim_settings["start_ms"])
+        current_end_ms            = int(trim_settings["end_ms"])
+        current_fade_in           = int(trim_settings["fade_in"])
+        current_fade_out          = int(trim_settings["fade_out"])
+        current_fade_in_type      = str(trim_settings["fade_in_type"]).lower()
+        current_fade_out_type     = str(trim_settings["fade_out_type"]).lower()
 
         composition_start_ms      = int(self.composition.start_ms or 0)
         composition_end_ms        = int(self.composition.end_ms or 0)
@@ -286,7 +268,8 @@ class ExistingAudioSetupDialog(BPMEditorBase):
             if self.player.is_playing:
                 self.stop_playback()
                 self.trim_widget.set_is_playing(False)
-                self.play_button.setIcon(self.play_icon)
+                self.play_button.set_playing(False)
+                
                 self.player.emergency_stop(
                     duration_ms = 150,
                     on_finish   = self.reset_preview_effects
@@ -309,7 +292,8 @@ class ExistingAudioSetupDialog(BPMEditorBase):
         if self.player.is_playing:
             self.stop_playback()
             self.trim_widget.set_is_playing(False)
-            self.play_button.setIcon(self.play_icon)
+            self.play_button.set_playing(False)
+            
             self.player.emergency_stop(
                 duration_ms = 150,
                 on_finish   = self.reset_preview_effects
@@ -353,7 +337,6 @@ class ExistingAudioSetupDialog(BPMEditorBase):
         self.ok_button.setEnabled(True)
         self.cancel_button.setEnabled(True)
 
-        from System.Interface.Windows.ErrorWindow import ErrorWindow
         ErrorWindow("Trim Error", error_message).exec()
 
     def get_threads(self) -> list[QThread | None]:

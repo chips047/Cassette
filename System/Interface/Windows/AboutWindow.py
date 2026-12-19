@@ -16,10 +16,10 @@ import platform
 import subprocess
 import webbrowser
 
-from loguru import logger
+from loguru    import logger
+from functools import partial
 
-from OpenGL import GL
-
+from OpenGL    import GL
 from OpenGL.GL import shaders
 
 from PyQt6.QtCore import (
@@ -104,6 +104,7 @@ class PrimitiveMeshBatch:
 
         GL.glBindVertexArray(self.vertex_array_object)
         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.vertex_buffer_object)
+        
         GL.glBufferData(
             GL.GL_ARRAY_BUFFER,
             self.vertex_buffer_data.nbytes,
@@ -237,6 +238,7 @@ class CassetteCanvasWidget(Lifecycle.LoomAnimationMixin, QWidget):
         self.is_mouse_pressed    = True
         self.drag_start_position = event.pos()
         self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        
         event.accept()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
@@ -296,6 +298,7 @@ class CassetteCanvasWidget(Lifecycle.LoomAnimationMixin, QWidget):
         self.manual_yaw_handle.set_target(0.0, duration_ms = 0, multiply_duration_by_speed = False)
         self.manual_pitch_handle.set_target(0.0, duration_ms = 0, multiply_duration_by_speed = False)
         self.model_drag_ended.emit()
+        
         event.accept()
 
     def paintEvent(self, event: QPaintEvent) -> None:
@@ -338,7 +341,7 @@ class AboutWindow(FloatingWindowGPU):
         self.is_showing_update_view          = False
         self.model_drag_duration_ms          = 0.0
         self.model_drag_started_at           = None
-        self.model_rotation_easter_egg_shown = bool(Constants.current_settings.get("_about_model_rotated_seen", False))
+        self.model_rotation_ee_shown         = bool(Constants.current_settings.get("_about_model_rotated_seen", False))
 
         self.is_checking_updates             = False
         self.checking_started_at             = 0.0
@@ -361,7 +364,7 @@ class AboutWindow(FloatingWindowGPU):
 
         self.model_drag_timer = QTimer(self)
         self.model_drag_timer.setInterval(250)
-        self.model_drag_timer.timeout.connect(self.check_model_rotation_easter_egg)
+        self.model_drag_timer.timeout.connect(self.check_model_rotation_ee)
 
         self.model_location_projection            = -1
         self.model_location_view                  = -1
@@ -401,6 +404,7 @@ class AboutWindow(FloatingWindowGPU):
         self.setup_window_animations()
 
         cassette_path = Utils.get_resource_path("System/Assets/3D/Cassette.glb")
+
         self.load_model_data(cassette_path)
 
     def setup_user_interface(self) -> None:
@@ -413,9 +417,31 @@ class AboutWindow(FloatingWindowGPU):
         self.credits_label.setAlignment(Qt.AlignmentFlag.AlignTop | (self.credits_label.alignment() & Qt.AlignmentFlag.AlignHorizontal_Mask))
 
         label_font_metrics = self.about_label.fontMetrics()
-        about_bounds       = label_font_metrics.boundingRect(0, 0, 500, 10000, int(Qt.TextFlag.TextWordWrap), self.about_text)
-        credits_bounds     = label_font_metrics.boundingRect(0, 0, 500, 10000, int(Qt.TextFlag.TextWordWrap), self.credits_text)
-        maximum_height     = max(about_bounds.height(), credits_bounds.height(), self.about_label.sizeHint().height(), self.credits_label.sizeHint().height())
+        
+        about_bounds       = label_font_metrics.boundingRect(
+            0,
+            0,
+            500,
+            10000,
+            int(Qt.TextFlag.TextWordWrap),
+            self.about_text
+        )
+        
+        credits_bounds     = label_font_metrics.boundingRect(
+            0,
+            0,
+            500,
+            10000,
+            int(Qt.TextFlag.TextWordWrap),
+            self.credits_text
+        )
+        
+        maximum_height     = max(
+            about_bounds.height(),
+            credits_bounds.height(),
+            self.about_label.sizeHint().height(),
+            self.credits_label.sizeHint().height()
+        )
 
         self.text_container_height = maximum_height
 
@@ -723,11 +749,7 @@ class AboutWindow(FloatingWindowGPU):
         self.credits_label.update()
 
     @staticmethod
-    def set_hierarchy_paint_opacity(
-            target_widget: QWidget,
-            opacity_value: float
-        ) -> None:
-
+    def set_hierarchy_paint_opacity(target_widget: QWidget, opacity_value: float) -> None:
         target_widget.setProperty("paint_opacity", opacity_value)
         target_widget.update()
 
@@ -761,7 +783,13 @@ class AboutWindow(FloatingWindowGPU):
 
     def on_title_offset_y_changed(self, value: object) -> None:
         offset_value = int(float(value))
-        self.title_label.setContentsMargins(0, max(0, offset_value), 0, max(0, -offset_value))
+        
+        self.title_label.setContentsMargins(
+            0,
+            max(0, offset_value),
+            0,
+            max(0, -offset_value)
+        )
 
     def on_update_info_opacity_changed(self, value: object) -> None:
         self.set_hierarchy_paint_opacity(self.update_content_widget, float(value))
@@ -793,50 +821,12 @@ class AboutWindow(FloatingWindowGPU):
     def enable_about_buttons(self) -> None:
         self.about_buttons_widget.setEnabled(True)
 
-    def load_model_data(self, file_path: str) -> None:
-        if not os.path.exists(file_path):
-            self.model_batches = [PrimitiveMeshBatch(self.create_fallback_mesh())]
-
-            return
-
-        try:
-            with open(file_path, "rb") as file_handle:
-                file_bytes = file_handle.read()
-
-        except OSError:
-            self.model_batches = [PrimitiveMeshBatch(self.create_fallback_mesh())]
-
-            return
-
-        if len(file_bytes) < 20:
-            self.model_batches = [PrimitiveMeshBatch(self.create_fallback_mesh())]
-
-            return
-
-        magic_bytes, version, total_length = struct.unpack("<4sII", file_bytes[0:12])
-
-        if magic_bytes != b"glTF" or version != 2:
-            self.model_batches = [PrimitiveMeshBatch(self.create_fallback_mesh())]
-
-            return
-
-        chunk_zero_length, chunk_zero_type = struct.unpack("<II", file_bytes[12:20])
-        chunk_zero_data                    = file_bytes[20 : 20 + chunk_zero_length]
-
-        try:
-            parsed_json = json.loads(chunk_zero_data.decode("utf-8"))
-
-        except Exception:
-            self.model_batches = [PrimitiveMeshBatch(self.create_fallback_mesh())]
-
-            return
-
-        chunk_one_offset = 20 + chunk_zero_length
-        binary_buffer    = b""
-
-        if chunk_one_offset + 8 <= len(file_bytes):
-            chunk_one_length, chunk_one_type = struct.unpack("<II", file_bytes[chunk_one_offset : chunk_one_offset + 8])
-            binary_buffer                    = file_bytes[chunk_one_offset + 8 : chunk_one_offset + 8 + chunk_one_length]
+    def read_glb_accessor_data(
+            self,
+            parsed_json:    dict[str, object],
+            binary_buffer:  bytes,
+            accessor_index: int
+        ) -> numpy.ndarray:
 
         component_types = {
             5120: numpy.int8,
@@ -855,44 +845,61 @@ class AboutWindow(FloatingWindowGPU):
             "MAT4":   16
         }
 
-        def read_accessor_data(accessor_index: int) -> numpy.ndarray:
-            accessor_dictionary = parsed_json["accessors"][accessor_index]
-            buffer_view_index   = accessor_dictionary["bufferView"]
-            buffer_view         = parsed_json["bufferViews"][buffer_view_index]
-            buffer_offset       = buffer_view.get("byteOffset", 0) + accessor_dictionary.get("byteOffset", 0)
-            component_code      = accessor_dictionary["componentType"]
-            component_type      = component_types.get(component_code, numpy.float32)
-            type_string         = accessor_dictionary["type"]
-            dimension_count     = type_dimensions.get(type_string, 1)
-            element_count       = accessor_dictionary["count"]
-            byte_stride         = buffer_view.get("byteStride", 0)
-            element_byte_size   = dimension_count * numpy.dtype(component_type).itemsize
+        accessor_dictionary = parsed_json["accessors"][accessor_index]
+        buffer_view_index   = accessor_dictionary["bufferView"]
+        buffer_view         = parsed_json["bufferViews"][buffer_view_index]
+        buffer_offset       = buffer_view.get("byteOffset", 0) + accessor_dictionary.get("byteOffset", 0)
+        component_code      = accessor_dictionary["componentType"]
+        component_type      = component_types.get(component_code, numpy.float32)
+        type_string         = accessor_dictionary["type"]
+        dimension_count     = type_dimensions.get(type_string, 1)
+        element_count       = accessor_dictionary["count"]
+        byte_stride         = buffer_view.get("byteStride", 0)
+        element_byte_size   = dimension_count * numpy.dtype(component_type).itemsize
 
-            if byte_stride == 0 or byte_stride == element_byte_size:
-                data_array = numpy.frombuffer(
-                    binary_buffer,
-                    dtype  = component_type,
-                    count  = element_count * dimension_count,
-                    offset = buffer_offset
-                )
+        if byte_stride == 0 or byte_stride == element_byte_size:
+            data_array = numpy.frombuffer(
+                binary_buffer,
+                dtype  = component_type,
+                count  = element_count * dimension_count,
+                offset = buffer_offset
+            )
 
-                if dimension_count > 1:
-                    data_array = data_array.reshape((element_count, dimension_count))
-
-                return data_array
-
-            data_array = numpy.empty((element_count, dimension_count), dtype = component_type)
-
-            for element_index in range(element_count):
-                start_offset              = buffer_offset + element_index * byte_stride
-                data_array[element_index] = numpy.frombuffer(
-                    binary_buffer[start_offset : start_offset + element_byte_size],
-                    dtype = component_type
-                )
+            if dimension_count > 1:
+                data_array = data_array.reshape((element_count, dimension_count))
 
             return data_array
 
-        image_raw_bytes_list: list[bytes] = []
+        data_array = numpy.empty((element_count, dimension_count), dtype = component_type)
+
+        for element_index in range(element_count):
+            start_offset              = buffer_offset + element_index * byte_stride
+            data_array[element_index] = numpy.frombuffer(
+                binary_buffer[start_offset : start_offset + element_byte_size],
+                dtype = component_type
+            )
+
+        return data_array
+
+    def load_model_data(self, file_path: str) -> None:
+        with open(file_path, "rb") as file_handle:
+            file_bytes = file_handle.read()
+
+        magic_bytes, version, total_length = struct.unpack("<4sII", file_bytes[0:12])
+
+        chunk_zero_length, chunk_zero_type = struct.unpack("<II", file_bytes[12:20])
+        chunk_zero_data                    = file_bytes[20 : 20 + chunk_zero_length]
+
+        parsed_json                        = json.loads(chunk_zero_data.decode("utf-8"))
+
+        chunk_one_offset                   = 20 + chunk_zero_length
+        binary_buffer                      = b""
+
+        if chunk_one_offset + 8 <= len(file_bytes):
+            chunk_one_length, chunk_one_type = struct.unpack("<II", file_bytes[chunk_one_offset : chunk_one_offset + 8])
+            binary_buffer                    = file_bytes[chunk_one_offset + 8 : chunk_one_offset + 8 + chunk_one_length]
+
+        image_raw_bytes_list = []
 
         for image_information in parsed_json.get("images", []):
             if "bufferView" in image_information:
@@ -921,24 +928,24 @@ class AboutWindow(FloatingWindowGPU):
                 if "POSITION" not in attributes:
                     continue
 
-                position_array = read_accessor_data(attributes["POSITION"]).astype(numpy.float32)
+                position_array = self.read_glb_accessor_data(parsed_json, binary_buffer, attributes["POSITION"]).astype(numpy.float32)
                 normal_array   = None
 
                 if "NORMAL" in attributes:
-                    normal_array = read_accessor_data(attributes["NORMAL"]).astype(numpy.float32)
+                    normal_array = self.read_glb_accessor_data(parsed_json, binary_buffer, attributes["NORMAL"]).astype(numpy.float32)
 
                 texture_coordinate_array = None
 
                 if "TEXCOORD_0" in attributes:
-                    texture_coordinate_array = read_accessor_data(attributes["TEXCOORD_0"]).astype(numpy.float32)
+                    texture_coordinate_array = self.read_glb_accessor_data(parsed_json, binary_buffer, attributes["TEXCOORD_0"]).astype(numpy.float32)
 
                 tangent_array = None
 
                 if "TANGENT" in attributes:
-                    tangent_array = read_accessor_data(attributes["TANGENT"]).astype(numpy.float32)
+                    tangent_array = self.read_glb_accessor_data(parsed_json, binary_buffer, attributes["TANGENT"]).astype(numpy.float32)
 
                 if "indices" in primitive:
-                    index_array    = read_accessor_data(primitive["indices"]).astype(numpy.int64).flatten()
+                    index_array    = self.read_glb_accessor_data(parsed_json, binary_buffer, primitive["indices"]).astype(numpy.int64).flatten()
                     position_array = position_array[index_array]
 
                     if normal_array is not None:
@@ -1003,11 +1010,6 @@ class AboutWindow(FloatingWindowGPU):
 
                 all_vertex_positions.append(position_array)
 
-        if not primitive_records:
-            self.model_batches = [PrimitiveMeshBatch(self.create_fallback_mesh())]
-
-            return
-
         concatenated_positions = numpy.concatenate(all_vertex_positions, axis = 0)
         minimum_bounds         = numpy.min(concatenated_positions, axis = 0)
         maximum_bounds         = numpy.max(concatenated_positions, axis = 0)
@@ -1040,40 +1042,21 @@ class AboutWindow(FloatingWindowGPU):
                 texture_metallic_roughness_id = record["textures"]["metallic_roughness"],
                 texture_emissive_id           = record["textures"]["emissive"]
             )
+
             batches.append(batch)
 
         self.model_batches = batches
 
-    def create_fallback_mesh(self) -> numpy.ndarray:
-        half_width  = 0.50
-        half_height = 0.32
-        half_depth  = 0.06
+    def resolve_texture_id(self, texture_index: int) -> int:
+        if not (0 <= texture_index < len(self.texture_source_indices)):
+            return 0
 
-        quads = [
-            ([0.0, 0.0, 1.0],  [(-half_width, -half_height,  half_depth), ( half_width, -half_height,  half_depth), ( half_width,  half_height,  half_depth), (-half_width,  half_height,  half_depth)]),
-            ([0.0, 0.0, -1.0], [( half_width, -half_height, -half_depth), (-half_width, -half_height, -half_depth), (-half_width,  half_height, -half_depth), ( half_width,  half_height, -half_depth)]),
-            ([-1.0, 0.0, 0.0], [(-half_width, -half_height, -half_depth), (-half_width, -half_height,  half_depth), (-half_width,  half_height,  half_depth), (-half_width,  half_height, -half_depth)]),
-            ([1.0, 0.0, 0.0],  [( half_width, -half_height,  half_depth), ( half_width, -half_height, -half_depth), ( half_width,  half_height, -half_depth), ( half_width,  half_height,  half_depth)]),
-            ([0.0, 1.0, 0.0],  [(-half_width,  half_height,  half_depth), ( half_width,  half_height,  half_depth), ( half_width,  half_height, -half_depth), (-half_width,  half_height, -half_depth)]),
-            ([0.0, -1.0, 0.0], [(-half_width, -half_height, -half_depth), ( half_width, -half_height, -half_depth), ( half_width, -half_height,  half_depth), (-half_width, -half_height,  half_depth)])
-        ]
+        source_index = self.texture_source_indices[texture_index]
 
-        vertices = []
+        if not (0 <= source_index < len(self.model_texture_ids)):
+            return 0
 
-        for normal_direction, corners in quads:
-            triangle_vertices = [
-                (corners[0], [0.0, 1.0]),
-                (corners[1], [1.0, 1.0]),
-                (corners[2], [1.0, 0.0]),
-                (corners[0], [0.0, 1.0]),
-                (corners[2], [1.0, 0.0]),
-                (corners[3], [0.0, 0.0])
-            ]
-
-            for position, uv_coordinates in triangle_vertices:
-                vertices.extend([*position, *normal_direction, *uv_coordinates, 1.0, 0.0, 0.0, 1.0])
-
-        return numpy.array(vertices, dtype = numpy.float32)
+        return self.model_texture_ids[source_index]
 
     def upload_parsed_textures(self) -> None:
         raw_images             = self.pending_image_bytes
@@ -1083,7 +1066,6 @@ class AboutWindow(FloatingWindowGPU):
         for image_bytes in raw_images:
             if not image_bytes:
                 uploaded_texture_ids.append(0)
-
                 continue
 
             image   = QImage()
@@ -1091,7 +1073,6 @@ class AboutWindow(FloatingWindowGPU):
 
             if not success:
                 uploaded_texture_ids.append(0)
-
                 continue
 
             image_rgba = image.convertToFormat(QImage.Format.Format_RGBA8888)
@@ -1099,7 +1080,9 @@ class AboutWindow(FloatingWindowGPU):
             raw_bits.setsize(image_rgba.sizeInBytes())
 
             gl_texture_id = GL.glGenTextures(1)
+            
             GL.glBindTexture(GL.GL_TEXTURE_2D, gl_texture_id)
+            
             GL.glTexImage2D(
                 GL.GL_TEXTURE_2D,
                 0,
@@ -1111,6 +1094,7 @@ class AboutWindow(FloatingWindowGPU):
                 GL.GL_UNSIGNED_BYTE,
                 bytes(raw_bits)
             )
+            
             GL.glGenerateMipmap(GL.GL_TEXTURE_2D)
             GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR_MIPMAP_LINEAR)
             GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
@@ -1121,22 +1105,11 @@ class AboutWindow(FloatingWindowGPU):
 
         self.model_texture_ids = uploaded_texture_ids
 
-        def resolve_texture_id(texture_index: int) -> int:
-            if not (0 <= texture_index < len(texture_source_indices)):
-                return 0
-
-            source_index = texture_source_indices[texture_index]
-
-            if not (0 <= source_index < len(uploaded_texture_ids)):
-                return 0
-
-            return uploaded_texture_ids[source_index]
-
         for batch in self.model_batches:
-            batch.texture_base_color_id         = resolve_texture_id(batch.texture_base_color_id)
-            batch.texture_normal_id             = resolve_texture_id(batch.texture_normal_id)
-            batch.texture_metallic_roughness_id = resolve_texture_id(batch.texture_metallic_roughness_id)
-            batch.texture_emissive_id           = resolve_texture_id(batch.texture_emissive_id)
+            batch.texture_base_color_id         = self.resolve_texture_id(batch.texture_base_color_id)
+            batch.texture_normal_id             = self.resolve_texture_id(batch.texture_normal_id)
+            batch.texture_metallic_roughness_id = self.resolve_texture_id(batch.texture_metallic_roughness_id)
+            batch.texture_emissive_id           = self.resolve_texture_id(batch.texture_emissive_id)
 
     def apply_batch_texture(
             self,
@@ -1147,7 +1120,6 @@ class AboutWindow(FloatingWindowGPU):
 
         if texture_id <= 0:
             GL.glUniform1i(has_texture_location, 0)
-
             return
 
         GL.glActiveTexture(texture_unit)
@@ -1199,26 +1171,26 @@ class AboutWindow(FloatingWindowGPU):
         if background_alpha <= 0.001:
             return
 
-        current_time_sec = float(time.perf_counter())
+        current_time_sec      = float(time.perf_counter())
 
-        pixel_ratio      = self.devicePixelRatio()
-        window_width_px  = max(1, int(self.width() * pixel_ratio))
-        window_height_px = max(1, int(self.height() * pixel_ratio))
+        pixel_ratio           = self.devicePixelRatio()
+        window_width_px       = max(1, int(self.width() * pixel_ratio))
+        window_height_px      = max(1, int(self.height() * pixel_ratio))
 
-        canvas_geometry = self.cassette_canvas.geometry()
-        canvas_center   = self.content_widget.mapTo(self, canvas_geometry.center())
+        canvas_geometry       = self.cassette_canvas.geometry()
+        canvas_center         = self.content_widget.mapTo(self, canvas_geometry.center())
 
-        field_of_view_y   = 32.0
-        camera_distance_z = 2.05
+        field_of_view_y       = 32.0
+        camera_distance_z     = 2.05
 
-        visible_height_units = 2.0 * math.tan(math.radians(field_of_view_y / 2.0)) * camera_distance_z
-        units_per_pixel      = visible_height_units / float(max(1, self.height()))
+        visible_height_units  = 2.0 * math.tan(math.radians(field_of_view_y / 2.0)) * camera_distance_z
+        units_per_pixel       = visible_height_units / float(max(1, self.height()))
 
-        pixel_offset_x = float(canvas_center.x()) - float(self.width()) / 2.0
-        pixel_offset_y = float(canvas_center.y()) - float(self.height()) / 2.0
+        pixel_offset_x        = float(canvas_center.x()) - float(self.width()) / 2.0
+        pixel_offset_y        = float(canvas_center.y()) - float(self.height()) / 2.0
 
-        model_offset_x = pixel_offset_x * units_per_pixel
-        model_offset_y = -pixel_offset_y * units_per_pixel
+        model_offset_x        = pixel_offset_x * units_per_pixel
+        model_offset_y        = -pixel_offset_y * units_per_pixel
 
         target_model_width_px = float(canvas_geometry.width())
         base_model_scale      = target_model_width_px * units_per_pixel
@@ -1226,7 +1198,14 @@ class AboutWindow(FloatingWindowGPU):
         model_scale           = base_model_scale * scale_multiplier
 
         GL.glClear(GL.GL_DEPTH_BUFFER_BIT)
-        GL.glViewport(0, 0, window_width_px, window_height_px)
+        
+        GL.glViewport(
+            0,
+            0,
+            window_width_px,
+            window_height_px
+        )
+        
         GL.glEnable(GL.GL_DEPTH_TEST)
         GL.glDepthFunc(GL.GL_LEQUAL)
         GL.glEnable(GL.GL_BLEND)
@@ -1237,10 +1216,17 @@ class AboutWindow(FloatingWindowGPU):
         aspect_ratio = float(window_width_px) / float(window_height_px)
 
         projection_matrix = QMatrix4x4()
-        projection_matrix.perspective(field_of_view_y, aspect_ratio, 0.1, 50.0)
+        
+        projection_matrix.perspective(
+            field_of_view_y,
+            aspect_ratio,
+            0.1,
+            50.0
+        )
 
         view_matrix     = QMatrix4x4()
         camera_position = QVector3D(0.0, 0.0, camera_distance_z)
+        
         view_matrix.lookAt(camera_position, QVector3D(0.0, 0.0, 0.0), QVector3D(0.0, 1.0, 0.0))
 
         tilt_x = 0.0
@@ -1266,6 +1252,7 @@ class AboutWindow(FloatingWindowGPU):
             sway_yaw             = math.sin(checking_elapsed_sec * Constants.CHECK_SWAY_FREQUENCY) * Constants.CHECK_SWAY_AMPLITUDE_YAW * sway_intensity
             sway_pitch           = math.sin(checking_elapsed_sec * Constants.CHECK_SWAY_FREQUENCY * 0.7) * Constants.CHECK_SWAY_AMPLITUDE_PITCH * sway_intensity
             sway_roll            = math.sin(checking_elapsed_sec * Constants.CHECK_SWAY_FREQUENCY * 0.5) * Constants.CHECK_SWAY_AMPLITUDE_ROLL * sway_intensity
+        
             self.update()
 
         spin_yaw_angle = float(self.model_spin_yaw_property.value)
@@ -1273,36 +1260,77 @@ class AboutWindow(FloatingWindowGPU):
 
         model_matrix = QMatrix4x4()
         model_matrix.translate(model_offset_x, model_offset_y, 0.0)
+        
         model_matrix.rotate(
             -tilt_x * 1.4 + idle_sway_x + self.cassette_canvas.manual_pitch + sway_pitch,
             1.0, 0.0, 0.0
         )
+        
         model_matrix.rotate(
             tilt_y * 1.4 + idle_sway_y + self.cassette_canvas.manual_yaw + self.model_yaw_offset + spin_yaw_angle + sway_yaw,
             0.0, 1.0, 0.0
         )
-        model_matrix.rotate(tilt_z * 1.2 + sway_roll, 0.0, 0.0, 1.0)
-        model_matrix.rotate(180.0, 0.0, 0.0, 1.0)
+        
+        model_matrix.rotate(
+            tilt_z * 1.2 + sway_roll,
+            0.0,
+            0.0,
+            1.0
+        )
+        
+        model_matrix.rotate(
+            180.0,
+            0.0,
+            0.0,
+            1.0
+        )
+        
         model_matrix.scale(model_scale, model_scale, model_scale)
 
         accent_color_value = QColor(Styles.Colors.NothingAccent)
 
-        GL.glUniformMatrix4fv(self.model_location_projection, 1, GL.GL_FALSE, projection_matrix.data())
-        GL.glUniformMatrix4fv(self.model_location_view, 1, GL.GL_FALSE, view_matrix.data())
-        GL.glUniformMatrix4fv(self.model_location_model, 1, GL.GL_FALSE, model_matrix.data())
-        GL.glUniform3f(self.model_location_camera_position, camera_position.x(), camera_position.y(), camera_position.z())
+        GL.glUniformMatrix4fv(
+            self.model_location_projection,
+            1,
+            GL.GL_FALSE,
+            projection_matrix.data()
+        )
+        
+        GL.glUniformMatrix4fv(
+            self.model_location_view,
+            1,
+            GL.GL_FALSE,
+            view_matrix.data()
+        )
+        
+        GL.glUniformMatrix4fv(
+            self.model_location_model,
+            1,
+            GL.GL_FALSE,
+            model_matrix.data()
+        )
+        
+        GL.glUniform3f(
+            self.model_location_camera_position,
+            camera_position.x(),
+            camera_position.y(),
+            camera_position.z()
+        )
+        
         GL.glUniform3f(
             self.model_location_accent_color,
             accent_color_value.redF(),
             accent_color_value.greenF(),
             accent_color_value.blueF()
         )
+        
         GL.glUniform3f(
             self.model_location_button_light,
             model_offset_x,
             model_offset_y - model_scale * 0.62,
             model_scale * 0.28
         )
+        
         GL.glUniform1f(self.model_location_global_alpha, background_alpha)
         GL.glUniform1f(self.model_location_smear_intensity, float(self.model_smear_intensity_property.value))
         GL.glUniform1f(self.model_location_smear_phase, smear_phase)
@@ -1384,7 +1412,6 @@ class AboutWindow(FloatingWindowGPU):
 
         if random.random() < 0.95:
             webbrowser.open(github_link)
-
             return
 
         fox_image = Utils.get_fox_image()
@@ -1413,6 +1440,7 @@ class AboutWindow(FloatingWindowGPU):
             duration_ms     = 1200,
             easing_function = LoomEngine.Easing.smooth
         )
+        
         self.update()
 
         self.update_checker = Utils.UpdateChecker()
@@ -1421,7 +1449,7 @@ class AboutWindow(FloatingWindowGPU):
         self.update_checker.fetch_latest_release()
 
     def on_model_dragged(self) -> None:
-        if self.model_rotation_easter_egg_shown or self.model_drag_started_at is not None:
+        if self.model_rotation_ee_shown or self.model_drag_started_at is not None:
             return
 
         self.model_drag_started_at = time.perf_counter()
@@ -1434,10 +1462,11 @@ class AboutWindow(FloatingWindowGPU):
         self.model_drag_duration_ms += (time.perf_counter() - self.model_drag_started_at) * 1000.0
         self.model_drag_started_at   = None
         self.model_drag_timer.stop()
-        self.check_model_rotation_easter_egg()
+        
+        self.check_model_rotation_ee()
 
-    def check_model_rotation_easter_egg(self) -> None:
-        if self.model_rotation_easter_egg_shown:
+    def check_model_rotation_ee(self) -> None:
+        if self.model_rotation_ee_shown:
             return
 
         elapsed_ms = self.model_drag_duration_ms
@@ -1448,7 +1477,7 @@ class AboutWindow(FloatingWindowGPU):
         if elapsed_ms < 10000:
             return
 
-        self.model_rotation_easter_egg_shown     = True
+        self.model_rotation_ee_shown     = True
         self.model_drag_timer.stop()
         self.cassette_canvas.is_mouse_pressed    = False
         self.cassette_canvas.drag_start_position = None
@@ -1624,17 +1653,81 @@ class AboutWindow(FloatingWindowGPU):
         ) -> None:
 
         offset_y_property.set_base(start_offset_y)
+        
         opacity_property.set_target(
             value                      = 1.0,
             duration_ms                = duration_ms,
             easing_function            = LoomEngine.Easing.ease_out_cubic,
             multiply_duration_by_speed = False
         )
+        
         offset_y_property.set_target(
             value                      = 0.0,
             duration_ms                = duration_ms,
             easing_function            = LoomEngine.Easing.ease_out_cubic,
             multiply_duration_by_speed = False
+        )
+
+    def on_model_spin_finished(
+            self,
+            is_reverse: bool
+        ) -> None:
+
+        self.model_spin_yaw_property.set_base(0.0)
+
+        if is_reverse:
+            self.is_showing_update_view = False
+
+        self.update()
+
+    def on_model_spin_high_speed_finished(
+            self,
+            stage_two_degrees:        float,
+            final_degrees:            float,
+            deceleration_duration_ms: int,
+            smear_out_duration_ms:    int,
+            is_reverse:               bool
+        ) -> None:
+
+        self.model_spin_yaw_property.play_curve(
+            keyframes                  = [(0.0, stage_two_degrees), (1.0, final_degrees)],
+            duration_ms                = deceleration_duration_ms,
+            easing_function            = LoomEngine.Easing.ease_out_expo,
+            multiply_duration_by_speed = False,
+            finished                   = partial(self.on_model_spin_finished, is_reverse)
+        )
+
+        self.model_smear_intensity_property.set_target(
+            value                      = 0.0,
+            duration_ms                = smear_out_duration_ms,
+            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            multiply_duration_by_speed = False
+        )
+
+    def on_model_spin_acceleration_finished(
+            self,
+            stage_one_degrees:        float,
+            stage_two_degrees:        float,
+            final_degrees:            float,
+            high_speed_duration_ms:   int,
+            deceleration_duration_ms: int,
+            smear_out_duration_ms:    int,
+            is_reverse:               bool
+        ) -> None:
+
+        self.model_spin_yaw_property.play_curve(
+            keyframes                  = [(0.0, stage_one_degrees), (1.0, stage_two_degrees)],
+            duration_ms                = high_speed_duration_ms,
+            easing_function            = LoomEngine.Easing.linear,
+            multiply_duration_by_speed = False,
+            finished                   = partial(
+                self.on_model_spin_high_speed_finished,
+                stage_two_degrees,
+                final_degrees,
+                deceleration_duration_ms,
+                smear_out_duration_ms,
+                is_reverse
+            )
         )
 
     def start_model_spin_sequence(
@@ -1650,38 +1743,6 @@ class AboutWindow(FloatingWindowGPU):
             is_reverse:             bool
         ) -> None:
 
-        def on_spin_finished() -> None:
-            self.model_spin_yaw_property.set_base(0.0)
-
-            if is_reverse:
-                self.is_showing_update_view = False
-
-            self.update()
-
-        def on_high_speed_finished() -> None:
-            self.model_spin_yaw_property.play_curve(
-                keyframes                  = [(0.0, stage_two_degrees), (1.0, final_degrees)],
-                duration_ms                = decel_duration_ms,
-                easing_function            = LoomEngine.Easing.ease_out_expo,
-                multiply_duration_by_speed = False,
-                finished                   = on_spin_finished
-            )
-            self.model_smear_intensity_property.set_target(
-                value                      = 0.0,
-                duration_ms                = smear_out_duration_ms,
-                easing_function            = LoomEngine.Easing.ease_out_cubic,
-                multiply_duration_by_speed = False
-            )
-
-        def on_accel_finished() -> None:
-            self.model_spin_yaw_property.play_curve(
-                keyframes                  = [(0.0, stage_one_degrees), (1.0, stage_two_degrees)],
-                duration_ms                = high_speed_duration_ms,
-                easing_function            = LoomEngine.Easing.linear,
-                multiply_duration_by_speed = False,
-                finished                   = on_high_speed_finished
-            )
-
         self.model_spin_yaw_property.set_base(0.0)
         self.model_spin_yaw_property.play_curve(
             keyframes                  = [(0.0, 0.0), (1.0, stage_one_degrees)],
@@ -1689,7 +1750,16 @@ class AboutWindow(FloatingWindowGPU):
             delay_ms                   = accel_delay_ms,
             easing_function            = LoomEngine.Easing.ease_in_quad,
             multiply_duration_by_speed = False,
-            finished                   = on_accel_finished
+            finished                   = partial(
+                                             self.on_model_spin_acceleration_finished,
+                                             stage_one_degrees,
+                                             stage_two_degrees,
+                                             final_degrees,
+                                             high_speed_duration_ms,
+                                             decel_duration_ms,
+                                             smear_out_duration_ms,
+                                             is_reverse
+                                         )
         )
 
         if accel_delay_ms > 0:
@@ -1721,6 +1791,7 @@ class AboutWindow(FloatingWindowGPU):
             opacity_delay_ms = Constants.FORWARD_DELAY_BUTTONS_OUT_MS,
             offset_delay_ms  = Constants.FORWARD_DELAY_BUTTONS_OUT_MS
         )
+        
         self.animate_panel_out(
             self.about_text_opacity_property,
             self.about_text_offset_y_property,
@@ -1728,6 +1799,7 @@ class AboutWindow(FloatingWindowGPU):
             opacity_delay_ms = Constants.FORWARD_DELAY_TEXT_OUT_MS,
             offset_delay_ms  = 0
         )
+        
         self.animate_panel_out(
             self.title_opacity_property,
             self.title_offset_y_property,
@@ -1815,12 +1887,14 @@ class AboutWindow(FloatingWindowGPU):
             -30.0,
             Constants.FORWARD_DURATION_TITLE_IN_MS
         )
+        
         self.animate_panel_in(
             self.update_info_opacity_property,
             self.update_info_offset_y_property,
             -30.0,
             Constants.FORWARD_DURATION_INFO_IN_MS
         )
+        
         self.animate_panel_in(
             self.update_buttons_opacity_property,
             self.update_buttons_offset_y_property,
@@ -1847,6 +1921,7 @@ class AboutWindow(FloatingWindowGPU):
             opacity_delay_ms = Constants.REVERSE_DELAY_BUTTONS_OUT_MS,
             offset_delay_ms  = Constants.REVERSE_DELAY_BUTTONS_OUT_MS
         )
+        
         self.animate_panel_out(
             self.update_info_opacity_property,
             self.update_info_offset_y_property,
@@ -1854,6 +1929,7 @@ class AboutWindow(FloatingWindowGPU):
             opacity_delay_ms = Constants.REVERSE_DELAY_TEXT_OUT_MS,
             offset_delay_ms  = 0
         )
+        
         self.animate_panel_out(
             self.title_opacity_property,
             self.title_offset_y_property,
@@ -1914,6 +1990,7 @@ class AboutWindow(FloatingWindowGPU):
             steps    = [(Constants.REVERSE_DELAY_ABOUT_IN_MS, 1.0)],
             finished = self.reverse_step_animate_about_interface_in
         )
+        
         self.transition_buttons_gate_property.play_steps(
             steps    = [(Constants.REVERSE_DELAY_ENABLE_BUTTONS_MS, 1.0)],
             finished = self.enable_about_buttons
@@ -1947,12 +2024,14 @@ class AboutWindow(FloatingWindowGPU):
             -30.0,
             Constants.REVERSE_DURATION_TITLE_IN_MS
         )
+        
         self.animate_panel_in(
             self.about_text_opacity_property,
             self.about_text_offset_y_property,
             -30.0,
             Constants.REVERSE_DURATION_ABOUT_IN_MS
         )
+        
         self.animate_panel_in(
             self.about_buttons_opacity_property,
             self.about_buttons_offset_y_property,
@@ -1992,23 +2071,16 @@ class AboutWindow(FloatingWindowGPU):
 
         if platform_name == "win32":
             architecture = "arm64" if is_arm else "x64"
-
             return f"cassette-windows-{architecture}.zip"
 
         elif platform_name == "darwin":
             architecture = "silicon" if is_arm else "intel"
-
             return f"cassette-macos-{architecture}.zip"
 
         architecture = "arm64" if is_arm else "x64"
-
         return f"cassette-linux-{architecture}.zip"
 
-    def find_compatible_asset(
-            self,
-            assets: list[dict[str, object]]
-        ) -> dict[str, object] | None:
-
+    def find_compatible_asset(self, assets: list[dict[str, object]]) -> dict[str, object] | None:
         target_name = self.get_platform_asset_filename()
 
         for asset in assets:
@@ -2126,7 +2198,6 @@ class AboutWindow(FloatingWindowGPU):
     def start_download(self) -> None:
         if not self.download_target_url:
             self.open_github_release()
-
             return
 
         self.is_downloading = True
@@ -2164,6 +2235,7 @@ class AboutWindow(FloatingWindowGPU):
             QNetworkRequest.Attribute.RedirectPolicyAttribute,
             QNetworkRequest.RedirectPolicy.NoLessSafeRedirectPolicy
         )
+
         request.setRawHeader(b"User-Agent", b"Cassette-Updater")
 
         self.download_reply = self.network_manager.get(request)
@@ -2207,9 +2279,7 @@ class AboutWindow(FloatingWindowGPU):
         progress_fraction  = min(1.0, max(0.0, received_bytes / total_bytes))
         progress_percent   = progress_fraction * 100.0
 
-        self.status_label.setText(
-            f"Downloading: {received_megabytes:.1f} MB / {total_megabytes:.1f} MB ({progress_percent:.0f}%)"
-        )
+        self.status_label.setText(f"Downloading: {received_megabytes:.1f} MB / {total_megabytes:.1f} MB ({progress_percent:.0f}%)")
 
         current_bpm = 60.0 + (progress_fraction * 90.0)
         self.pulse_status_widget.set_beats_per_minute(current_bpm, duration_ms = 180)
@@ -2231,17 +2301,14 @@ class AboutWindow(FloatingWindowGPU):
 
         if network_error == QNetworkReply.NetworkError.OperationCanceledError:
             self.clean_up_temporary_file()
-
             return
 
         if network_error != QNetworkReply.NetworkError.NoError:
             self.handle_download_failure("Connection lost during download.")
-
             return
 
         if not self.verify_downloaded_package():
             self.handle_download_failure("The downloaded package is corrupted.")
-
             return
 
         self.is_downloading      = False
@@ -2333,6 +2400,7 @@ class AboutWindow(FloatingWindowGPU):
         self.clean_up_temporary_file()
 
         self.is_downloading = False
+        
         self.update_action_button.setEnabled(True)
         self.update_cancel_button.setText("Later")
 
@@ -2340,12 +2408,10 @@ class AboutWindow(FloatingWindowGPU):
         if not getattr(sys, "frozen", False):
             logger.warning("Running from Python source code. Binary replacement skipped.")
             self.on_ok()
-
             return
 
         if not self.verify_downloaded_package():
             self.handle_download_failure("The downloaded package is corrupted.")
-
             return
 
         executable_path       = sys.executable
@@ -2450,12 +2516,10 @@ rm -f "$0"
     def handle_action_clicked(self) -> None:
         if self.is_ready_to_install:
             self.apply_update_and_restart()
-
             return
 
         if not self.has_sufficient_disk_space():
             self.handle_insufficient_disk_space()
-
             return
 
         executable_path       = sys.executable
@@ -2464,12 +2528,10 @@ rm -f "$0"
         if getattr(sys, "frozen", False):
             if not self.is_safe_application_path(application_directory):
                 self.handle_download_failure("Refused to update: Unsafe target directory.")
-
                 return
 
             if not self.is_directory_writable(application_directory):
                 self.handle_permission_denied()
-
                 return
 
         self.start_download()
@@ -2477,7 +2539,6 @@ rm -f "$0"
     def handle_cancel_clicked(self) -> None:
         if self.is_showing_update_view:
             self.start_reverse_transition_to_about()
-
             return
 
         if self.is_downloading:

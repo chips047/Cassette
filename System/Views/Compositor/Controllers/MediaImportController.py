@@ -22,8 +22,21 @@ from System.Services import (
 class MediaImportController(QObject):
     tooltip_requested     = pyqtSignal(str)
     media_glyph_failed    = pyqtSignal(int, str)
-    media_glyph_spawned   = pyqtSignal(int, str, int, int)
-    media_glyph_completed = pyqtSignal(int, int, object, object, object, object, object)
+    media_glyph_spawned   = pyqtSignal(
+        int,
+        str,
+        int,
+        int
+    )
+    media_glyph_completed = pyqtSignal(
+        int,
+        int,
+        object,
+        object,
+        object,
+        object,
+        object
+    )
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -33,16 +46,36 @@ class MediaImportController(QObject):
 
     # Lifecycle
 
-    def set_composition(
-            self,
-            composition: ProjectSaver.Composition | None
-        ) -> None:
-
+    def set_composition(self, composition: ProjectSaver.Composition | None) -> None:
         self.composition = composition
 
     def cleanup(self) -> None:
         self.cancel_all_imports()
         self.composition = None
+
+    # Drag and Drop Validation
+
+    def supported_media_urls(self, event: object) -> list[str]:
+        supported_paths = []
+
+        for url in event.mimeData().urls():
+            path = url.toLocalFile()
+
+            if MediaConverter.is_image_file(path) or MediaConverter.is_video_file(path):
+                supported_paths.append(path)
+
+        return supported_paths
+
+    def validate_drag_event(self, event: object, composition: object) -> bool:
+        if not composition:
+            return False
+
+        device = Constants.DEVICES.get(composition.model)
+
+        if not device or not device.is_matrix:
+            return False
+
+        return bool(self.supported_media_urls(event))
 
     # Target Resolution
 
@@ -69,7 +102,7 @@ class MediaImportController(QObject):
         row_stride  = row_height + box_spacing
 
         master_track = next(
-            (track for track in track_names if device.is_master_track(track)),
+            (track for track in track_names if device.is_matrix_master_track(track)),
             None
         )
 
@@ -132,7 +165,12 @@ class MediaImportController(QObject):
                 media_pending = True
             )
 
-            self.media_glyph_spawned.emit(glyph_id, target_track, clamped_start_ms, placeholder_duration)
+            self.media_glyph_spawned.emit(
+                glyph_id,
+                target_track,
+                clamped_start_ms,
+                placeholder_duration
+            )
 
             if MediaConverter.is_video_file(path):
                 worker = MediaConverter.VideoConversionWorker(
@@ -143,6 +181,7 @@ class MediaImportController(QObject):
                     clamped_start_ms,
                     self.composition.new_video_asset_path()
                 )
+
                 worker.video_ready.connect(self.on_video_import_ready)
                 worker.failed.connect(self.on_media_import_failed)
 
@@ -193,7 +232,7 @@ class MediaImportController(QObject):
     def on_image_import_ready(
             self,
             glyph_id: int,
-            segments: list[int] | None,
+            segments: list[int]   | None,
             levels:   list[float] | None
         ) -> None:
 

@@ -22,7 +22,7 @@ WALL_TYPE_CONCRETE    = WallTypeDescriptor(55.0, "CONCRETE",    False)
 WALL_TYPE_BRICK_TEAR  = WallTypeDescriptor(56.0, "BRICK_TEAR",  False)
 WALL_TYPE_TILE        = WallTypeDescriptor(57.0, "TILE",        False)
 
-REGISTERED_WALL_TYPES: list[tuple[int, WallTypeDescriptor]] = [
+REGISTERED_WALL_TYPES = [
     (24,  WALL_TYPE_WHITE_NOISE),
     (44,  WALL_TYPE_JITTER),
     (64,  WALL_TYPE_HOLE),
@@ -35,11 +35,7 @@ REGISTERED_WALL_TYPES: list[tuple[int, WallTypeDescriptor]] = [
 
 # Wall Resolvers
 
-def determine_wall_type_from_grid_coordinate(
-        grid_coordinate_x: int,
-        grid_coordinate_z: int
-    ) -> WallTypeDescriptor:
-
+def determine_wall_type_from_grid_coordinate(grid_coordinate_x: int, grid_coordinate_z: int) -> WallTypeDescriptor:
     hash_value = (grid_coordinate_x * 73856093 ^ grid_coordinate_z * 19349663) % 1000
 
     for threshold, wall_descriptor in REGISTERED_WALL_TYPES:

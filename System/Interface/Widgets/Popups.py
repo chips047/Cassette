@@ -11,8 +11,10 @@ from PyQt6 import sip
 from PyQt6.QtCore import (
     Qt,
     QRect,
+    QEvent,
     QPoint,
     QRectF,
+    QObject,
     QPointF
 )
 
@@ -29,11 +31,11 @@ from PyQt6.QtGui import (
 
 from PyQt6.QtWidgets import (
     QWidget,
-    QAbstractButton
+    QAbstractButton,
+    QAbstractScrollArea
 )
 
 from System.Common import (
-    Dev,
     Utils,
     Styles,
     Constants
@@ -109,7 +111,7 @@ class PopupAnimationMixin:
         parent = self.parent()
 
         if parent is not None:
-            bounds_widget = parent.viewport() if hasattr(parent, "viewport") else parent
+            bounds_widget = parent.viewport() if isinstance(parent, QAbstractScrollArea) else parent
             bounds_rect   = bounds_widget.rect()
             top_left      = bounds_widget.mapTo(parent, bounds_rect.topLeft())
 
@@ -145,7 +147,12 @@ class PopupAnimationMixin:
         parent = self.parent()
 
         if parent is None:
-            return self.clamp_to_bounds(x_px, y_px, width_px, height_px)
+            return self.clamp_to_bounds(
+                x_px,
+                y_px,
+                width_px,
+                height_px
+            )
 
         parent_position = parent.mapFromGlobal(QPoint(x_px, y_px))
 
@@ -185,7 +192,12 @@ class PopupAnimationMixin:
         target_x  = active_geometry.x() + self.position_offset.x()
         target_y  = active_geometry.y() + self.position_offset.y()
 
-        clamped_x, clamped_y = self.clamp_to_bounds(target_x, target_y, width_px, height_px)
+        clamped_x, clamped_y = self.clamp_to_bounds(
+            target_x,
+            target_y,
+            width_px,
+            height_px
+        )
 
         self.move(clamped_x, clamped_y)
         self.resize(active_geometry.size())
@@ -213,8 +225,14 @@ class PopupAnimationMixin:
             painter.setPen(QPen(border_color, border_width))
 
             half_stroke = border_width * 0.5
-            surface     = QRectF(self.rect()).adjusted(half_stroke, half_stroke, -half_stroke, -half_stroke)
+            surface     = QRectF(self.rect()).adjusted(
+                half_stroke,
+                half_stroke,
+                -half_stroke,
+                -half_stroke
+            )
             painter.drawRoundedRect(surface, self.corner_radius, self.corner_radius)
+            
             return
 
         painter.setPen(Qt.PenStyle.NoPen)
@@ -272,18 +290,7 @@ class PopupAnimationMixin:
 
 # Keybind Popup
 
-@Dev.track_ram
-class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
-    shared_instance:      KeybindPopup | None               = None
-    shake_radius_px:      float                             = 3.0
-    shake_smoothing_s:    float                             = 0.12
-    shake_frequencies_hz: tuple[float, float, float, float] = (2.3, 5.1, 2.9, 4.3)
-    morph_duration_ms:    int                               = 320
-    fade_in_duration_ms:  int                               = 110
-    fade_out_duration_ms: int                               = 160
-    anchor_gap_px:        int                               = 8
-    border_width_px:      float                             = 1.2
-
+class KeybindPopupWidget(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
 
@@ -307,7 +314,7 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
         self.shake_gain        = 0.0
         self.shake_offset      = QPointF(0.0, 0.0)
         self.shake_phases      = (0.0, 0.0, 0.0, 0.0)
-        self.shake_margin_px   = int(math.ceil(self.shake_radius_px)) + 1
+        self.shake_margin_px   = int(math.ceil(Constants.SHAKE_RADIUS_PX)) + 1
 
         self.morph_handle = LoomEngine.ui_engine.bind(
             owner      = self,
@@ -323,21 +330,6 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
             single_shot = True,
             parent      = self
         )
-
-    # Singleton Access
-
-    @classmethod
-    def instance(cls) -> KeybindPopup:
-        if cls.shared_instance is not None and (
-            sip.isdeleted(cls.shared_instance) or
-            sip.isdeleted(cls.shared_instance.leave_hide_timer)
-        ):
-            cls.shared_instance = None
-
-        if cls.shared_instance is None:
-            cls.shared_instance = cls()
-
-        return cls.shared_instance
 
     # Host Window
 
@@ -373,6 +365,7 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
 
         painter       = QPainter(self)
         alpha_channel = int(max(0.0, min(1.0, float(self.opacity_handle.value))) * 255)
+
         surface       = QRectF(
             self.surface_origin.x() + self.shake_offset.x(),
             self.surface_origin.y() + self.shake_offset.y(),
@@ -386,14 +379,32 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
         painter.setFont(self.font)
 
         if self.source_text == self.destination_text:
-            self.draw_label(painter, surface, self.destination_text, 1.0, alpha_channel)
+            self.draw_label(
+                painter,
+                surface,
+                self.destination_text,
+                1.0,
+                alpha_channel
+            )
             return
 
         source_ratio      = max(0.0, 1.0 - self.current_progress * 2.0)
         destination_ratio = max(0.0, self.current_progress * 2.0 - 1.0)
 
-        self.draw_label(painter, surface, self.source_text,      source_ratio,      alpha_channel)
-        self.draw_label(painter, surface, self.destination_text, destination_ratio, alpha_channel)
+        self.draw_label(
+            painter,
+            surface,
+            self.source_text,
+            source_ratio,
+            alpha_channel
+        )
+        self.draw_label(
+            painter,
+            surface,
+            self.destination_text,
+            destination_ratio,
+            alpha_channel
+        )
 
     def draw_surface(
             self,
@@ -410,12 +421,18 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
         border_color = QColor(self.cached_border_color)
         border_color.setAlpha(alpha)
 
-        half_stroke = self.border_width_px * 0.5
+        half_stroke = Constants.BORDER_WIDTH_PX * 0.5
 
         painter.setBrush(background_color)
-        painter.setPen(QPen(border_color, self.border_width_px))
+        painter.setPen(QPen(border_color, Constants.BORDER_WIDTH_PX))
+
         painter.drawRoundedRect(
-            surface.adjusted(half_stroke, half_stroke, -half_stroke, -half_stroke),
+            surface.adjusted(
+                half_stroke,
+                half_stroke,
+                -half_stroke,
+                -half_stroke
+            ),
             self.corner_radius,
             self.corner_radius
         )
@@ -464,6 +481,7 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
                 return None
 
             return self.resolve_button_rect(self.active_widget)
+
         except RuntimeError:
             return None
 
@@ -485,14 +503,24 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
         ) -> QRect:
 
         desired_x = button_rect.center().x() - width_px // 2
-        desired_y = button_rect.top() - height_px - self.anchor_gap_px
+        desired_y = button_rect.top() - height_px - Constants.ANCHOR_GAP_PX
 
         if desired_y < 0:
-            desired_y = button_rect.bottom() + 1 + self.anchor_gap_px
+            desired_y = button_rect.bottom() + 1 + Constants.ANCHOR_GAP_PX
 
-        clamped_x, clamped_y = self.clamp_to_bounds(desired_x, desired_y, width_px, height_px)
+        clamped_x, clamped_y = self.clamp_to_bounds(
+            desired_x,
+            desired_y,
+            width_px,
+            height_px
+        )
 
-        return QRect(clamped_x, clamped_y, width_px, height_px)
+        return QRect(
+            clamped_x,
+            clamped_y,
+            width_px,
+            height_px
+        )
 
     def interpolate_rectangle(
             self,
@@ -502,8 +530,8 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
         ) -> QRectF:
 
         return QRectF(
-            first.x()      + (second.x()      - first.x())      * progress,
-            first.y()      + (second.y()      - first.y())      * progress,
+            first.x()               + (second.x()      - first.x())      * progress,
+            first.y()               + (second.y()      - first.y())      * progress,
             max(1.0, first.width()  + (second.width()  - first.width())  * progress),
             max(1.0, first.height() + (second.height() - first.height()) * progress)
         )
@@ -518,7 +546,12 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
 
         margin_px         = self.shake_margin_px
         self.current_rect = self.interpolate_rectangle(self.source_rect, self.destination_rect, active_progress)
-        outer_rect        = self.current_rect.adjusted(-margin_px, -margin_px, margin_px, margin_px).toAlignedRect()
+        outer_rect        = self.current_rect.adjusted(
+            -margin_px,
+            -margin_px,
+            margin_px,
+            margin_px
+        ).toAlignedRect()
 
         self.surface_origin = QPointF(
             self.current_rect.x() - outer_rect.x(),
@@ -547,16 +580,13 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
         self.source_text      = source_text
         self.destination_text = destination_text
 
-        options = {
-            "keyframes":       [(0.0, 0.0), (1.0, 1.0)],
-            "duration_ms":     self.morph_duration_ms,
-            "easing_function": LoomEngine.Easing.ease_out_cubic
-        }
+        self.morph_handle.play_curve(
+            keyframes       = [(0.0, 0.0), (1.0, 1.0)],
+            duration_ms     = Constants.MORPH_DURATION_MS,
+            easing_function = LoomEngine.Easing.ease_out_cubic,
+            finished        = finished
+        )
 
-        if finished is not None:
-            options["finished"] = finished
-
-        self.morph_handle.play_curve(**options)
         self.apply_geometry(0.0)
 
     def present(
@@ -572,16 +602,29 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
         self.dismiss_token += 1
 
         if self.isVisible():
-            self.begin_morph(self.current_rect, popup_rect, self.displayed_text(), popup_text)
+            self.begin_morph(
+                self.current_rect,
+                popup_rect,
+                self.displayed_text(),
+                popup_text
+            )
 
             if was_hiding:
                 self.fade_in_popup(float(self.opacity_handle.value))
 
             self.start_shake()
+            
             return
 
-        self.begin_morph(origin_rect, popup_rect, origin_text, popup_text)
+        self.begin_morph(
+            origin_rect,
+            popup_rect,
+            origin_text,
+            popup_text
+        )
+        
         super(PopupAnimationMixin, self).show()
+        
         self.raise_()
         self.fade_in_popup(0.0)
         self.start_shake()
@@ -589,14 +632,14 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
     def fade_in_popup(self, start_value: float) -> None:
         self.opacity_handle.play_curve(
             keyframes       = [(0.0, start_value), (1.0, 1.0)],
-            duration_ms     = max(1, self.fade_in_duration_ms),
+            duration_ms     = max(1, Constants.FADE_IN_DURATION_MS),
             easing_function = LoomEngine.Easing.ease_out_cubic
         )
 
     def fade_out_popup(self, token: int) -> None:
         self.opacity_handle.play_curve(
             keyframes       = [(0.0, float(self.opacity_handle.value)), (1.0, 0.0)],
-            duration_ms     = self.fade_out_duration_ms,
+            duration_ms     = Constants.FADE_OUT_DURATION_MS,
             easing_function = LoomEngine.Easing.ease_out_cubic,
             finished        = lambda: self.on_fade_out_finished(token)
         )
@@ -661,13 +704,13 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
 
         arrived          = self.current_progress >= 0.98 and not self.is_hiding
         target_gain      = 1.0 if arrived else 0.0
-        blend            = 1.0 - math.exp(-delta_s / self.shake_smoothing_s)
+        blend            = 1.0 - math.exp(-delta_s / Constants.SHAKE_SMOOTHING_S)
         self.shake_gain += (target_gain - self.shake_gain) * blend
 
         elapsed                                            = now - self.shake_started_at
         phase_a, phase_b, phase_c, phase_d                 = self.shake_phases
-        frequency_a, frequency_b, frequency_c, frequency_d = self.shake_frequencies_hz
-        radius_px                                          = self.shake_radius_px * self.shake_gain
+        frequency_a, frequency_b, frequency_c, frequency_d = Constants.SHAKE_FREQUENCIES_HZ
+        radius_px                                          = Constants.SHAKE_RADIUS_PX * self.shake_gain
 
         offset_x = radius_px * (
             0.65 * math.sin(math.tau * frequency_a * elapsed + phase_a) +
@@ -759,7 +802,29 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
         if unhovered_signal is not None:
             unhovered_signal.connect(self.handle_unhover)
 
+        target_widget.installEventFilter(self)
         target_widget.destroyed.connect(lambda: self.on_tracked_widget_destroyed(target_widget))
+
+    def eventFilter(
+            self,
+            target_object: QObject,
+            event:         QEvent
+        ) -> bool:
+
+        if target_object is not self.active_widget:
+            return super().eventFilter(target_object, event)
+
+        if not self.is_active_popup():
+            return super().eventFilter(target_object, event)
+
+        if event.type() in (
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.MouseButtonDblClick,
+            QEvent.Type.Wheel
+        ):
+            self.hide()
+
+        return super().eventFilter(target_object, event)
 
     def on_tracked_widget_destroyed(self, target_widget: QWidget) -> None:
         if self.active_widget is not target_widget:
@@ -772,7 +837,7 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
 
     def handle_hover(
             self,
-            fallback_text: str | None     = None,
+            fallback_text: str     | None = None,
             target_widget: QWidget | None = None
         ) -> None:
 
@@ -783,6 +848,9 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
 
         self.ensure_unhover_tracking(widget)
         self.leave_hide_timer.stop()
+
+        if QGuiApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            return
 
         if not self.is_active_popup():
             return
@@ -794,7 +862,7 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
 
     def handle_long_hover(
             self,
-            fallback_text: str | None     = None,
+            fallback_text: str     | None = None,
             target_widget: QWidget | None = None
         ) -> None:
 
@@ -806,6 +874,9 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
         self.ensure_unhover_tracking(widget)
         self.leave_hide_timer.stop()
 
+        if QGuiApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            return
+
         keybind_text = self.resolve_keybind(widget, fallback_text)
 
         if keybind_text:
@@ -814,7 +885,7 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
     def handle_unhover(self) -> None:
         self.schedule_hide()
 
-    # Api
+    # API
 
     def is_active_popup(self) -> bool:
         return self.isVisible() and not self.is_hiding
@@ -852,11 +923,118 @@ class KeybindPopup(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
         self.active_widget = target_widget
         self.button_text   = self.resolve_button_text(target_widget)
 
-        self.present(button_rect, popup_rect, self.button_text, resolved_text)
+        self.present(
+            button_rect,
+            popup_rect,
+            self.button_text,
+            resolved_text
+        )
+
+# Keybind Popup Controller
+
+class KeybindPopup:
+    def __init__(self) -> None:
+        self.popup_widget = None
+
+    def is_widget_alive(self) -> bool:
+        if self.popup_widget is None:
+            return False
+
+        return not (
+            sip.isdeleted(self.popup_widget) or
+            sip.isdeleted(self.popup_widget.leave_hide_timer)
+        )
+
+    def ensure_widget(self) -> KeybindPopupWidget | None:
+        if self.is_widget_alive():
+            return self.popup_widget
+
+        if QGuiApplication.instance() is None:
+            return None
+
+        self.popup_widget = KeybindPopupWidget()
+
+        return self.popup_widget
+
+    def parent(self) -> QWidget | None:
+        if not self.is_widget_alive():
+            return None
+
+        return self.popup_widget.parent()
+
+    def is_active_popup(self) -> bool:
+        if not self.is_widget_alive():
+            return False
+
+        return self.popup_widget.is_active_popup()
+
+    def release_from_host(self) -> None:
+        if not self.is_widget_alive():
+            return
+
+        self.popup_widget.release_from_host()
+
+    def hide(self) -> None:
+        if not self.is_widget_alive():
+            return
+
+        self.popup_widget.hide()
+
+    def schedule_hide(self) -> None:
+        if not self.is_widget_alive():
+            return
+
+        self.popup_widget.schedule_hide()
+
+    def handle_hover(
+            self,
+            fallback_text: str | None     = None,
+            target_widget: QWidget | None = None
+        ) -> None:
+
+        widget = self.ensure_widget()
+
+        if widget is not None:
+            widget.handle_hover(fallback_text, target_widget)
+
+    def handle_long_hover(
+            self,
+            fallback_text: str | None     = None,
+            target_widget: QWidget | None = None
+        ) -> None:
+
+        widget = self.ensure_widget()
+
+        if widget is not None:
+            widget.handle_long_hover(fallback_text, target_widget)
+
+    def handle_unhover(self) -> None:
+        if not self.is_widget_alive():
+            return
+
+        self.popup_widget.handle_unhover()
+
+    def show_for_widget(
+            self,
+            target_widget: QWidget,
+            fallback_text: str | None = None
+        ) -> None:
+
+        widget = self.ensure_widget()
+
+        if widget is not None:
+            widget.show_for_widget(target_widget, fallback_text)
+
+    def __getattr__(self, name: str) -> object:
+        widget = self.ensure_widget()
+
+        if widget is None:
+            raise AttributeError(name)
+
+        return getattr(widget, name)
 
 # Tooltip
 
-@Dev.track_ram
 class Tooltip(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
     def __init__(self, conductor: object) -> None:
         super().__init__(conductor)
@@ -886,7 +1064,14 @@ class Tooltip(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
 
     def layout_for_text(self, text: str) -> tuple[int, int]:
         metrics        = QFontMetrics(self.font)
-        text_rectangle = metrics.boundingRect(0, 0, 700, 1000, Qt.TextFlag.TextWordWrap, text)
+        text_rectangle = metrics.boundingRect(
+            0,
+            0,
+            700,
+            1000,
+            Qt.TextFlag.TextWordWrap,
+            text
+        )
 
         width_px  = text_rectangle.width()  + self.padding_px * 2
         height_px = text_rectangle.height() + self.padding_px * 2
@@ -929,7 +1114,7 @@ class Tooltip(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
 
         return viewport.mapToGlobal(QPoint(int(round(view_x_px)), int(round(view_y_px))))
 
-    # Api
+    # API
 
     def show_text(
             self,
@@ -945,10 +1130,20 @@ class Tooltip(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
 
         width_px, height_px = self.layout_for_text(text)
         x_px, y_px          = self.compute_top_left(position, width_px)
-        x_px, y_px          = self.map_and_clamp_global_position(x_px, y_px, width_px, height_px)
+        x_px, y_px          = self.map_and_clamp_global_position(
+            x_px,
+            y_px,
+            width_px,
+            height_px
+        )
 
         self.text = text
-        self.morph_to_rectangle(QRect(x_px, y_px, width_px, height_px))
+        self.morph_to_rectangle(QRect(
+            x_px,
+            y_px,
+            width_px,
+            height_px
+        ))
         self.show()
         self.update()
 
@@ -961,6 +1156,7 @@ class Tooltip(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
         ) -> None:
 
         self.is_hide_planned = plan_hide
+        
         self.show_text(
             text,
             self.calculate_position(target_item, attach_to_selected),
@@ -988,3 +1184,5 @@ class Tooltip(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWidget):
         ]
 
         self.show_tooltip_at("\n".join(information), item, attach_to_selected = True)
+
+keybind_popup = KeybindPopup()

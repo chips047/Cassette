@@ -89,6 +89,14 @@ class AudioSetupDialog(BPMEditorBase):
         current_position_seconds = self.player.get_position() / 1000
         self.title_label.setText(f"{current_position_seconds:.3f}")
 
+        interval_ms = Player.bpm_informer.get_interval(16)
+
+        self.pulse_title(
+            peak_scale     = 1.25,
+            duration_ms    = interval_ms,
+            enable_haptics = False
+        )
+
     def pulse_title_on_beat(self) -> None:
         if not self.player.is_playing:
             return
@@ -99,8 +107,9 @@ class AudioSetupDialog(BPMEditorBase):
             return
 
         interval_ms = Player.bpm_informer.get_interval(4)
+
         self.pulse_title(
-            peak_scale     = self.bpm_peak_scale + self.squish(audio_level),
+            peak_scale     = 1.4 + self.squish(audio_level),
             duration_ms    = interval_ms,
             enable_haptics = False
         )

@@ -18,8 +18,9 @@ from System.Services import (
     Encoder
 )
 
-from System.Interface import Widgets
+from System.Common import Constants
 
+from System.Interface           import Widgets
 from System.Interface.Animation import LoomEngine
 
 from System.Interface.Windows import (
@@ -28,10 +29,9 @@ from System.Interface.Windows import (
 )
 
 from System.Interface.Windows.DialogWindow import DialogWindow
+from System.Interface.Windows.Helpers      import FloatingWindowDropMixin
 
-from System.Interface.Windows.Helpers import FloatingWindowDropMixin
-
-AUDIO_FILE_EXTENSIONS: tuple[str, ...] = (
+AUDIO_FILE_EXTENSIONS = (
     ".wav",
     ".mp3",
     ".ogg",
@@ -44,7 +44,7 @@ AUDIO_FILE_EXTENSIONS: tuple[str, ...] = (
     ".webm"
 )
 
-SAVE_FILE_EXTENSIONS: tuple[str, ...] = (
+SAVE_FILE_EXTENSIONS = (
     ".json",
     ".txt"
 )
@@ -65,6 +65,7 @@ class ImportWarningDialog(DialogWindow):
             "- Boppity bippity, your breathing is now a conscious activity.",
             600
         )
+
         self.content_layout.insertWidget(1, self.description_label)
         self.adjustSize()
 
@@ -82,6 +83,7 @@ class ImportWindow(FloatingWindowDropMixin, BPMEditorBase):
             return False
 
         cls.import_warning_shown = True
+
         return True
 
     def __init__(
@@ -215,12 +217,14 @@ class ImportWindow(FloatingWindowDropMixin, BPMEditorBase):
                 self.save_button_target_width = max(240, (self.audio_path_button.width() - 8) // 2)
 
             self.save_path_button.setMinimumWidth(0)
+            
             self.save_button_ratio_handle.play_curve(
                 keyframes       = [(0.0, float(self.save_button_ratio_handle.value)), (1.0, 0.0)],
                 duration_ms     = 380,
                 easing_function = LoomEngine.Easing.ease_out_cubic,
                 finished        = self.on_save_button_collapsed
             )
+            
             return
 
         if self.audio_path_button.width() > 480:
@@ -292,7 +296,7 @@ class ImportWindow(FloatingWindowDropMixin, BPMEditorBase):
             [
                 "*.wav", "*.mp3", "*.ogg",
                 "*.flac", "*.opus", "*.mp4",
-                "*.mkv", "*.mov"
+                "*.mkv", "*.mov", "*.m4a"
             ],
             "Audiofile"
         )
@@ -357,6 +361,7 @@ class ImportWindow(FloatingWindowDropMixin, BPMEditorBase):
                 mime_type == "application/ogg" or
                 lower_path.endswith(AUDIO_FILE_EXTENSIONS)
             )
+            
             is_save_file   = (
                 mime_type in ("text/plain", "application/json") or
                 lower_path.endswith(SAVE_FILE_EXTENSIONS)
@@ -375,21 +380,7 @@ class ImportWindow(FloatingWindowDropMixin, BPMEditorBase):
 
         if not found_valid_file:
             Player.ui_player.play_sound("Alerts/Errors/MegaCritical")
-            self.title_label.setText(
-                random.choice(
-                    [
-                        "Uhhm, no.",
-                        "Huh?",
-                        "How do I read that?",
-                        "That's not music or video.",
-                        "I only eat audio and video files.",
-                        "Nice try, but no.",
-                        "Wrong tape.",
-                        "Unsupported format.",
-                        "Maybe try a .wav or .mp4?"
-                    ]
-                )
-            )
+            self.title_label.setText(random.choice(Constants.WRONG_FILE_TEXTS))
 
         else:
             self.title_label.setText("Import")
@@ -425,17 +416,14 @@ class ImportWindow(FloatingWindowDropMixin, BPMEditorBase):
 
         except Encoder.ZeroGlyphsError:
             ErrorWindow("No glyphs?", "The save file doesn't contain any valid glyphs. File may be corrupted.").exec()
-
             return
 
         except Encoder.LabelsNoModelError:
             ErrorWindow("Woops.", "Unable to determine the model from the save file. File may be corrupted.").exec()
-
             return
 
         except Encoder.UnknownFileFormatError:
             ErrorWindow("Woops.", "Unknown file format. Make sure you are importing a valid save file.").exec()
-
             return
 
         bpm_settings = self.get_bpm_settings()

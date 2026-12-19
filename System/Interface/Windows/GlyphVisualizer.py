@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import numpy
 
 from OpenGL    import GL
@@ -18,12 +19,11 @@ from PyQt6.QtGui import (
 )
 
 from PyQt6.QtWidgets import (
-    QApplication,
-    QSizePolicy
+    QSizePolicy,
+    QApplication
 )
 
 from System.Common import (
-    Dev,
     Utils,
     Constants
 )
@@ -35,7 +35,6 @@ from System.Interface.Windows   import FloatingWindowGPU
 
 # Glyph Visualizer
 
-@Dev.track_ram
 class GlyphVisualizer(FloatingWindowGPU):
     def __init__(
             self,
@@ -66,20 +65,25 @@ class GlyphVisualizer(FloatingWindowGPU):
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Expanding
         )
+
         self.layout().setAlignment(self.content_widget, Qt.AlignmentFlag(0))
 
-        self.glyphs_gpu       = []
-        self.total_segments   = 0
+        self.glyphs_gpu               = []
+        self.glyph_index_by_id        = {}
+        self.total_segments           = 0
+        self.last_highlight_entries   = []
+        self.highlight_tick_connected = False
+        self.highlight_stopwatch      = QElapsedTimer()
 
-        self.is_playing       = False
-        self.last_scrubbed_ms = 0
+        self.is_playing               = False
+        self.last_scrubbed_ms         = 0
 
         self.initialize_geometry()
 
     # Sizing and Expansion Animation
 
     def get_content_target_size(self) -> tuple[int, int]:
-        target_w = int(self.map_width * self.target_scale) + 80
+        target_w = int(self.map_width  * self.target_scale) + 80
         target_h = int(self.map_height * self.target_scale) + 80
 
         return target_w, target_h
@@ -234,14 +238,27 @@ class GlyphVisualizer(FloatingWindowGPU):
 
             current_global_offset += glyph["segment_count"]
 
-        self.total_segments = current_global_offset
-        self.global_levels  = numpy.zeros(self.total_segments, dtype = numpy.float32)
+        self.glyph_index_by_id        = {glyph["id"]: glyph for glyph in self.glyphs_gpu}
+        self.total_segments           = current_global_offset
+        self.global_levels            = numpy.zeros((self.total_segments, 2), dtype = numpy.float32)
+        self.target_highlight_levels  = numpy.zeros(self.total_segments, dtype = numpy.float32)
+        self.current_highlight_levels = numpy.zeros(self.total_segments, dtype = numpy.float32)
 
     def initialize_shared_buffer(self) -> None:
         self.levels_texture = GL.glGenTextures(1)
 
         GL.glBindTexture(GL.GL_TEXTURE_1D, self.levels_texture)
-        GL.glTexImage1D(GL.GL_TEXTURE_1D, 0, GL.GL_R32F, self.total_segments, 0, GL.GL_RED, GL.GL_FLOAT, None)
+        GL.glTexImage1D(
+            GL.GL_TEXTURE_1D,
+            0,
+            GL.GL_RG32F,
+            self.total_segments,
+            0,
+            GL.GL_RG,
+            GL.GL_FLOAT,
+            None
+        )
+
         GL.glTexParameteri(GL.GL_TEXTURE_1D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_NEAREST)
         GL.glTexParameteri(GL.GL_TEXTURE_1D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_NEAREST)
         GL.glTexParameteri(GL.GL_TEXTURE_1D, GL.GL_TEXTURE_WRAP_S,     GL.GL_CLAMP_TO_EDGE)
@@ -258,13 +275,13 @@ class GlyphVisualizer(FloatingWindowGPU):
         position_x, position_y = data["position"]
         points_per_segment     = 60
 
-        total_length   = path.length()
-        segment_length = total_length / segment_count
+        total_length           = path.length()
+        segment_length         = total_length / segment_count
 
-        all_vertices          = []
-        starts                = []
-        counts                = []
-        current_buffer_offset = 0
+        all_vertices           = []
+        starts                 = []
+        counts                 = []
+        current_buffer_offset  = 0
 
         for segment_index in range(segment_count):
             start_distance = segment_index * segment_length
@@ -302,6 +319,7 @@ class GlyphVisualizer(FloatingWindowGPU):
             "counts":            numpy.array(counts, dtype = numpy.int32),
             "segment_count":     segment_count,
             "global_base_index": global_offset,
+            "thickness":         float(data.get("thickness", self.map_data.get("thickness", 2.2))),
             "schedule":          []
         }
 
@@ -353,12 +371,25 @@ class GlyphVisualizer(FloatingWindowGPU):
 
             GL.glBindVertexArray(glyph["vao"])
             GL.glBindBuffer(GL.GL_ARRAY_BUFFER, glyph["vbo"])
-            GL.glBufferData(GL.GL_ARRAY_BUFFER, glyph["vbo_data"].nbytes, glyph["vbo_data"], GL.GL_STATIC_DRAW)
+            GL.glBufferData(
+                GL.GL_ARRAY_BUFFER,
+                glyph["vbo_data"].nbytes,
+                glyph["vbo_data"],
+                GL.GL_STATIC_DRAW
+            )
 
             stride = 20
 
             for attribute_index, size, offset in [(0, 2, 0), (1, 2, 8), (2, 1, 16)]:
-                GL.glVertexAttribPointer(attribute_index, size, GL.GL_FLOAT, GL.GL_FALSE, stride, GL.ctypes.c_void_p(offset))
+                GL.glVertexAttribPointer(
+                    attribute_index,
+                    size,
+                    GL.GL_FLOAT,
+                    GL.GL_FALSE,
+                    stride,
+                    GL.ctypes.c_void_p(offset)
+                )
+
                 GL.glEnableVertexAttribArray(attribute_index)
 
     def paintGL(self) -> None:
@@ -368,18 +399,44 @@ class GlyphVisualizer(FloatingWindowGPU):
 
         GL.glActiveTexture(GL.GL_TEXTURE0)
         GL.glBindTexture(GL.GL_TEXTURE_1D, self.levels_texture)
-        GL.glTexSubImage1D(GL.GL_TEXTURE_1D, 0, 0, self.total_segments, GL.GL_RED, GL.GL_FLOAT, self.global_levels)
+        
+        GL.glTexSubImage1D(
+            GL.GL_TEXTURE_1D,
+            0,
+            0,
+            self.total_segments,
+            GL.GL_RG,
+            GL.GL_FLOAT,
+            self.global_levels
+        )
+        
         GL.glUniform1i(self.uniform_locations["levels_tex"], 0)
 
         mvp = self.calculate_matrix(2.0, 2.0)
         mvp.scale(self.visual_scale, self.visual_scale, 1.0)
 
-        GL.glUniformMatrix4fv(self.uniform_locations["mvp"], 1, GL.GL_FALSE, mvp.data())
-        GL.glUniform1f(self.uniform_locations["thickness"], float(self.map_data.get("thickness", 2.2)))
+        GL.glUniformMatrix4fv(
+            self.uniform_locations["mvp"],
+            1,
+            GL.GL_FALSE,
+            mvp.data()
+        )
+
+        current_thickness = None
 
         for glyph in self.glyphs_gpu:
+            if glyph["thickness"] != current_thickness:
+                current_thickness = glyph["thickness"]
+                GL.glUniform1f(self.uniform_locations["thickness"], current_thickness)
+
             GL.glBindVertexArray(glyph["vao"])
-            GL.glMultiDrawArrays(GL.GL_TRIANGLE_STRIP, glyph["starts"], glyph["counts"], len(glyph["starts"]))
+            
+            GL.glMultiDrawArrays(
+                GL.GL_TRIANGLE_STRIP,
+                glyph["starts"],
+                glyph["counts"],
+                len(glyph["starts"])
+            )
 
     # Animations
 
@@ -429,7 +486,7 @@ class GlyphVisualizer(FloatingWindowGPU):
             items:         dict
         ) -> dict:
 
-        if display_track != Constants.MASTER_TRACK_IDENTIFIER and not self.device.is_segment_track(display_track):
+        if not self.device.is_master_track(display_track) and not self.device.is_segment_track(display_track):
             return {display_track: items}
 
         expanded = {}
@@ -440,6 +497,7 @@ class GlyphVisualizer(FloatingWindowGPU):
                 item.get("segments"),
                 item.get("segment_levels")
             ):
+                
                 item_copy = dict(item)
 
                 if real_segments is None:
@@ -459,6 +517,111 @@ class GlyphVisualizer(FloatingWindowGPU):
 
         return expanded
 
+    # Highlighting
+
+    def expand_highlight_entry(self, entry_data: dict) -> list[tuple[str, list[int] | None, list[float] | None]]:
+        display_track  = entry_data["track"]
+        segments       = entry_data.get("segments")
+        segment_levels = entry_data.get("segment_levels")
+
+        if not self.device.is_master_track(display_track) and not self.device.is_segment_track(display_track):
+            return [(display_track, segments, segment_levels)]
+
+        return self.device.expand_display_track_with_levels(
+            display_track,
+            segments,
+            segment_levels
+        )
+
+    def apply_highlight_entry(
+            self,
+            entry_data: dict,
+            weight:     float
+        ) -> None:
+
+        for real_track, real_segments, real_levels in self.expand_highlight_entry(entry_data):
+            glyph_info = self.glyph_index_by_id.get(real_track)
+
+            if glyph_info is None:
+                continue
+
+            base_index    = glyph_info["global_base_index"]
+            segment_count = glyph_info["segment_count"]
+
+            if real_segments is None:
+                target_slice                               = slice(base_index, base_index + segment_count)
+                self.target_highlight_levels[target_slice] = numpy.maximum(
+                    self.target_highlight_levels[target_slice],
+                    weight
+                )
+
+                continue
+
+            has_levels = real_levels is not None and len(real_levels) == len(real_segments)
+
+            for index, segment_index in enumerate(real_segments):
+                if not (0 <= segment_index < segment_count):
+                    continue
+
+                level_multiplier = max(0.0, min(1.0, float(real_levels[index]))) if has_levels else 1.0
+                target_index     = base_index + segment_index
+                candidate_value  = weight * level_multiplier
+
+                if candidate_value > self.target_highlight_levels[target_index]:
+                    self.target_highlight_levels[target_index] = candidate_value
+
+    def set_highlights(self, highlight_entries: list[tuple[dict, float]]) -> None:
+        self.last_highlight_entries = list(highlight_entries)
+        self.target_highlight_levels.fill(0.0)
+
+        if not self.is_playing:
+            for entry_data, weight in highlight_entries:
+                self.apply_highlight_entry(entry_data, weight)
+
+        self.start_highlight_animation()
+
+    def start_highlight_animation(self) -> None:
+        if self.total_segments <= 0:
+            return
+
+        difference = float(numpy.max(numpy.abs(self.target_highlight_levels - self.current_highlight_levels)))
+
+        if difference <= 0.004:
+            self.current_highlight_levels[:] = self.target_highlight_levels
+            self.global_levels[:, 1]         = self.current_highlight_levels
+            self.update()
+            
+            return
+
+        self.highlight_stopwatch.restart()
+
+        if self.highlight_tick_connected:
+            return
+
+        LoomEngine.ui_engine.updated.connect(self.process_highlight_tick)
+        self.highlight_tick_connected = True
+
+    def stop_highlight_animation(self) -> None:
+        if not self.highlight_tick_connected:
+            return
+
+        LoomEngine.ui_engine.updated.disconnect(self.process_highlight_tick)
+        self.highlight_tick_connected = False
+
+    def process_highlight_tick(self) -> None:
+        delta_sec = min(0.05, max(0.001, float(self.highlight_stopwatch.restart()) / 1000.0))
+        blend     = 1.0 - math.exp(-delta_sec * 18.0)
+
+        self.current_highlight_levels += (self.target_highlight_levels - self.current_highlight_levels) * blend
+        difference                     = float(numpy.max(numpy.abs(self.target_highlight_levels - self.current_highlight_levels)))
+
+        if difference <= 0.004:
+            self.current_highlight_levels[:] = self.target_highlight_levels
+            self.stop_highlight_animation()
+
+        self.global_levels[:, 1] = self.current_highlight_levels
+        self.update()
+
     # Playback
 
     def play_all(self, ms_start: int = 0) -> None:
@@ -466,6 +629,8 @@ class GlyphVisualizer(FloatingWindowGPU):
         self.virtual_time      = ms_start
         self.last_process_time = 0
 
+        self.target_highlight_levels.fill(0.0)
+        self.start_highlight_animation()
         self.elapsed.start()
 
         if not self.schedule_connected:
@@ -482,10 +647,11 @@ class GlyphVisualizer(FloatingWindowGPU):
         self.virtual_time      = 0
         self.last_process_time = 0
 
+        self.set_highlights(self.last_highlight_entries)
         self.update()
 
     def update_levels_for_time(self, now_ms: float) -> None:
-        self.global_levels.fill(0)
+        self.global_levels[:, 0].fill(0.0)
 
         for glyph in self.glyphs_gpu:
             base_index = glyph["global_base_index"]
@@ -498,11 +664,11 @@ class GlyphVisualizer(FloatingWindowGPU):
                 target     = self.get_target_slice(item, base_index, glyph["segment_count"])
 
                 if "segment_levels" in item and "segments" in item and len(item["segment_levels"]) == len(item["segments"]):
-                    scaled_levels              = numpy.array(item["segment_levels"], dtype = numpy.float32) * brightness
-                    self.global_levels[target] = numpy.maximum(self.global_levels[target], scaled_levels)
+                    scaled_levels                 = numpy.array(item["segment_levels"], dtype = numpy.float32) * brightness
+                    self.global_levels[target, 0] = numpy.maximum(self.global_levels[target, 0], scaled_levels)
 
                 else:
-                    self.global_levels[target] = numpy.maximum(self.global_levels[target], brightness)
+                    self.global_levels[target, 0] = numpy.maximum(self.global_levels[target, 0], brightness)
 
     def process_schedule(self) -> None:
         real_elapsed            = self.elapsed.elapsed()
@@ -599,5 +765,37 @@ class GlyphVisualizer(FloatingWindowGPU):
     def exit(self, cleanup: bool = True) -> None:
         self.allow_exit = True
         self.stop_all()
+        self.stop_highlight_animation()
         self.resize_timer.stop()
         self.scale_out(cleanup)
+
+    def really_close(self) -> None:
+        self.stop_highlight_animation()
+
+        if self.isValid() and self.context() is not None:
+            self.makeCurrent()
+
+            try:
+                for glyph in self.glyphs_gpu:
+                    if "vao" in glyph and glyph["vao"]:
+                        GL.glDeleteVertexArrays(1, [glyph["vao"]])
+                        glyph["vao"] = None
+
+                    if "vbo" in glyph and glyph["vbo"]:
+                        GL.glDeleteBuffers(1, [glyph["vbo"]])
+                        glyph["vbo"] = None
+
+                if getattr(self, "levels_texture", None):
+                    GL.glDeleteTextures(1, [self.levels_texture])
+                    self.levels_texture = None
+
+                if getattr(self, "shader_program", None):
+                    GL.glDeleteProgram(self.shader_program)
+                    self.shader_program = None
+
+            except Exception:
+                pass
+
+            self.doneCurrent()
+
+        super().really_close()

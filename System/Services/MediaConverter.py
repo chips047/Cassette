@@ -4,6 +4,7 @@ import os
 import json
 import math
 import zlib
+import numpy
 import base64
 import platform
 import tempfile
@@ -12,12 +13,14 @@ import subprocess
 
 from collections import OrderedDict
 
-import numpy
-
-from PyQt6.QtGui import QImage
+from PyQt6.QtGui import (
+    QImage,
+    QPainter
+)
 
 from PyQt6.QtCore import (
     Qt,
+    QRectF,
     QThread,
     pyqtSignal
 )
@@ -26,7 +29,7 @@ from loguru import logger
 
 from System.Common import Constants
 
-IMAGE_EXTENSIONS: tuple[str, ...] = (
+IMAGE_EXTENSIONS = (
     ".png",
     ".jpg",
     ".jpeg",
@@ -35,7 +38,7 @@ IMAGE_EXTENSIONS: tuple[str, ...] = (
     ".gif"
 )
 
-VIDEO_EXTENSIONS: tuple[str, ...] = (
+VIDEO_EXTENSIONS = (
     ".mp4",
     ".mkv",
     ".mov",
@@ -45,11 +48,11 @@ VIDEO_EXTENSIONS: tuple[str, ...] = (
 )
 
 DEFAULT_VIDEO_FPS      = 12
-MAX_CACHED_VIDEOS      = 12
+MAX_CACHED_VIDEOS      = 100
 MAX_CACHED_VIDEO_BYTES = 128 * 1024 * 1024
 MAX_VIDEO_FRAMES       = 50000
 
-DECODED_VIDEO_CACHE: OrderedDict[str, numpy.ndarray] = OrderedDict()
+DECODED_VIDEO_CACHE       = OrderedDict()
 DECODED_VIDEO_CACHE_BYTES = 0
 DECODED_VIDEO_CACHE_LOCK  = threading.RLock()
 
@@ -57,7 +60,6 @@ DECODED_VIDEO_CACHE_LOCK  = threading.RLock()
 
 def is_image_file(file_path: str) -> bool:
     return file_path.lower().endswith(IMAGE_EXTENSIONS)
-
 
 def is_video_file(file_path: str) -> bool:
     return file_path.lower().endswith(VIDEO_EXTENSIONS)
@@ -71,7 +73,6 @@ def compute_otsu_balance_percent(normalized_values: numpy.ndarray) -> int:
     histogram, _ = numpy.histogram(normalized_values, bins = 100, range = (0.0, 1.0))
 
     return compute_otsu_balance_percent_from_histogram(histogram)
-
 
 def compute_otsu_balance_percent_from_histogram(histogram: numpy.ndarray) -> int:
     total_pixels = float(numpy.sum(histogram))
@@ -109,7 +110,6 @@ def compute_otsu_balance_percent_from_histogram(histogram: numpy.ndarray) -> int
 
     return max(10, min(90, best_threshold))
 
-
 def build_balance_lookup_table(balance_percent: int) -> numpy.ndarray:
     if balance_percent <= 0:
         return numpy.ones(256, dtype = numpy.float32)
@@ -133,12 +133,7 @@ def build_balance_lookup_table(balance_percent: int) -> numpy.ndarray:
 
     return adjusted.astype(numpy.float32)
 
-
-def apply_bw_balance(
-        normalized_values: numpy.ndarray,
-        balance_percent:   int
-    ) -> list[float]:
-
+def apply_bw_balance(normalized_values: numpy.ndarray, balance_percent: int) -> list[float]:
     if balance_percent <= 0:
         return [1.0] * len(normalized_values)
 
@@ -159,7 +154,6 @@ def apply_bw_balance(
     adjusted[adjusted < 0.04]             = 0.0
 
     return adjusted.tolist()
-
 
 def levels_to_segments(levels: list[float]) -> tuple[list[int] | None, list[float] | None]:
     rounded       = [round(max(0.0, min(1.0, float(value))), 3) for value in levels]
@@ -183,11 +177,7 @@ def levels_to_segments(levels: list[float]) -> tuple[list[int] | None, list[floa
 
 # Matrix Patch Geometry
 
-def build_matrix_patch_bounds(
-        device:      object,
-        sample_side: int
-    ) -> list[tuple[int, int, int, int]]:
-
+def build_matrix_patch_bounds(device: object, sample_side: int) -> list[tuple[int, int, int, int]]:
     matrix_side = len(device.matrix_rows) if device.matrix_rows else 25
     radius_px   = max(1, sample_side // (matrix_side * 2))
     bounds      = []
@@ -208,36 +198,73 @@ def build_matrix_patch_bounds(
 # Image Conversion
 
 def pixelate_image_to_luminances(
-        image:  QImage,
-        device: object
+        image:     QImage,
+        device:    object,
+        crop_rect: QRectF | None = None
     ) -> numpy.ndarray:
 
-    square_side = min(image.width(), image.height())
+    matrix_side = len(device.matrix_rows) if device.matrix_rows else 25
+    sample_side = matrix_side * 4
 
-    if square_side <= 0:
-        return numpy.empty(0, dtype = numpy.float32)
+    if crop_rect is not None and crop_rect.isValid():
+        aligned_rect = crop_rect.toAlignedRect().intersected(image.rect())
 
-    crop_x       = (image.width() - square_side) // 2
-    crop_y       = (image.height() - square_side) // 2
-    square_image = image.copy(crop_x, crop_y, square_side, square_side)
+        if aligned_rect.isEmpty():
+            return numpy.empty(0, dtype = numpy.float32)
 
-    matrix_side  = len(device.matrix_rows) if device.matrix_rows else 25
-    sample_side  = matrix_side * 4
-    scaled_image = square_image.scaled(
-        sample_side,
-        sample_side,
-        Qt.AspectRatioMode.IgnoreAspectRatio,
-        Qt.TransformationMode.SmoothTransformation
-    ).convertToFormat(QImage.Format.Format_RGBA8888)
+        cropped_image = image.copy(aligned_rect)
+        
+        scaled_fitted = cropped_image.scaled(
+            sample_side,
+            sample_side,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation
+        ).convertToFormat(QImage.Format.Format_RGBA8888)
+
+        scaled_image = QImage(sample_side, sample_side, QImage.Format.Format_RGBA8888)
+        scaled_image.fill(Qt.GlobalColor.transparent)
+
+        draw_x = (sample_side - scaled_fitted.width()) // 2
+        draw_y = (sample_side - scaled_fitted.height()) // 2
+
+        painter = QPainter(scaled_image)
+        painter.drawImage(draw_x, draw_y, scaled_fitted)
+        painter.end()
+
+    else:
+        square_side = min(image.width(), image.height())
+
+        if square_side <= 0:
+            return numpy.empty(0, dtype = numpy.float32)
+
+        crop_x       = (image.width() - square_side) // 2
+        crop_y       = (image.height() - square_side) // 2
+        square_image = image.copy(
+            crop_x,
+            crop_y,
+            square_side,
+            square_side
+        )
+
+        scaled_image = square_image.scaled(
+            sample_side,
+            sample_side,
+            Qt.AspectRatioMode.IgnoreAspectRatio,
+            Qt.TransformationMode.SmoothTransformation
+        ).convertToFormat(QImage.Format.Format_RGBA8888)
 
     pointer = scaled_image.constBits()
     pointer.setsize(scaled_image.sizeInBytes())
 
     raw_array = numpy.frombuffer(bytes(pointer), dtype = numpy.uint8).reshape(
-        (sample_side, sample_side, 4)
+        (
+            sample_side, sample_side,
+            4
+        )
     ).astype(numpy.float32)
 
     alpha_channel  = raw_array[:, :, 3] / 255.0
+    
     luminance_grid = (
         0.299 * raw_array[:, :, 0] +
         0.587 * raw_array[:, :, 1] +
@@ -245,6 +272,7 @@ def pixelate_image_to_luminances(
     ) * alpha_channel
 
     patch_bounds   = build_matrix_patch_bounds(device, sample_side)
+    
     sampled_values = [
         float(numpy.mean(luminance_grid[min_y:max_y, min_x:max_x]))
         for min_y, max_y, min_x, max_x in patch_bounds
@@ -262,7 +290,7 @@ def pixelate_image_to_luminances(
 # Video Conversion
 
 def build_hidden_subprocess_options() -> dict[str, object]:
-    options: dict[str, object] = {
+    options = {
         "capture_output": True,
         "text":           False,
         "shell":          False
@@ -277,7 +305,6 @@ def build_hidden_subprocess_options() -> dict[str, object]:
         options["startupinfo"]   = startup_info
 
     return options
-
 
 def probe_video_info(video_path: str) -> tuple[int, int, int]:
     if not os.path.exists(video_path):
@@ -322,12 +349,10 @@ def probe_video_info(video_path: str) -> tuple[int, int, int]:
     except Exception:
         return 0, 0, 0
 
-
 def probe_video_duration_ms(video_path: str) -> int:
     duration_ms, _, _ = probe_video_info(video_path)
 
     return duration_ms
-
 
 def convert_video_to_matrix_data(
         video_path:      str,
@@ -515,7 +540,6 @@ def convert_video_to_matrix_data(
 
         raise
 
-
 def decode_video_frames(
         frames_blob: str               = "",
         frame_count: int               = 0,
@@ -604,16 +628,10 @@ def decode_video_frames(
 
     return decoded
 
-
-def evaluate_video_frame_levels(
-        frame_uint8:      numpy.ndarray,
-        contrast_percent: int
-    ) -> list[float]:
-
+def evaluate_video_frame_levels(frame_uint8: numpy.ndarray, contrast_percent: int) -> list[float]:
     lookup_table = build_balance_lookup_table(contrast_percent)
 
     return lookup_table[frame_uint8].tolist()
-
 
 def expand_video_glyph(
         glyph:       dict,
@@ -640,7 +658,12 @@ def expand_video_glyph(
     frames_blob = str(video_data.get("frames_blob", ""))
     frames_path = frames_path or video_data.get("frames_path")
 
-    decoded_frames = decode_video_frames(frames_blob, frame_count, led_count, frames_path)
+    decoded_frames = decode_video_frames(
+        frames_blob,
+        frame_count,
+        led_count,
+        frames_path
+    )
 
     if decoded_frames.size == 0:
         return []
@@ -673,8 +696,8 @@ def expand_video_glyph(
 
     total_steps = max(1, int(math.ceil(glyph_duration_ms / frame_duration_ms)))
 
-    output_events:      list[dict]   = []
-    previous_signature: tuple | None = None
+    output_events = []
+    previous_signature = None
 
     for step in range(total_steps):
         if QThread.currentThread().isInterruptionRequested():
@@ -752,6 +775,7 @@ class VideoConversionWorker(QThread):
                 self.device,
                 output_path = self.output_path
             )
+            
             video_data["frames_file"] = os.path.basename(self.output_path)
 
             glyph = {
@@ -760,16 +784,22 @@ class VideoConversionWorker(QThread):
                 "track":    "A",
                 "video":    video_data
             }
+            
             events = expand_video_glyph(glyph, self.model, self.output_path)
             self.video_ready.emit(self.glyph_id, video_data, events)
 
-        except (OSError, RuntimeError, ValueError, zlib.error) as error:
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            zlib.error
+        ) as error:
+        
             for path in (self.output_path, f"{self.output_path}.tmp"):
                 if os.path.exists(path):
                     os.remove(path)
 
             self.failed.emit(self.glyph_id, str(error))
-
 
 class VideoAssetConversionWorker(QThread):
     asset_ready = pyqtSignal(dict)
@@ -795,6 +825,7 @@ class VideoAssetConversionWorker(QThread):
                 self.device,
                 output_path = self.output_path
             )
+
             video_data["frames_file"] = os.path.basename(self.output_path)
             self.asset_ready.emit(video_data)
 
@@ -804,7 +835,6 @@ class VideoAssetConversionWorker(QThread):
 
             if not self.isInterruptionRequested():
                 self.failed.emit(str(error))
-
 
 class ImageConversionWorker(QThread):
     image_ready = pyqtSignal(int, object, object)
@@ -839,7 +869,6 @@ class ImageConversionWorker(QThread):
 
         except (OSError, ValueError) as error:
             self.failed.emit(self.glyph_id, str(error))
-
 
 class VideoExpansionWorker(QThread):
     video_ready = pyqtSignal(int, int, list)

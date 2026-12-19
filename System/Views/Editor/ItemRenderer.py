@@ -17,14 +17,14 @@ from .Items import (
 
 class ItemRenderer:
     def __init__(self) -> None:
-        self.televisions:    TelevisionCollection    = TelevisionCollection()
-        self.scanner:        ScannerPickupItem       = ScannerPickupItem()
-        self.sprite:         ChipsaEntityManager     = ChipsaEntityManager()
-        self.monster:        MonsterEntityManager    = MonsterEntityManager()
-        self.paintings:      PaintingCollection      = PaintingCollection()
-        self.chairs:         ChairCollection         = ChairCollection()
-        self.laptops:        LaptopCollection        = LaptopCollection()
-        self.shadows:        CornerShadowCollection  = CornerShadowCollection()
+        self.televisions = TelevisionCollection()
+        self.scanner     = ScannerPickupItem()
+        self.sprite      = ChipsaEntityManager()
+        self.monster     = MonsterEntityManager()
+        self.paintings   = PaintingCollection()
+        self.chairs      = ChairCollection()
+        self.laptops     = LaptopCollection()
+        self.shadows     = CornerShadowCollection()
 
     def build_televisions_mesh(
             self,

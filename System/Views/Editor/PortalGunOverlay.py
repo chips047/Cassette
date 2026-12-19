@@ -34,8 +34,8 @@ from PyQt6.QtWidgets       import QWidget
 from PyQt6.QtOpenGLWidgets import QOpenGLWidget
 
 from System.Common import (
-    Dev,
-    Utils
+    Utils,
+    Constants
 )
 
 from System.Services import (
@@ -48,332 +48,6 @@ from System.Interface.Animation import (
     LoomEngine,
     WindowAnimator
 )
-
-# Shader Sources
-
-PORTAL_VERTEX_SHADER = """
-#version 410 core
-layout(location = 0) in vec3 in_position;
-layout(location = 1) in vec2 in_uv;
-
-out vec2 v_uv;
-out vec2 v_screen_uv;
-
-uniform mat4 u_mvp;
-
-void main() {
-    v_uv = in_uv;
-    vec4 clip_pos = u_mvp * vec4(in_position, 1.0);
-    gl_Position = clip_pos;
-
-    vec2 ndc = clip_pos.xy / clip_pos.w;
-    v_screen_uv = ndc * 0.5 + 0.5;
-}
-"""
-
-PORTAL_FRAGMENT_SHADER = """
-#version 410 core
-in vec2 v_uv;
-in vec2 v_screen_uv;
-
-out vec4 frag_color;
-
-uniform float u_portal_phase;
-uniform float u_alpha;
-uniform int   u_portal_mode;
-
-uniform vec2  u_portal_screen_pos;
-uniform vec2  u_target_screen_pos;
-uniform vec2  u_screen_size;
-uniform float u_portal_radius_px;
-
-uniform float u_suction_power;
-uniform float u_spin_speed;
-uniform float u_close_progress;
-uniform float u_instability;
-
-uniform sampler2D u_scene_tex;
-
-float hash(vec2 p) {
-    p = fract(p * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
-}
-
-float noise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    return mix(
-        mix(hash(i + vec2(0.0, 0.0)), hash(i + vec2(1.0, 0.0)), u.x),
-        mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
-        u.y
-    );
-}
-
-float fbm(vec2 p) {
-    float v = 0.0;
-    float a = 0.5;
-    mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-    for (int i = 0; i < 4; ++i) {
-        v += a * noise(p);
-        p = rot * p * 2.1 + vec2(1.7, 9.2);
-        a *= 0.5;
-    }
-    return v;
-}
-
-vec4 render_black_hole(vec2 p, float dist) {
-    float collapse_pinch = pow(u_close_progress, 1.6);
-    float r_event_horizon = max(0.001, (0.32 - collapse_pinch * 0.32) * (1.0 + u_instability * 0.45));
-    float r_photon_sphere = r_event_horizon * 1.18;
-
-    float deflection = (0.10 / max(0.001, (dist - r_event_horizon + 0.04))) * u_suction_power;
-    float swirl_angle = atan(p.y, p.x) + ((1.2 * u_spin_speed) / (dist + 0.08)) - u_portal_phase * 3.4;
-
-    vec2 swirled_p = vec2(cos(swirl_angle), sin(swirl_angle)) * max(0.0, dist - deflection * 0.14);
-
-    vec2 pull_offset = (swirled_p * u_portal_radius_px) / u_screen_size;
-    vec2 scene_coord = u_portal_screen_pos + pull_offset;
-    scene_coord.y = 1.0 - scene_coord.y;
-
-    float disp_amount = deflection * 0.04 * u_suction_power;
-    float tex_r = texture(u_scene_tex, scene_coord * (1.0 + disp_amount)).r;
-    float tex_g = texture(u_scene_tex, scene_coord).g;
-    float tex_b = texture(u_scene_tex, scene_coord * (1.0 - disp_amount)).b;
-    vec3 warped_scene = vec3(tex_r, tex_g, tex_b);
-
-    float gas_noise = fbm(swirled_p * (4.5 + u_close_progress * 3.0) + vec2(u_portal_phase * 1.6, -u_portal_phase * 1.0));
-    float doppler = clamp(0.55 + 1.25 * (-p.x * 0.75 - p.y * 0.25), 0.2, 2.2);
-
-    vec3 hot_plasma = mix(vec3(0.95, 1.00, 0.50), vec3(1.0, 0.22, 0.1), u_instability);
-    vec3 deep_green = mix(vec3(0.12, 0.85, 0.22), vec3(0.85, 0.12, 0.75), u_instability);
-    vec3 dark_edge  = vec3(0.01, 0.04, 0.02);
-
-    vec3 disk_color = mix(hot_plasma, deep_green, smoothstep(0.35, 0.70, dist + gas_noise * 0.2));
-    disk_color = mix(disk_color, dark_edge, smoothstep(0.70, 0.98, dist));
-    disk_color *= doppler * (1.0 + gas_noise * 1.4);
-
-    float photon_ring = exp(-pow(abs(dist - r_photon_sphere) * (42.0 + u_close_progress * 50.0), 2.0)) * 3.8;
-    disk_color += mix(vec3(0.85, 1.0, 0.75), vec3(1.0, 0.9, 0.4), u_instability) * photon_ring;
-
-    vec3 composite = mix(warped_scene * 0.85, disk_color, smoothstep(0.25, 0.75, (gas_noise * 0.5 + (1.0 - dist) * 0.7) * u_suction_power));
-
-    if (dist <= r_event_horizon) {
-        float shadow_falloff = smoothstep(r_event_horizon, r_event_horizon - 0.04, dist);
-        composite = mix(composite, vec3(0.0), shadow_falloff);
-    }
-
-    if (u_close_progress > 0.65 || u_instability > 0.6) {
-        float snap_flash = exp(-dist * 18.0) * pow(max(u_close_progress, u_instability), 2.0) * 8.0;
-        composite += vec3(0.7, 1.0, 0.5) * snap_flash;
-    }
-
-    float edge_alpha = smoothstep(1.0, 0.82, dist) * (1.0 - pow(u_close_progress, 3.0));
-    return vec4(composite, edge_alpha);
-}
-
-vec4 render_white_hole(vec2 p, float dist) {
-    float current_power = u_suction_power * (1.0 - u_close_progress);
-    float expansion = pow(1.0 - dist, 1.8) * 0.45 * current_power;
-    float burst_angle = atan(p.y, p.x) - ((1.0 * u_spin_speed) / (dist + 0.12)) + u_portal_phase * 4.2;
-
-    vec2 ejected_p = vec2(cos(burst_angle), sin(burst_angle)) * (dist + expansion);
-
-    vec2 target_offset = (ejected_p * u_portal_radius_px * 1.3) / u_screen_size;
-    vec2 scene_coord = u_target_screen_pos + target_offset;
-    scene_coord.y = 1.0 - scene_coord.y;
-
-    float tex_r = texture(u_scene_tex, scene_coord * (1.0 + 0.03 * current_power)).r;
-    float tex_g = texture(u_scene_tex, scene_coord).g;
-    float tex_b = texture(u_scene_tex, scene_coord * (1.0 - 0.03 * current_power)).b;
-    vec3 ejected_matter = vec3(tex_r, tex_g, tex_b);
-
-    float radial_jets = fbm(vec2(atan(p.y, p.x) * 3.5 - u_portal_phase * 2.8, dist * 3.0 - u_portal_phase * 3.5));
-    float shockwaves = sin(dist * 35.0 - u_portal_phase * 16.0) * 0.5 + 0.5;
-
-    vec3 quasar_core   = vec3(1.00, 1.00, 0.95);
-    vec3 emerald_burst = vec3(0.20, 1.00, 0.35);
-    vec3 outer_corona  = vec3(0.04, 0.45, 0.15);
-
-    vec3 plasma_color = mix(quasar_core, emerald_burst, smoothstep(0.05, 0.45, dist));
-    plasma_color = mix(plasma_color, outer_corona, smoothstep(0.45, 0.95, dist));
-    plasma_color += emerald_burst * radial_jets * 1.8 * current_power;
-    plasma_color += quasar_core * shockwaves * (1.0 - dist) * 0.6 * current_power;
-
-    float singularity_flash = exp(-dist * 8.0) * (2.5 * current_power + u_close_progress * 4.0);
-    plasma_color += vec3(1.0) * singularity_flash;
-
-    vec3 composite = mix(ejected_matter, plasma_color, smoothstep(0.2, 0.85, (radial_jets + (1.0 - dist) * 0.8) * current_power));
-
-    float edge_alpha = smoothstep(1.0, 0.80, dist) * (1.0 - pow(u_close_progress, 3.0));
-    return vec4(composite, edge_alpha);
-}
-
-vec4 render_single_portal(vec2 p, float dist) {
-    float angle = atan(p.y, p.x);
-    float swirl = angle + 3.2 * dist - u_portal_phase * 2.4;
-    vec2 swirl_coord = vec2(cos(swirl), sin(swirl)) * dist;
-
-    float plasma1 = fbm(swirl_coord * 3.6 + vec2(u_portal_phase * 0.35, -u_portal_phase * 0.25));
-    float plasma2 = fbm(p * 4.2 - vec2(cos(u_portal_phase * 0.8), sin(u_portal_phase * 0.8)) * 0.4);
-    float fluid = mix(plasma1, plasma2, 0.5);
-
-    vec3 core_color   = vec3(0.88, 1.00, 0.45);
-    vec3 bright_green = vec3(0.28, 0.96, 0.16);
-    vec3 dark_green   = vec3(0.06, 0.44, 0.08);
-    vec3 rim_black    = vec3(0.01, 0.12, 0.02);
-
-    float rim = smoothstep(1.0, 0.78, dist);
-
-    vec3 color = mix(core_color, bright_green, smoothstep(0.08, 0.55, dist + fluid * 0.28));
-    color = mix(color, dark_green, smoothstep(0.48, 0.88, dist + fluid * 0.2));
-    color = mix(color, rim_black, smoothstep(0.82, 1.0, dist));
-
-    float filaments = pow(fluid, 2.8) * 2.0;
-    color += bright_green * filaments * rim;
-
-    float alpha = rim * (1.0 - pow(u_close_progress, 2.5));
-    return vec4(color, alpha);
-}
-
-void main() {
-    vec2 centered = (v_uv - 0.5) * 2.0;
-    float dist = length(centered);
-
-    if (dist > 1.0) {
-        discard;
-    }
-
-    vec4 portal_output;
-
-    if (u_portal_mode == 1) {
-        portal_output = render_black_hole(centered, dist);
-    } else if (u_portal_mode == 2) {
-        portal_output = render_white_hole(centered, dist);
-    } else {
-        portal_output = render_single_portal(centered, dist);
-    }
-
-    frag_color = vec4(portal_output.rgb, portal_output.a * u_alpha);
-}
-"""
-
-DAMAGE_VERTEX_SHADER = """
-#version 410 core
-layout(location = 0) in vec3 in_position;
-layout(location = 1) in vec2 in_uv;
-
-out vec2 v_uv;
-
-uniform mat4 u_mvp;
-
-void main() {
-    v_uv = in_uv;
-    gl_Position = u_mvp * vec4(in_position, 1.0);
-}
-"""
-
-DAMAGE_FRAGMENT_SHADER = """
-#version 410 core
-in vec2 v_uv;
-out vec4 frag_color;
-
-uniform sampler2D u_damage_tex;
-
-void main() {
-    vec4 damage_sample = texture(u_damage_tex, v_uv);
-    if (damage_sample.a < 0.005) {
-        discard;
-    }
-    frag_color = damage_sample;
-}
-"""
-
-GUN_VERTEX_SHADER = """
-#version 410 core
-layout(location = 0) in vec3 in_position;
-layout(location = 1) in vec3 in_normal;
-layout(location = 2) in vec3 in_color;
-layout(location = 3) in float in_emissive;
-
-out vec3 v_normal;
-out vec3 v_frag_pos;
-out vec3 v_color;
-out float v_emissive;
-
-uniform mat4 u_mvp;
-uniform mat4 u_model;
-
-void main() {
-    v_normal = mat3(transpose(inverse(u_model))) * in_normal;
-    v_frag_pos = vec3(u_model * vec4(in_position, 1.0));
-    v_color = in_color;
-    v_emissive = in_emissive;
-
-    gl_Position = u_mvp * vec4(in_position, 1.0);
-}
-"""
-
-GUN_FRAGMENT_SHADER = """
-#version 410 core
-in vec3 v_normal;
-in vec3 v_frag_pos;
-in vec3 v_color;
-in float v_emissive;
-
-out vec4 frag_color;
-
-uniform vec3  u_light_pos;
-uniform vec3  u_view_pos;
-uniform float u_bulb_glow;
-uniform float u_alpha;
-
-void main() {
-    if (v_emissive > 0.5) {
-        vec3 glow_color = vec3(0.28, 1.0, 0.18) * u_bulb_glow * 1.6;
-        frag_color = vec4(glow_color, u_alpha);
-        return;
-    }
-
-    vec3 normal = normalize(v_normal);
-    vec3 light_dir = normalize(u_light_pos - v_frag_pos);
-    float diff = max(dot(normal, light_dir), 0.0);
-
-    vec3 view_dir = normalize(u_view_pos - v_frag_pos);
-    vec3 reflect_dir = reflect(-light_dir, normal);
-    float spec = pow(max(dot(view_dir, reflect_dir), 0.0), 16.0);
-
-    vec3 ambient = 0.35 * v_color;
-    vec3 diffuse = diff * v_color * 0.75;
-    vec3 specular = spec * vec3(0.4);
-
-    vec3 final_rgb = ambient + diffuse + specular;
-    frag_color = vec4(final_rgb, u_alpha);
-}
-"""
-
-BEAM_VERTEX_SHADER = """
-#version 410 core
-layout(location = 0) in vec3 in_position;
-
-uniform mat4 u_mvp;
-
-void main() {
-    gl_Position = u_mvp * vec4(in_position, 1.0);
-}
-"""
-
-BEAM_FRAGMENT_SHADER = """
-#version 410 core
-out vec4 frag_color;
-
-uniform vec4 u_beam_color;
-
-void main() {
-    frag_color = u_beam_color;
-}
-"""
 
 # Portal Instance Record
 
@@ -482,6 +156,7 @@ class PortalInstance:
 
     def start_close(self, on_finished: object) -> None:
         self.is_closing = True
+
         self.scale_handle.stop()
         self.suction_handle.stop()
 
@@ -512,7 +187,6 @@ class PortalInstance:
 
 # Portal Gun Overlay Widget
 
-@Dev.track_ram
 class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
     dismiss_requested = pyqtSignal()
 
@@ -540,24 +214,24 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
         self.drop_played                   = False
 
-        self.portals: list[PortalInstance]         = []
-        self.closing_portal: PortalInstance | None = None
-        self.portal_time                           = 0.0
-        self.delta_seconds                         = 0.016
-        self.is_capturing_scene                    = False
+        self.portals                       = []
+        self.closing_portal                = None
+        self.portal_time                   = 0.0
+        self.delta_seconds                 = 0.016
+        self.is_capturing_scene            = False
 
-        self.merger_in_progress                    = False
-        self.merger_progress                       = 0.0
-        self.merger_primary_portal: PortalInstance | None = None
-        self.merger_start_position                 = QVector3D()
-        self.merger_impact_position                = QVector3D()
-        self.merger_center_x                       = 0.0
-        self.merger_center_y                       = 0.0
+        self.merger_in_progress            = False
+        self.merger_progress               = 0.0
+        self.merger_primary_portal         = None
+        self.merger_start_position         = QVector3D()
+        self.merger_impact_position        = QVector3D()
+        self.merger_center_x               = 0.0
+        self.merger_center_y               = 0.0
 
-        self.clean_scene_array: numpy.ndarray | None = None
-        self.damage_array:      numpy.ndarray | None = None
-        self.has_damage                              = False
-        self.transfer_timer_seconds                  = 0.0
+        self.clean_scene_array             = None
+        self.damage_array                  = None
+        self.has_damage                    = False
+        self.transfer_timer_seconds        = 0.0
 
         self.projectile_active             = False
         self.projectile_start              = QPointF()
@@ -608,10 +282,18 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_AlwaysStackOnTop, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+
         self.setMouseTracking(True)
+
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
-        parent_rectangle = self.parentWidget().rect() if self.parentWidget() else QRect(0, 0, 1000, 640)
+        parent_rectangle = self.parentWidget().rect() if self.parentWidget() else QRect(
+            0,
+            0,
+            1000,
+            640
+        )
+        
         self.setGeometry(parent_rectangle)
         self.show()
         self.raise_()
@@ -699,39 +381,55 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
     def initializeGL(self) -> None:
         GL.glEnable(GL.GL_BLEND)
-        GL.glBlendFuncSeparate(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA, GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
-        GL.glClearColor(0.0, 0.0, 0.0, 0.0)
+        GL.glBlendFuncSeparate(
+            GL.GL_SRC_ALPHA,
+            GL.GL_ONE_MINUS_SRC_ALPHA,
+            GL.GL_ONE,
+            GL.GL_ONE_MINUS_SRC_ALPHA
+        )
+        GL.glClearColor(
+            0.0,
+            0.0,
+            0.0,
+            0.0
+        )
 
-        portal_vertex_shader   = shaders.compileShader(PORTAL_VERTEX_SHADER, GL.GL_VERTEX_SHADER)
-        portal_fragment_shader = shaders.compileShader(PORTAL_FRAGMENT_SHADER, GL.GL_FRAGMENT_SHADER)
+        portal_vertex_shader   = shaders.compileShader(Constants.PORTAL_VERTEX_SHADER, GL.GL_VERTEX_SHADER)
+        portal_fragment_shader = shaders.compileShader(Constants.PORTAL_FRAGMENT_SHADER, GL.GL_FRAGMENT_SHADER)
         self.portal_shader     = shaders.compileProgram(portal_vertex_shader, portal_fragment_shader)
 
-        damage_vertex_shader   = shaders.compileShader(DAMAGE_VERTEX_SHADER, GL.GL_VERTEX_SHADER)
-        damage_fragment_shader = shaders.compileShader(DAMAGE_FRAGMENT_SHADER, GL.GL_FRAGMENT_SHADER)
+        damage_vertex_shader   = shaders.compileShader(Constants.DAMAGE_VERTEX_SHADER, GL.GL_VERTEX_SHADER)
+        damage_fragment_shader = shaders.compileShader(Constants.DAMAGE_FRAGMENT_SHADER, GL.GL_FRAGMENT_SHADER)
         self.damage_shader     = shaders.compileProgram(damage_vertex_shader, damage_fragment_shader)
 
-        gun_vertex_shader      = shaders.compileShader(GUN_VERTEX_SHADER, GL.GL_VERTEX_SHADER)
-        gun_fragment_shader    = shaders.compileShader(GUN_FRAGMENT_SHADER, GL.GL_FRAGMENT_SHADER)
+        gun_vertex_shader      = shaders.compileShader(Constants.GUN_VERTEX_SHADER, GL.GL_VERTEX_SHADER)
+        gun_fragment_shader    = shaders.compileShader(Constants.GUN_FRAGMENT_SHADER, GL.GL_FRAGMENT_SHADER)
         self.gun_shader        = shaders.compileProgram(gun_vertex_shader, gun_fragment_shader)
 
-        beam_vertex_shader     = shaders.compileShader(BEAM_VERTEX_SHADER, GL.GL_VERTEX_SHADER)
-        beam_fragment_shader   = shaders.compileShader(BEAM_FRAGMENT_SHADER, GL.GL_FRAGMENT_SHADER)
+        beam_vertex_shader     = shaders.compileShader(Constants.BEAM_VERTEX_SHADER, GL.GL_VERTEX_SHADER)
+        beam_fragment_shader   = shaders.compileShader(Constants.BEAM_FRAGMENT_SHADER, GL.GL_FRAGMENT_SHADER)
         self.beam_shader       = shaders.compileProgram(beam_vertex_shader, beam_fragment_shader)
 
         self.scene_texture_id = GL.glGenTextures(1)
+        
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.scene_texture_id)
+        
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
+        
         GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
 
         self.damage_texture_id = GL.glGenTextures(1)
+        
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.damage_texture_id)
+        
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
+        
         GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
 
         self.build_portal_quad()
@@ -755,14 +453,34 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
         GL.glBindVertexArray(self.quad_vertex_array_object)
         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.quad_vertex_buffer_object)
-        GL.glBufferData(GL.GL_ARRAY_BUFFER, vertices.nbytes, vertices, GL.GL_STATIC_DRAW)
+        GL.glBufferData(
+            GL.GL_ARRAY_BUFFER,
+            vertices.nbytes,
+            vertices,
+            GL.GL_STATIC_DRAW
+        )
 
         stride = 5 * 4
+
         GL.glEnableVertexAttribArray(0)
-        GL.glVertexAttribPointer(0, 3, GL.GL_FLOAT, GL.GL_FALSE, stride, GL.ctypes.c_void_p(0))
+        GL.glVertexAttribPointer(
+            0,
+            3,
+            GL.GL_FLOAT,
+            GL.GL_FALSE,
+            stride,
+            GL.ctypes.c_void_p(0)
+        )
 
         GL.glEnableVertexAttribArray(1)
-        GL.glVertexAttribPointer(1, 2, GL.GL_FLOAT, GL.GL_FALSE, stride, GL.ctypes.c_void_p(12))
+        GL.glVertexAttribPointer(
+            1,
+            2,
+            GL.GL_FLOAT,
+            GL.GL_FALSE,
+            stride,
+            GL.ctypes.c_void_p(12)
+        )
 
         GL.glBindVertexArray(0)
 
@@ -772,10 +490,22 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
         GL.glBindVertexArray(self.beam_vertex_array_object)
         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.beam_vertex_buffer_object)
-        GL.glBufferData(GL.GL_ARRAY_BUFFER, 6 * 3 * 4, None, GL.GL_DYNAMIC_DRAW)
+        GL.glBufferData(
+            GL.GL_ARRAY_BUFFER,
+            6 * 3 * 4,
+            None,
+            GL.GL_DYNAMIC_DRAW
+        )
 
         GL.glEnableVertexAttribArray(0)
-        GL.glVertexAttribPointer(0, 3, GL.GL_FLOAT, GL.GL_FALSE, 3 * 4, GL.ctypes.c_void_p(0))
+        GL.glVertexAttribPointer(
+            0,
+            3,
+            GL.GL_FLOAT,
+            GL.GL_FALSE,
+            3 * 4,
+            GL.ctypes.c_void_p(0)
+        )
 
         GL.glBindVertexArray(0)
 
@@ -788,21 +518,54 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
         GL.glBindVertexArray(self.gun_mesh_vertex_array_object)
         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.gun_mesh_vertex_buffer_object)
-        GL.glBufferData(GL.GL_ARRAY_BUFFER, flat_data.nbytes, flat_data, GL.GL_STATIC_DRAW)
+        GL.glBufferData(
+            GL.GL_ARRAY_BUFFER,
+            flat_data.nbytes,
+            flat_data,
+            GL.GL_STATIC_DRAW
+        )
 
         stride = 10 * 4
 
         GL.glEnableVertexAttribArray(0)
-        GL.glVertexAttribPointer(0, 3, GL.GL_FLOAT, GL.GL_FALSE, stride, GL.ctypes.c_void_p(0))
+        GL.glVertexAttribPointer(
+            0,
+            3,
+            GL.GL_FLOAT,
+            GL.GL_FALSE,
+            stride,
+            GL.ctypes.c_void_p(0)
+        )
 
         GL.glEnableVertexAttribArray(1)
-        GL.glVertexAttribPointer(1, 3, GL.GL_FLOAT, GL.GL_FALSE, stride, GL.ctypes.c_void_p(12))
+        GL.glVertexAttribPointer(
+            1,
+            3,
+            GL.GL_FLOAT,
+            GL.GL_FALSE,
+            stride,
+            GL.ctypes.c_void_p(12)
+        )
 
         GL.glEnableVertexAttribArray(2)
-        GL.glVertexAttribPointer(2, 3, GL.GL_FLOAT, GL.GL_FALSE, stride, GL.ctypes.c_void_p(24))
+        GL.glVertexAttribPointer(
+            2,
+            3,
+            GL.GL_FLOAT,
+            GL.GL_FALSE,
+            stride,
+            GL.ctypes.c_void_p(24)
+        )
 
         GL.glEnableVertexAttribArray(3)
-        GL.glVertexAttribPointer(3, 1, GL.GL_FLOAT, GL.GL_FALSE, stride, GL.ctypes.c_void_p(36))
+        GL.glVertexAttribPointer(
+            3,
+            1,
+            GL.GL_FLOAT,
+            GL.GL_FALSE,
+            stride,
+            GL.ctypes.c_void_p(36)
+        )
 
         GL.glBindVertexArray(0)
 
@@ -867,7 +630,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
             return result
 
-        combined_vertices: list[numpy.ndarray] = []
+        combined_vertices = []
 
         for mesh in parsed_json.get("meshes", []):
             for primitive in mesh.get("primitives", []):
@@ -997,6 +760,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
             image     = pixmap.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
             pointer   = image.bits()
+
             pointer.setsize(image.sizeInBytes())
             raw_bytes = bytes(pointer)
 
@@ -1006,19 +770,22 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                 self.damage_array = numpy.zeros((height_px, width_px, 4), dtype = numpy.uint8)
 
             GL.glBindTexture(GL.GL_TEXTURE_2D, self.scene_texture_id)
+            
             GL.glTexImage2D(
                 GL.GL_TEXTURE_2D, 0, GL.GL_RGBA,
                 width_px, height_px, 0,
                 GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, raw_bytes
             )
+            
             GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
-
             GL.glBindTexture(GL.GL_TEXTURE_2D, self.damage_texture_id)
+            
             GL.glTexImage2D(
                 GL.GL_TEXTURE_2D, 0, GL.GL_RGBA,
                 width_px, height_px, 0,
                 GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, self.damage_array.tobytes()
             )
+            
             GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
 
         finally:
@@ -1039,12 +806,14 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         sub_bytes = sub_array.tobytes()
 
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.damage_texture_id)
+        
         GL.glTexSubImage2D(
             GL.GL_TEXTURE_2D, 0,
             minimum_x, minimum_y,
             maximum_x - minimum_x, maximum_y - minimum_y,
             GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, sub_bytes
         )
+        
         GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
 
     # Matter Transfer Engine
@@ -1092,8 +861,8 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         if not numpy.any(inside_mask):
             return
 
-        source_damage_slice = self.damage_array[source_minimum_y : source_maximum_y, source_minimum_x : source_maximum_x]
-        source_clean_slice  = self.clean_scene_array[source_minimum_y : source_maximum_y, source_minimum_x : source_maximum_x]
+        source_damage_slice  = self.damage_array[source_minimum_y : source_maximum_y, source_minimum_x : source_maximum_x]
+        source_clean_slice   = self.clean_scene_array[source_minimum_y : source_maximum_y, source_minimum_x : source_maximum_x]
 
         stolen_matter_sample = source_clean_slice[inside_mask].copy()
 
@@ -1105,11 +874,16 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         source_damage_slice[inside_mask, 2] = numpy.clip(source_damage_slice[inside_mask, 2] * 0.92 + 3, 0, 255).astype(numpy.uint8)
         source_damage_slice[inside_mask, 3] = numpy.maximum(source_damage_slice[inside_mask, 3], void_alpha)
 
-        event_horizon_core                       = distance_squared <= (radius_squared * 0.22)
+        event_horizon_core                           = distance_squared <= (radius_squared * 0.22)
         source_damage_slice[event_horizon_core, 0:3] = 0
         source_damage_slice[event_horizon_core, 3]   = 255
 
-        self.update_damage_texture_region(source_minimum_x, source_minimum_y, source_maximum_x, source_maximum_y)
+        self.update_damage_texture_region(
+            source_minimum_x,
+            source_minimum_y,
+            source_maximum_x,
+            source_maximum_y
+        )
 
         target_minimum_x = max(0, target_center_x - carve_radius_px)
         target_maximum_x = min(width_px, target_center_x + carve_radius_px)
@@ -1156,15 +930,20 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                 220
             )
 
-            self.update_damage_texture_region(target_minimum_x, target_minimum_y, target_maximum_x, target_maximum_y)
+            self.update_damage_texture_region(
+                target_minimum_x,
+                target_minimum_y,
+                target_maximum_x,
+                target_maximum_y
+            )
 
         self.has_damage = True
 
     # Physics Simulation
 
     def spawn_falling_gun(self) -> None:
-        window_width = float(self.width())
-        target_x     = window_width - 150.0
+        window_width            = float(self.width())
+        target_x                = window_width - 150.0
 
         self.gun_position_x     = target_x
         self.gun_position_y     = -120.0
@@ -1184,9 +963,9 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.gun_is_equipped    = False
 
     def advance_simulation_step(self) -> None:
-        delta_seconds      = min(0.05, max(0.001, float(self.simulation_stopwatch.restart()) / 1000.0))
-        frame_ratio        = min(2.5, delta_seconds * 60.0)
-        self.delta_seconds = delta_seconds
+        delta_seconds        = min(0.05, max(0.001, float(self.simulation_stopwatch.restart()) / 1000.0))
+        frame_ratio          = min(2.5, delta_seconds * 60.0)
+        self.delta_seconds   = delta_seconds
 
         self.portal_time    += delta_seconds
         self.bulb_glow_pulse = 0.85 + 0.35 * math.sin(self.portal_time * 6.0)
@@ -1256,7 +1035,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.recoil_offset_x = float(random.uniform(-shake_amplitude, shake_amplitude))
         self.recoil_offset_y = float(random.uniform(-shake_amplitude, shake_amplitude))
 
-        animator = WindowAnimator.WindowAnimator.get(self.window())
+        animator = WindowAnimator.animator
 
         if animator is not None and self.merger_progress > 0.25:
             animator.offset_x_handle.set_target(
@@ -1264,6 +1043,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                 20,
                 LoomEngine.Easing.ease_out_cubic
             )
+
             animator.offset_y_handle.set_target(
                 float(random.uniform(-shake_amplitude * 0.4, shake_amplitude * 0.4)),
                 20,
@@ -1308,14 +1088,19 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                 damage_slice[inside_blast, 2] = numpy.clip(damage_slice[inside_blast, 2] * 0.5 + 3, 0, 255).astype(numpy.uint8)
                 damage_slice[inside_blast, 3] = numpy.maximum(damage_slice[inside_blast, 3], burn_alpha)
 
-                singularity_void                   = distance_squared <= (radius_squared * 0.28)
+                singularity_void                    = distance_squared <= (radius_squared * 0.28)
                 damage_slice[singularity_void, 0:3] = 0
                 damage_slice[singularity_void, 3]   = 255
 
-                self.update_damage_texture_region(minimum_x, minimum_y, maximum_x, maximum_y)
+                self.update_damage_texture_region(
+                    minimum_x,
+                    minimum_y,
+                    maximum_x,
+                    maximum_y
+                )
                 self.has_damage = True
 
-        animator = WindowAnimator.WindowAnimator.get(self.window())
+        animator = WindowAnimator.animator
 
         if animator is not None:
             animator.trigger_glass_shatter(detonation_x, detonation_y)
@@ -1414,9 +1199,25 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         Haptics.ui_haptics.snap()
 
         rotation_matrix = QMatrix4x4()
-        rotation_matrix.rotate(self.gun_rotation_z, 0.0, 0.0, 1.0)
-        rotation_matrix.rotate(self.gun_rotation_x, 1.0, 0.0, 0.0)
-        rotation_matrix.rotate(self.gun_rotation_y, 0.0, 1.0, 0.0)
+
+        rotation_matrix.rotate(
+            self.gun_rotation_z,
+            0.0,
+            0.0,
+            1.0
+        )
+        rotation_matrix.rotate(
+            self.gun_rotation_x,
+            1.0,
+            0.0,
+            0.0
+        )
+        rotation_matrix.rotate(
+            self.gun_rotation_y,
+            0.0,
+            1.0,
+            0.0
+        )
 
         forward_direction_3d = rotation_matrix.map(QVector3D(1.0, 0.0, 0.0))
         forward_direction_3d.normalize()
@@ -1438,12 +1239,12 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             normalized_recoil_direction_x = 1.0
             normalized_recoil_direction_y = 0.0
 
-        recoil_kick_distance = 45.0
+        recoil_kick_distance  = 45.0
         self.recoil_offset_x -= normalized_recoil_direction_x * recoil_kick_distance
         self.recoil_offset_y -= normalized_recoil_direction_y * recoil_kick_distance
 
-        self.gun_position_x -= normalized_recoil_direction_x * 20.0
-        self.gun_position_y -= normalized_recoil_direction_y * 20.0
+        self.gun_position_x  -= normalized_recoil_direction_x * 20.0
+        self.gun_position_y  -= normalized_recoil_direction_y * 20.0
 
         if forward_direction_3d.z() > 0.28:
             self.projectile_hits_glass = True
@@ -1514,6 +1315,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         primary_portal.scale_handle.stop()
         primary_portal.suction_handle.stop()
         primary_portal.spin_speed_handle.stop()
+
         primary_portal.mode          = 1
         primary_portal.suction_power = 1.4
 
@@ -1533,7 +1335,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         impact_y = self.projectile_end.y()
 
         if self.projectile_hits_glass:
-            animator = WindowAnimator.WindowAnimator.get(self.window())
+            animator = WindowAnimator.animator
 
             if animator is not None:
                 animator.trigger_glass_shatter(impact_x, impact_y)
@@ -1562,7 +1364,12 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         distance_top    = position_y
         distance_bottom = height_px - position_y
 
-        minimum_distance = min(distance_left, distance_right, distance_top, distance_bottom)
+        minimum_distance = min(
+            distance_left,
+            distance_right,
+            distance_top,
+            distance_bottom
+        )
 
         normal = QVector3D(0.0, 0.0, 1.0)
 
@@ -1595,6 +1402,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             normal      = normal,
             time_offset = float(random.uniform(0.0, 50.0))
         )
+
         new_portal.start_open()
 
         self.portals.append(new_portal)
@@ -1625,7 +1433,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         normalized_direction_x = direction_x / length
         normalized_direction_y = direction_y / length
 
-        intersections: list[float] = []
+        intersections = []
 
         if normalized_direction_x > 0.001:
             intersections.append((width_px - origin_x) / normalized_direction_x)
@@ -1655,8 +1463,18 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         viewport_w  = max(1, int(self.width() * pixel_ratio))
         viewport_h  = max(1, int(self.height() * pixel_ratio))
 
-        GL.glViewport(0, 0, viewport_w, viewport_h)
-        GL.glClearColor(0.0, 0.0, 0.0, 0.0)
+        GL.glViewport(
+            0,
+            0,
+            viewport_w,
+            viewport_h
+        )
+        GL.glClearColor(
+            0.0,
+            0.0,
+            0.0,
+            0.0
+        )
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
 
         width_px  = float(self.width())
@@ -1666,18 +1484,36 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             return
 
         projection = QMatrix4x4()
-        projection.ortho(0.0, width_px, height_px, 0.0, -1000.0, 1000.0)
+        projection.ortho(
+            0.0,
+            width_px,
+            height_px,
+            0.0,
+            -1000.0,
+            1000.0
+        )
 
         if self.has_damage and self.damage_texture_id is not None:
             GL.glDisable(GL.GL_DEPTH_TEST)
             GL.glEnable(GL.GL_BLEND)
-            GL.glBlendFuncSeparate(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA, GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
+            GL.glBlendFuncSeparate(
+                GL.GL_SRC_ALPHA,
+                GL.GL_ONE_MINUS_SRC_ALPHA,
+                GL.GL_ONE,
+                GL.GL_ONE_MINUS_SRC_ALPHA
+            )
+            
             self.render_damage_layer(projection)
 
         if self.portals or self.closing_portal is not None:
             GL.glDisable(GL.GL_DEPTH_TEST)
             GL.glEnable(GL.GL_BLEND)
-            GL.glBlendFuncSeparate(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA, GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
+            GL.glBlendFuncSeparate(
+                GL.GL_SRC_ALPHA,
+                GL.GL_ONE_MINUS_SRC_ALPHA,
+                GL.GL_ONE,
+                GL.GL_ONE_MINUS_SRC_ALPHA
+            )
 
             GL.glActiveTexture(GL.GL_TEXTURE0)
             GL.glBindTexture(GL.GL_TEXTURE_2D, self.scene_texture_id)
@@ -1698,6 +1534,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             GL.glDisable(GL.GL_DEPTH_TEST)
             GL.glEnable(GL.GL_BLEND)
             GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE)
+            
             self.render_projectile_beam(projection)
 
     def render_damage_layer(self, projection_matrix: QMatrix4x4) -> None:
@@ -1715,7 +1552,12 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
         model_view_projection_matrix = projection_matrix * model_matrix
 
-        GL.glUniformMatrix4fv(GL.glGetUniformLocation(self.damage_shader, "u_mvp"), 1, GL.GL_FALSE, model_view_projection_matrix.data())
+        GL.glUniformMatrix4fv(
+            GL.glGetUniformLocation(self.damage_shader, "u_mvp"),
+            1,
+            GL.GL_FALSE,
+            model_view_projection_matrix.data()
+        )
 
         GL.glActiveTexture(GL.GL_TEXTURE0)
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.damage_texture_id)
@@ -1759,7 +1601,13 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         target_norm_x = target_portal.position.x() / max(1.0, width_px)
         target_norm_y = target_portal.position.y() / max(1.0, height_px)
 
-        GL.glUniformMatrix4fv(GL.glGetUniformLocation(self.portal_shader, "u_mvp"), 1, GL.GL_FALSE, model_view_projection_matrix.data())
+        GL.glUniformMatrix4fv(
+            GL.glGetUniformLocation(self.portal_shader, "u_mvp"),
+            1,
+            GL.GL_FALSE,
+            model_view_projection_matrix.data()
+        )
+        
         GL.glUniform1f(GL.glGetUniformLocation(self.portal_shader, "u_portal_phase"), portal.spin_phase)
         GL.glUniform1f(GL.glGetUniformLocation(self.portal_shader, "u_alpha"), portal.alpha * portal.scale)
         GL.glUniform1i(GL.glGetUniformLocation(self.portal_shader, "u_portal_mode"), portal.mode)
@@ -1789,20 +1637,55 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         model_matrix = QMatrix4x4()
         model_matrix.translate(self.gun_position_x, self.gun_position_y, 0.0)
 
-        model_matrix.rotate(self.gun_rotation_z, 0.0, 0.0, 1.0)
-        model_matrix.rotate(self.gun_rotation_x, 1.0, 0.0, 0.0)
-        model_matrix.rotate(self.gun_rotation_y, 0.0, 1.0, 0.0)
+        model_matrix.rotate(
+            self.gun_rotation_z,
+            0.0,
+            0.0,
+            1.0
+        )
+        model_matrix.rotate(
+            self.gun_rotation_x,
+            1.0,
+            0.0,
+            0.0
+        )
+        model_matrix.rotate(
+            self.gun_rotation_y,
+            0.0,
+            1.0,
+            0.0
+        )
 
         gun_scale = 130.0
         model_matrix.scale(gun_scale, gun_scale, gun_scale)
 
         model_view_projection_matrix = projection_matrix * model_matrix
 
-        GL.glUniformMatrix4fv(GL.glGetUniformLocation(self.gun_shader, "u_mvp"), 1, GL.GL_FALSE, model_view_projection_matrix.data())
-        GL.glUniformMatrix4fv(GL.glGetUniformLocation(self.gun_shader, "u_model"), 1, GL.GL_FALSE, model_matrix.data())
+        GL.glUniformMatrix4fv(
+            GL.glGetUniformLocation(self.gun_shader, "u_mvp"),
+            1,
+            GL.GL_FALSE,
+            model_view_projection_matrix.data()
+        )
+        GL.glUniformMatrix4fv(
+            GL.glGetUniformLocation(self.gun_shader, "u_model"),
+            1,
+            GL.GL_FALSE,
+            model_matrix.data()
+        )
 
-        GL.glUniform3f(GL.glGetUniformLocation(self.gun_shader, "u_light_pos"), self.gun_position_x - 60.0, self.gun_position_y - 200.0, 300.0)
-        GL.glUniform3f(GL.glGetUniformLocation(self.gun_shader, "u_view_pos"), self.gun_position_x, self.gun_position_y, 500.0)
+        GL.glUniform3f(
+            GL.glGetUniformLocation(self.gun_shader, "u_light_pos"),
+            self.gun_position_x - 60.0,
+            self.gun_position_y - 200.0,
+            300.0
+        )
+        GL.glUniform3f(
+            GL.glGetUniformLocation(self.gun_shader, "u_view_pos"),
+            self.gun_position_x,
+            self.gun_position_y,
+            500.0
+        )
         GL.glUniform1f(GL.glGetUniformLocation(self.gun_shader, "u_bulb_glow"), self.bulb_glow_pulse)
         GL.glUniform1f(GL.glGetUniformLocation(self.gun_shader, "u_alpha"), 1.0)
 
@@ -1837,7 +1720,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         beam_thickness = 4.0
 
         normal_x = (-delta_y / length) * beam_thickness
-        normal_y = (delta_x / length) * beam_thickness
+        normal_y =  (delta_x / length) * beam_thickness
 
         beam_vertices = numpy.array([
             current_tail_x + normal_x, current_tail_y + normal_y, 0.0,
@@ -1851,13 +1734,29 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
         GL.glBindVertexArray(self.beam_vertex_array_object)
         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.beam_vertex_buffer_object)
-        GL.glBufferSubData(GL.GL_ARRAY_BUFFER, 0, beam_vertices.nbytes, beam_vertices)
+        GL.glBufferSubData(
+            GL.GL_ARRAY_BUFFER,
+            0,
+            beam_vertices.nbytes,
+            beam_vertices
+        )
 
         model_view_projection_uniform_location = GL.glGetUniformLocation(self.beam_shader, "u_mvp")
         color_uniform_location                 = GL.glGetUniformLocation(self.beam_shader, "u_beam_color")
 
-        GL.glUniformMatrix4fv(model_view_projection_uniform_location, 1, GL.GL_FALSE, projection_matrix.data())
-        GL.glUniform4f(color_uniform_location, 0.35, 1.0, 0.22, 0.95)
+        GL.glUniformMatrix4fv(
+            model_view_projection_uniform_location,
+            1,
+            GL.GL_FALSE,
+            projection_matrix.data()
+        )
+        GL.glUniform4f(
+            color_uniform_location,
+            0.35,
+            1.0,
+            0.22,
+            0.95
+        )
 
         GL.glDrawArrays(GL.GL_TRIANGLES, 0, 6)
         GL.glBindVertexArray(0)
@@ -1904,12 +1803,15 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
                 Player.ui_player.play_sound("Alerts/Clicks/Toggle1", speed = 1.3)
                 Haptics.ui_haptics.snap()
+                
                 event.accept()
+                
                 return
 
         if event.button() == Qt.MouseButton.LeftButton and self.gun_is_equipped:
             self.fire_portal_gun()
             event.accept()
+            
             return
 
         super().mousePressEvent(event)
@@ -1923,6 +1825,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             self.gun_velocity_y     = 1.0
             self.angular_velocity_z = self.angular_velocity_z * 0.5
             event.accept()
+            
             return
 
         super().mouseReleaseEvent(event)
@@ -1936,5 +1839,10 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             return
 
         pixel_ratio = self.devicePixelRatio()
-        GL.glViewport(0, 0, int(self.width() * pixel_ratio), int(self.height() * pixel_ratio))
+        GL.glViewport(
+            0,
+            0,
+            int(self.width() * pixel_ratio),
+            int(self.height() * pixel_ratio)
+        )
         self.capture_underlying_scene()

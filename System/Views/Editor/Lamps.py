@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+
 from dataclasses import dataclass
 
 from System.Services import Player
@@ -27,12 +28,12 @@ class FluorescentLamp:
             position_z: float
         ) -> None:
 
-        self.position_x:         float                   = position_x
-        self.position_z:         float                   = position_z
-        self.is_broken:          bool                    = False
-        self.flicker_factor:     float                   = 1.0
-        self.broken_elapsed_seconds: float               = 0.0
-        self.active_sparks_list: list[LampSparkParticle] = []
+        self.position_x             = position_x
+        self.position_z             = position_z
+        self.is_broken              = False
+        self.flicker_factor         = 1.0
+        self.broken_elapsed_seconds = 0.0
+        self.active_sparks_list     = []
 
     def update(
             self,
@@ -49,6 +50,7 @@ class FluorescentLamp:
 
         for _ in range(spark_count):
             particle_life = random.uniform(0.45, 0.85)
+            
             self.active_sparks_list.append(
                 LampSparkParticle(
                     position_x                  = self.position_x + random.uniform(-0.25, 0.25),
@@ -76,7 +78,6 @@ class StandardLamp(FluorescentLamp):
         self.flicker_factor = 1.0
         return False
 
-
 class FlickeringLamp(FluorescentLamp):
     def __init__(
             self,
@@ -85,7 +86,8 @@ class FlickeringLamp(FluorescentLamp):
         ) -> None:
 
         super().__init__(position_x, position_z)
-        self.flicker_timer_seconds: float = random.uniform(0.0, 5.0)
+
+        self.flicker_timer_seconds = random.uniform(0.0, 5.0)
 
     def update(
             self,
@@ -105,7 +107,6 @@ class FlickeringLamp(FluorescentLamp):
 
         return False
 
-
 class BlinkingLamp(FluorescentLamp):
     def __init__(
             self,
@@ -115,9 +116,9 @@ class BlinkingLamp(FluorescentLamp):
 
         super().__init__(position_x, position_z)
 
-        self.switch_timer_seconds: float = random.uniform(1.0, 3.5)
-        self.is_illuminated:       bool  = True
-        self.flicker_factor:       float = 1.0
+        self.switch_timer_seconds = random.uniform(1.0, 3.5)
+        self.is_illuminated       = True
+        self.flicker_factor       = 1.0
 
     def update(
             self,
@@ -136,21 +137,24 @@ class BlinkingLamp(FluorescentLamp):
         self.flicker_factor = 1.0 if self.is_illuminated else 0.0
 
         if self.is_illuminated:
-            self.switch_timer_seconds = random.choice([
-                random.uniform(1.4, 4.0),
-                random.uniform(0.15, 0.45)
-            ])
+            self.switch_timer_seconds = random.choice(
+                [
+                    random.uniform(1.4, 4.0),
+                    random.uniform(0.15, 0.45)
+                ]
+            )
 
         else:
-            self.switch_timer_seconds = random.choice([
-                random.uniform(0.6, 2.2),
-                random.uniform(0.08, 0.25)
-            ])
+            self.switch_timer_seconds = random.choice(
+                [
+                    random.uniform(0.6, 2.2),
+                    random.uniform(0.08, 0.25)
+                ]
+            )
 
         return True
 
-
-class PoppingLamp(FluorescentLamp):
+class PoppingLamp(FluorescentLamp): # more like POOPing lamp LMFAAAOAOOOOA OSK DPSAKDPOA FSAAHAAHAHAAAA
     def __init__(
             self,
             position_x: float,
@@ -158,9 +162,10 @@ class PoppingLamp(FluorescentLamp):
         ) -> None:
 
         super().__init__(position_x, position_z)
-        self.pop_countdown_seconds: float = random.uniform(2.5, 5.5)
-        self.trigger_distance:      float = 6.0
-        self.is_triggered:          bool  = False
+
+        self.pop_countdown_seconds = random.uniform(2.5, 5.5)
+        self.trigger_distance      = 6.0
+        self.is_triggered          = False
 
     def update(
             self,
@@ -190,14 +195,17 @@ class PoppingLamp(FluorescentLamp):
         if self.pop_countdown_seconds <= 0.0:
             self.is_broken      = True
             self.flicker_factor = 0.0
+            
             self.spawn_burst_sparks(ceiling_height - 0.09)
 
             calculated_pan = audio_pan_calculator(self.position_x, self.position_z)
+            
             Player.ui_player.play_sound(
-                ".vault/Anomaly/SparkPop",
+                name   = ".vault/Anomaly/SparkPop",
                 volume = 0.95,
                 pan    = calculated_pan
             )
+            
             return True
 
         return False
@@ -214,10 +222,6 @@ AVAILABLE_LAMP_CLASSES = [
     PoppingLamp
 ]
 
-def instantiate_random_lamp(
-        position_x: float,
-        position_z: float
-    ) -> FluorescentLamp:
-
+def instantiate_random_lamp(position_x: float, position_z: float) -> FluorescentLamp:
     lamp_class = random.choice(AVAILABLE_LAMP_CLASSES)
     return lamp_class(position_x, position_z)

@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from PyQt6.QtWidgets import QWidget
 
-from System.Interface import Widgets
-
+from System.Interface         import Widgets
 from System.Interface.Windows import DialogWindow
 
 # Trim Warning Dialog

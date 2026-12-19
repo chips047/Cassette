@@ -25,8 +25,28 @@ PHONE4A = DeviceConfig(
         "size":      (32, 150),
         "thickness": 14
     },
-    port_variants      = ["2a", "3", "3a", "4ap"],
+    port_variants      = ["1", "2", "2a", "3", "3a", "4b", "4ap"],
     port_map           = {
+        "PHONE1": {
+            "1": ["1", "2", "3", "4", "5", "6", "7", "8"],
+
+            "effects": {
+                "segments": {
+                    "1": ["7"]
+                }
+            }
+        },
+
+        "PHONE2": {
+            "1": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"],
+
+            "effects": {
+                "segments": {
+                    "1": ["4"]
+                }
+            }
+        },
+
         "PHONE2A": {
             "1": {
                 "mode":     "random",
@@ -49,11 +69,11 @@ PHONE4A = DeviceConfig(
         },
 
         "PHONE4B": {
-            "1": ["1"],
+            "1": ["A"],
 
             "effects": {
                 "segments": {
-                    "1": ["1"]
+                    "1": ["A"]
                 }
             }
         },

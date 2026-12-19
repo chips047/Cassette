@@ -24,6 +24,7 @@ class NudgeController(QObject):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
 
+        self.conductor            = parent
         self.composition          = None
         self.nudge_before_state   = {}
         self.nudge_property_names = set()
@@ -38,11 +39,7 @@ class NudgeController(QObject):
 
     # Lifecycle
 
-    def set_composition(
-            self,
-            composition: ProjectSaver.Composition | None
-        ) -> None:
-
+    def set_composition(self, composition: ProjectSaver.Composition | None) -> None:
         self.composition = composition
 
     def cleanup(self) -> None:
@@ -56,7 +53,29 @@ class NudgeController(QObject):
 
     # Audio Feedback
 
-    def play_nudge_sound(self, speed: float) -> None:
+    def calculate_nudge_pan(self, glyph_ids: list[int]) -> float:
+        if not self.composition or not glyph_ids or self.conductor is None:
+            return 0.0
+
+        centers = []
+
+        for glyph_id in glyph_ids:
+            glyph_data = self.composition.get_glyph(glyph_id)
+
+            if glyph_data is not None:
+                centers.append(float(glyph_data["start"]) + float(glyph_data["duration"]) * 0.5)
+
+        if not centers:
+            return 0.0
+
+        return self.conductor.calculate_viewport_pan_for_ms(sum(centers) / float(len(centers)))
+
+    def play_nudge_sound(
+            self,
+            speed:     float,
+            glyph_ids: list[int]
+        ) -> None:
+
         now = time.monotonic()
 
         if now - self.last_nudge_sound_at < 0.055:
@@ -67,6 +86,7 @@ class NudgeController(QObject):
         Player.ui_player.play_sound(
             name        = "Alerts/Clicks/Toggle3",
             speed       = speed,
+            pan         = self.calculate_nudge_pan(glyph_ids),
             setting_key = "other_glyph_sounds"
         )
 
@@ -177,7 +197,7 @@ class NudgeController(QObject):
 
         self.nudge_property_names.add("start")
         self.glyphs_nudged.emit(moved_glyph_ids, True)
-        self.play_nudge_sound(1.1 if delta_ms > 0 else 0.9)
+        self.play_nudge_sound(1.1 if delta_ms > 0 else 0.9, moved_glyph_ids)
 
     def nudge_duration(
             self,
@@ -219,4 +239,4 @@ class NudgeController(QObject):
 
         self.nudge_property_names.add("duration")
         self.glyphs_nudged.emit(resized_glyph_ids, True)
-        self.play_nudge_sound(1.2 if delta_ms > 0 else 0.8)
+        self.play_nudge_sound(1.2 if delta_ms > 0 else 0.8, resized_glyph_ids)

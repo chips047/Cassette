@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import time
-import random
 import numpy
+import random
 
-from collections.abc import Callable
-
-from OpenGL import GL
+from OpenGL    import GL
 from OpenGL.GL import shaders
 
 from PyQt6.QtCore import (
@@ -35,9 +33,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtOpenGLWidgets import QOpenGLWidget
 
 from System.Common import (
-    Dev,
     Utils,
-    Styles,
     Constants
 )
 
@@ -46,7 +42,7 @@ from System.Services import (
     Haptics
 )
 
-from System.Interface import Timing
+from System.Interface           import Timing
 from System.Interface.Animation import LoomEngine
 
 # Visual Presentation Layer
@@ -67,7 +63,8 @@ class WindowAnimationOverlay(QOpenGLWidget):
         self.scene_texture  = None
 
         self.setup_surface_format()
-        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_AlwaysStackOnTop,          True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground,        True)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
@@ -85,19 +82,24 @@ class WindowAnimationOverlay(QOpenGLWidget):
     def initializeGL(self) -> None:
         GL.glEnable(GL.GL_BLEND)
         GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
-        GL.glClearColor(0.0, 0.0, 0.0, 0.0)
+        GL.glClearColor(
+            0.0,
+            0.0,
+            0.0,
+            0.0
+        )
 
-        vertex_shader   = shaders.compileShader(Constants.SHATTER_VERTEX_SHADER, GL.GL_VERTEX_SHADER)
-        fragment_shader = shaders.compileShader(Constants.SHATTER_FRAGMENT_SHADER, GL.GL_FRAGMENT_SHADER)
+        vertex_shader       = shaders.compileShader(Constants.SHATTER_VERTEX_SHADER, GL.GL_VERTEX_SHADER)
+        fragment_shader     = shaders.compileShader(Constants.SHATTER_FRAGMENT_SHADER, GL.GL_FRAGMENT_SHADER)
         self.shader_program = shaders.compileProgram(vertex_shader, fragment_shader)
 
         quad_vertices = numpy.array([
-            0.0, 0.0, 0.0,  0.0, 0.0,
-            1.0, 0.0, 0.0,  1.0, 0.0,
-            1.0, 1.0, 0.0,  1.0, 1.0,
-            0.0, 0.0, 0.0,  0.0, 0.0,
-            1.0, 1.0, 0.0,  1.0, 1.0,
-            0.0, 1.0, 0.0,  0.0, 1.0
+            0.0, 0.0, 0.0, 0.0, 0.0,
+            1.0, 0.0, 0.0, 1.0, 0.0,
+            1.0, 1.0, 0.0, 1.0, 1.0,
+            0.0, 0.0, 0.0, 0.0, 0.0,
+            1.0, 1.0, 0.0, 1.0, 1.0,
+            0.0, 1.0, 0.0, 0.0, 1.0
         ], dtype = numpy.float32)
 
         self.quad_vao = GL.glGenVertexArrays(1)
@@ -105,19 +107,41 @@ class WindowAnimationOverlay(QOpenGLWidget):
 
         GL.glBindVertexArray(self.quad_vao)
         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.quad_vbo)
-        GL.glBufferData(GL.GL_ARRAY_BUFFER, quad_vertices.nbytes, quad_vertices, GL.GL_STATIC_DRAW)
+        GL.glBufferData(
+            GL.GL_ARRAY_BUFFER,
+            quad_vertices.nbytes,
+            quad_vertices,
+            GL.GL_STATIC_DRAW
+        )
 
         stride = 5 * 4
+
         GL.glEnableVertexAttribArray(0)
-        GL.glVertexAttribPointer(0, 3, GL.GL_FLOAT, GL.GL_FALSE, stride, GL.ctypes.c_void_p(0))
+        GL.glVertexAttribPointer(
+            0,
+            3,
+            GL.GL_FLOAT,
+            GL.GL_FALSE,
+            stride,
+            GL.ctypes.c_void_p(0)
+        )
 
         GL.glEnableVertexAttribArray(1)
-        GL.glVertexAttribPointer(1, 2, GL.GL_FLOAT, GL.GL_FALSE, stride, GL.ctypes.c_void_p(12))
+        GL.glVertexAttribPointer(
+            1,
+            2,
+            GL.GL_FLOAT,
+            GL.GL_FALSE,
+            stride,
+            GL.ctypes.c_void_p(12)
+        )
 
         GL.glBindVertexArray(0)
 
         self.scene_texture = GL.glGenTextures(1)
+
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.scene_texture)
+
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
@@ -127,8 +151,14 @@ class WindowAnimationOverlay(QOpenGLWidget):
     def upload_scene_texture(self, pixmap: QPixmap) -> None:
         if pixmap is None or pixmap.isNull():
             return
-
+    
         self.makeCurrent()
+    
+        if not self.scene_texture:
+            self.scene_texture = GL.glGenTextures(1)
+    
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self.scene_texture)
+
         image  = pixmap.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
         width  = image.width()
         height = image.height()
@@ -138,12 +168,15 @@ class WindowAnimationOverlay(QOpenGLWidget):
         image_bytes = bytes(pointer)
 
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.scene_texture)
+
         GL.glTexImage2D(
             GL.GL_TEXTURE_2D, 0, GL.GL_RGBA,
             width, height, 0,
             GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, image_bytes
         )
+
         GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+
         self.doneCurrent()
 
     def paintGL(self) -> None:
@@ -151,8 +184,20 @@ class WindowAnimationOverlay(QOpenGLWidget):
         viewport_width  = max(1, int(self.width() * pixel_ratio))
         viewport_height = max(1, int(self.height() * pixel_ratio))
 
-        GL.glViewport(0, 0, viewport_width, viewport_height)
-        GL.glClearColor(0.0, 0.0, 0.0, 0.0)
+        GL.glViewport(
+            0,
+            0,
+            viewport_width,
+            viewport_height
+        )
+        GL.glEnable(GL.GL_BLEND)
+        GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+        GL.glClearColor(
+            0.0,
+            0.0,
+            0.0,
+            0.0
+        )
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
 
         if self.shader_program is not None:
@@ -162,12 +207,24 @@ class WindowAnimationOverlay(QOpenGLWidget):
             height_pixels = float(self.height())
 
             orthographic_matrix = QMatrix4x4()
-            orthographic_matrix.ortho(0.0, 1.0, 1.0, 0.0, -1000.0, 1000.0)
+            orthographic_matrix.ortho(
+                0.0,
+                1.0,
+                1.0,
+                0.0,
+                -1000.0,
+                1000.0
+            )
 
             projection_matrix     = self.animator.calculate_projection_transform_matrix()
             model_view_projection = orthographic_matrix * projection_matrix
 
-            GL.glUniformMatrix4fv(GL.glGetUniformLocation(self.shader_program, "u_mvp"), 1, GL.GL_FALSE, model_view_projection.data())
+            GL.glUniformMatrix4fv(
+                GL.glGetUniformLocation(self.shader_program, "u_mvp"),
+                1,
+                GL.GL_FALSE,
+                model_view_projection.data()
+            )
             GL.glUniform2f(GL.glGetUniformLocation(self.shader_program, "u_resolution"), width_pixels, height_pixels)
             GL.glUniform1f(GL.glGetUniformLocation(self.shader_program, "u_time"), float(time.time() % 1000.0))
             GL.glUniform1i(GL.glGetUniformLocation(self.shader_program, "u_shatter_active"), 1 if self.animator.glass_shatter_active else 0)
@@ -211,35 +268,37 @@ class WindowAnimationOverlay(QOpenGLWidget):
 class WindowAnimator(QObject):
     transformed = pyqtSignal()
 
-    active_animators: dict[QWidget, WindowAnimator] = {}
+    def __init__(self) -> None:
+        super().__init__()
 
-    def __init__(self, window: QMainWindow) -> None:
-        super().__init__(window)
+        self.target_window              = None
+        self.target_content_widget      = None
+        self.overlay                    = None
+        self.captured_pixmap            = None
+        self.static_frame_pixmap        = None
+        self.is_visual_animating        = False
+        self.focal_length               = 1100.0
 
-        self.target_window         = window
-        self.target_content_widget = window.centralWidget()
-        self.captured_pixmap       = None
-        self.static_frame_pixmap   = None
-        self.is_visual_animating   = False
-        self.focal_length          = 1100.0
+        self.glass_shatter_active       = False
+        self.concussion_flash           = 0.0
+        self.impact_count               = 0
+        self.impact_point_x             = 0.0
+        self.impact_point_y             = 0.0
+        self.impact_seed                = 42.0
 
-        self.glass_shatter_active  = False
-        self.concussion_flash      = 0.0
-        self.impact_count          = 0
-        self.impact_point_x        = 0.0
-        self.impact_point_y        = 0.0
-        self.impact_seed           = 42.0
-
-        self.current_text          = ""
-        self.current_text_rotation = 0.0
-        self.current_text_size     = 14.0
+        self.current_text               = ""
+        self.current_text_rotation      = 0.0
+        self.current_text_size          = 14.0
 
         self.collapse_duration_ms       = 5000.0
         self.collapse_start_time_sec    = 0.0
         self.collapse_finished_callback = None
         self.collapse_timer             = None
 
-        self.background_color = QColor(Styles.Colors.Background)
+    def attach(self, window: QMainWindow) -> None:
+        self.target_window         = window
+        self.target_content_widget = window.centralWidget()
+        self.setParent(window)
 
         self.overlay = WindowAnimationOverlay(self, self.target_window)
 
@@ -247,8 +306,6 @@ class WindowAnimator(QObject):
         self.setup_idle_watchdog()
 
         self.target_window.installEventFilter(self)
-
-        WindowAnimator.active_animators[window] = self
 
     # Setup
 
@@ -347,12 +404,33 @@ class WindowAnimator(QObject):
         rotation_z  = max(-30.0, min(30.0, float(self.rotation_z_handle.value)))
 
         matrix = QMatrix4x4()
-        matrix.translate(0.5, 0.5, 0.0)
-        matrix.setRow(3, QVector4D(0.0, 0.0, -1.0 / self.focal_length, 1.0))
 
-        matrix.rotate(rotation_x, 1.0, 0.0, 0.0)
-        matrix.rotate(rotation_y, 0.0, 1.0, 0.0)
-        matrix.rotate(rotation_z, 0.0, 0.0, 1.0)
+        matrix.translate(0.5, 0.5, 0.0)
+        matrix.setRow(3, QVector4D(
+            0.0,
+            0.0,
+            -1.0 / self.focal_length,
+            1.0
+        ))
+
+        matrix.rotate(
+            rotation_x,
+            1.0,
+            0.0,
+            0.0
+        )
+        matrix.rotate(
+            rotation_y,
+            0.0,
+            1.0,
+            0.0
+        )
+        matrix.rotate(
+            rotation_z,
+            0.0,
+            0.0,
+            1.0
+        )
 
         matrix.scale(scale_ratio, scale_ratio, 1.0)
         matrix.translate(-0.5, -0.5, 0.0)
@@ -379,6 +457,9 @@ class WindowAnimator(QObject):
 
         self.capture_content_buffer()
 
+        if self.target_content_widget is not None:
+            self.target_content_widget.setVisible(False)
+
         self.overlay.setGeometry(self.target_window.rect())
         self.overlay.show()
         self.overlay.raise_()
@@ -400,6 +481,9 @@ class WindowAnimator(QObject):
         self.is_visual_animating = False
 
         self.overlay.hide()
+
+        if self.target_content_widget is not None:
+            self.target_content_widget.setVisible(True)
 
         self.captured_pixmap       = None
         self.static_frame_pixmap   = None
@@ -452,11 +536,7 @@ class WindowAnimator(QObject):
         self.concussion_flash = float(value)
         self.overlay.update()
 
-    def reset(
-            self,
-            duration_ms: int = 250
-        ) -> None:
-
+    def reset(self, duration_ms: int = 250) -> None:
         self.rotation_x_handle.set_target(0.0, duration_ms, LoomEngine.Easing.ease_out_cubic)
         self.rotation_y_handle.set_target(0.0, duration_ms, LoomEngine.Easing.ease_out_cubic)
         self.rotation_z_handle.set_target(0.0, duration_ms, LoomEngine.Easing.ease_out_cubic)
@@ -549,12 +629,9 @@ class WindowAnimator(QObject):
 
     def start_corrupt_collapse(
             self,
-            duration_ms: int = 5000,
-            on_finished: Callable[[], object] | None = None
+            duration_ms: int    = 5000,
+            on_finished: object = None
         ) -> None:
-
-        if duration_ms <= 0:
-            raise ValueError("Collapse duration must be greater than zero")
 
         if self.captured_pixmap is None:
             self.activate_visual_transformation()
@@ -576,7 +653,6 @@ class WindowAnimator(QObject):
     def process_corrupt_collapse_step(self) -> None:
         if self.captured_pixmap is None or self.captured_pixmap.isNull():
             self.stop_corrupt_collapse()
-
             return
 
         elapsed_time_ms = (time.perf_counter() - self.collapse_start_time_sec) * 1000.0
@@ -589,29 +665,33 @@ class WindowAnimator(QObject):
         if self.collapse_timer is not None:
             self.collapse_timer.setInterval(next_interval_ms)
 
-        pixmap_width  = self.captured_pixmap.width()
-        pixmap_height = self.captured_pixmap.height()
-
-        painter = QPainter(self.captured_pixmap)
+        pixmap_width   = self.captured_pixmap.width()
+        pixmap_height  = self.captured_pixmap.height()
+        max_bound_x    = max(0, pixmap_width - current_chunk_size)
+        max_bound_y    = max(0, pixmap_height - current_chunk_size)
 
         slices_per_tick = int(25 + (650 * eased_progress))
         darkness_alpha  = int(round(255.0 * eased_progress))
+        darkness_ratio  = darkness_alpha / 255.0
 
-        for slice_index in range(slices_per_tick):
-            source_x = random.randint(0, max(0, pixmap_width - current_chunk_size))
-            source_y = random.randint(0, max(0, pixmap_height - current_chunk_size))
+        painter = QPainter(self.captured_pixmap)
 
-            target_x = random.randint(0, max(0, pixmap_width - current_chunk_size))
-            target_y = random.randint(0, max(0, pixmap_height - current_chunk_size))
+        for _ in range(slices_per_tick):
+            source_x = random.randint(0, max_bound_x)
+            source_y = random.randint(0, max_bound_y)
 
-            copied_fragment = self.captured_pixmap.copy(
+            target_x = random.randint(0, max_bound_x)
+            target_y = random.randint(0, max_bound_y)
+
+            painter.drawPixmap(
+                target_x,
+                target_y,
+                self.captured_pixmap,
                 source_x,
                 source_y,
                 current_chunk_size,
                 current_chunk_size
             )
-
-            painter.drawPixmap(target_x, target_y, copied_fragment)
 
             if darkness_alpha > 0:
                 painter.fillRect(
@@ -619,35 +699,56 @@ class WindowAnimator(QObject):
                     target_y,
                     current_chunk_size,
                     current_chunk_size,
-                    QColor(0, 0, 0, darkness_alpha)
+                    QColor(
+                        0,
+                        0,
+                        0,
+                        darkness_alpha
+                    )
                 )
 
-                if random.random() < (darkness_alpha / 255.0):
+                if random.random() < darkness_ratio:
                     painter.fillRect(
                         target_x,
                         target_y,
                         current_chunk_size,
                         current_chunk_size,
-                        QColor(0, 0, 0, 255)
+                        QColor(
+                            0,
+                            0,
+                            0,
+                            255
+                        )
                     )
 
-        dot_spacing = 18
-        dot_radius  = max(1, int(round((dot_spacing * 0.85) * eased_progress)))
+        if darkness_alpha > 0:
+            dot_spacing = 18
+            dot_radius  = max(1, int(round((dot_spacing * 0.85) * eased_progress)))
 
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(0, 0, 0, darkness_alpha))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(
+                0,
+                0,
+                0,
+                darkness_alpha
+            ))
 
-        for dot_y in range(-dot_spacing // 2, pixmap_height + dot_spacing // 2, dot_spacing):
-            for dot_x in range(-dot_spacing // 2, pixmap_width + dot_spacing // 2, dot_spacing):
-                painter.drawEllipse(
-                    dot_x - dot_radius,
-                    dot_y - dot_radius,
-                    dot_radius * 2,
-                    dot_radius * 2
-                )
+            for dot_y in range(-dot_spacing // 2, pixmap_height + dot_spacing // 2, dot_spacing):
+                for dot_x in range(-dot_spacing // 2, pixmap_width + dot_spacing // 2, dot_spacing):
+                    painter.drawEllipse(
+                        dot_x - dot_radius,
+                        dot_y - dot_radius,
+                        dot_radius * 2,
+                        dot_radius * 2
+                    )
 
         if progress_ratio >= 1.0:
-            painter.fillRect(self.captured_pixmap.rect(), QColor(0, 0, 0, 255))
+            painter.fillRect(self.captured_pixmap.rect(), QColor(
+                0,
+                0,
+                0,
+                255
+            ))
 
         painter.end()
 
@@ -671,11 +772,7 @@ class WindowAnimator(QObject):
     # Static Registry
 
     @classmethod
-    def get(
-            cls,
-            window: QWidget | None = None
-        ) -> WindowAnimator | None:
-
+    def get(cls, window: QWidget | None = None) -> WindowAnimator | None:
         if window is not None and window in cls.active_animators:
             return cls.active_animators[window]
 
@@ -683,3 +780,5 @@ class WindowAnimator(QObject):
             return None
 
         return next(iter(cls.active_animators.values()))
+
+animator = WindowAnimator()

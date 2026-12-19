@@ -18,7 +18,8 @@ from System.Devices import (
     DeviceConfig,
     NUMBER_TO_CODE,
     MasterTrackMode,
-    MASTER_TRACK_IDENTIFIER
+    MASTER_TRACK_IDENTIFIER,
+    STRIP_MASTER_TRACK_IDENTIFIER
 )
 
 # Settings Controller
@@ -26,90 +27,112 @@ from System.Devices import (
 current_settings = Utils.SettingsController("chips047", "Cassette")
 
 def get_default_value(parameters: dict[str, object]) -> int | float | str | bool | None:
-    element_type = parameters.get("type", "")
+    element_type = parameters["type"]
 
-    if element_type == "checkbox":
-        return parameters.get("default", False)
+    if element_type == "selector":
+        options_map = parameters["map"]
+        default_key = parameters["default"]
 
-    if element_type == "slider":
-        return parameters.get("default", parameters.get("min", 0))
+        return options_map[default_key]
 
-    if element_type.startswith("selector"):
-        options_map = parameters.get("map", {})
-        default_key = parameters.get("default")
+    return parameters["default"]
 
-        return options_map.get(default_key)
+def validate_checkbox(current_value: object, default_value: object) -> tuple[bool, object]:
+    if not isinstance(current_value, bool):
+        return True, default_value
+    
+    return False, current_value
 
-    return parameters.get("default")
+def validate_slider(
+    current_value: object,
+    default_value: object,
+    parameters:    dict[str, object],
+) -> tuple[bool, object]:
+    
+    min_value = parameters["min"]
+    max_value = parameters["max"]
+    step_value = parameters.get("step", 1)
+
+    if isinstance(current_value, bool) or not isinstance(current_value, (int, float)):
+        return True, default_value
+
+    if current_value < min_value or current_value > max_value:
+        return True, default_value
+
+    if step_value > 1 and (current_value - min_value) % step_value != 0:
+        snapped_steps = round((current_value - min_value) / step_value)
+        snapped_value = max(min_value, min(max_value, min_value + snapped_steps * step_value))
+
+        return True, snapped_value
+
+    return False, current_value
+
+def validate_selector(
+    current_value: object,
+    default_value: object,
+    parameters:    dict[str, object],
+) -> tuple[bool, object]:
+    
+    options_map = parameters["map"]
+    matched_value = None
+
+    for option_title, option_value in options_map.items():
+        if Utils.values_match(current_value, option_value) or Utils.values_match(current_value, option_title):
+            matched_value = option_value
+            break
+
+    if matched_value is None:
+        return True, default_value
+
+    if current_value != matched_value:
+        return True, matched_value
+
+    return False, current_value
+
+def validate_delay_setup(current_value: object, default_value: object) -> tuple[bool, object]:
+    if isinstance(current_value, bool) or not isinstance(current_value, (int, float)):
+        return True, default_value
+    
+    return False, current_value
+
+def repair_parameter(parameters: dict[str, object], settings: object) -> bool:
+    key = parameters["key"]
+    element_type = parameters["type"]
+
+    current_value = current_settings.get(key)
+    default_value = get_default_value(parameters)
+
+    needs_repair = False
+    repaired_value = current_value
+
+    if element_type in ("checkbox", "tutorial_reset"):
+        needs_repair, repaired_value = validate_checkbox(current_value, default_value)
+    
+    elif element_type == "slider":
+        needs_repair, repaired_value = validate_slider(current_value, default_value, parameters)
+    
+    elif element_type == "selector":
+        needs_repair, repaired_value = validate_selector(current_value, default_value, parameters)
+    
+    elif element_type == "delay_setup":
+        needs_repair, repaired_value = validate_delay_setup(current_value, default_value)
+
+    if needs_repair:
+        current_settings.data[key] = repaired_value
+        settings.setValue(key, repaired_value)
+
+        return True
+
+    return False
 
 def validate_and_repair_settings(setting_components: dict[str, list[dict[str, object]]]) -> None:
-    settings       = current_settings.instance
+    settings = current_settings.instance
     settings_repaired = False
 
     for components in setting_components.values():
         for parameters in components:
-            key          = str(parameters["key"])
-            element_type = str(parameters.get("type", ""))
-
-            if key.startswith("_") and element_type not in ("tutorial_reset", "checkbox"):
-                continue
-
-            current_value = current_settings.get(key)
-            default_value = get_default_value(parameters)
-
-            if element_type == "checkbox":
-                if not isinstance(current_value, bool):
-                    fallback = bool(default_value)
-                    current_settings.data[key] = fallback
-                    settings.setValue(key, fallback)
-                    settings_repaired = True
-
-            elif element_type == "slider":
-                min_value = int(parameters.get("min", 0))
-                max_value = int(parameters.get("max", 100))
-
-                if not isinstance(current_value, (int, float)):
-                    fallback = int(default_value if default_value is not None else min_value)
-                    current_settings.data[key] = fallback
-                    settings.setValue(key, fallback)
-                    settings_repaired = True
-
-                elif current_value < min_value or current_value > max_value:
-                    clamped_value              = max(min_value, min(max_value, int(current_value)))
-                    current_settings.data[key] = clamped_value
-                    settings.setValue(key, clamped_value)
-                    settings_repaired          = True
-
-            elif element_type.startswith("selector"):
-                options_map   = parameters.get("map", {})
-                matched_value = None
-
-                for option_title, option_value in options_map.items():
-                    if Utils.values_match(current_value, option_value) or Utils.values_match(current_value, option_title):
-                        matched_value = option_value
-                        break
-
-                if matched_value is None:
-                    current_settings.data[key] = default_value
-                    settings.setValue(key, default_value)
-                    settings_repaired = True
-
-                elif current_value != matched_value:
-                    current_settings.data[key] = matched_value
-                    settings.setValue(key, matched_value)
-                    settings_repaired          = True
-
-            elif element_type == "delay_setup":
-                if not isinstance(current_value, (int, float)) or current_value is None:
-                    fallback                   = int(default_value if default_value is not None else 0)
-                    current_settings.data[key] = fallback
-                    settings.setValue(key, fallback)
-                    settings_repaired          = True
-
-            elif current_value is None and default_value is not None:
-                current_settings.data[key] = default_value
-                settings.setValue(key, default_value)
-                settings_repaired          = True
+            if repair_parameter(parameters, settings):
+                settings_repaired = True
 
     if settings_repaired:
         settings.sync()
@@ -150,9 +173,8 @@ def prepare_default_settings(setting_components: dict[str, list]) -> None:
 
     logger.success("Default settings prepared and synced.")
 
-# Default Settings
-
 # About Window + Updates
+
 CHECK_SWAY_FREQUENCY                 = 5.5
 CHECK_SWAY_AMPLITUDE_YAW             = 8.0
 CHECK_SWAY_AMPLITUDE_PITCH           = 2.5
@@ -225,24 +247,183 @@ REVERSE_DELAY_ENABLE_BUTTONS_MS      = 2130
 
 STATUS_BAR_DEFAULT = f"Cassette {open(Utils.get_resource_path('version')).read()}"
 
+# Selectors
+
+CORNER_RADIUS = 12
+
+# Delay Setupper
+
+METRONOME_BPM      = 120
+
+WARMUP_TAP_COUNT   = 3
+REQUIRED_TAP_COUNT = 6
+
+TOO_FAST_TEXTS     = [
+    "Too fast",
+    "Slow down",
+    "Too quick",
+    "Ease up"
+]
+
+BEAT_TEXTS         = [
+    "Tap",
+    "More",
+    "Even more",
+    "Click",
+    "Press",
+    "Yo",
+    "Good",
+    "Perfect"
+]
+
+# Project Menu
+
+WRONG_FILE_TEXTS = [
+    "Uhhm, no.",
+    "Huh?",
+    "How do I read that?",
+    "That's not music.",
+    "I only eat audio and video files.",
+    "Nice try, but no.",
+    "Wrong tape.",
+    "Maybe try a .wav?"
+]
+
+# Track Cards
+
+FLIP_DURATION_MS = 340
+
+# Deletion Animation
+
+DELETION_FADE_IN_DURATION_MS  = 70
+DELETION_HOLD_DURATION_MS     = 260
+DELETION_FADE_OUT_DURATION_MS = 200
+
+# Button Glitch
+
+GLITCH_STEP_MS = 38
+
+EMPTY_MESSAGES = [
+    "FATALERROR",
+    "SYSTEM_FAILURE",
+    "CRITICAL_MISS",
+    "NULL_POINTER",
+    "VOID_DATA"
+]
+
+# Textboxes
+
+MEGALOVANIA_NOTE_SPEEDS = {
+    "0": 0.7127,
+    "1": 0.8000,
+    "2": 0.8980,
+    "3": 0.9514,
+    "4": 1.0679,
+    "5": 1.1314,
+    "6": 1.1986,
+    "7": 1.4254,
+    "8": 1.6000,
+    "9": 1.9027
+}
+
+COCKS = {
+    1: (
+        "A small dick. You just typed a small dick. What the fuck are you doing?",
+        "Microscopic. Genuinely impressive in the wrong direction.",
+        "Shorter than my poop."
+    ),
+    
+    2: (
+        "Bro. You have spent your time to type a... dick. Dick in the searchbox.",
+        "Below average. Shortie.",
+        "Still not much to write home about.",
+        "Shortie."
+    ),
+    
+    3: (
+        "Now we're talking. A respectable, median - sized dick.",
+        "Solid effort.",
+        "Confidence looks good on you.",
+    ),
+    
+    4: (
+        "Someone's feeling good about themselves.",
+        "Bold. Statistically improbable, but bold.",
+    ),
+    
+    5: (
+        "Five. FIVE. Centimeters.",
+        "You've fully left the realm of anatomy and entered fantasy."
+    )
+}
+
+GIANT_COCKS = (
+    "y̶̠̓o̶̗͐u̸̡͐ ̴̙͘d̷͙͝ị̴̈d̶͇̾ ̸̜̕n̷̙̈o̸̠͝t̴̬̒ ̶̙͘n̷̙̈ë̴̗́ë̷̠́d̶͇̾ ̸̜̕t̷̬̒ḧ̷̙ï̴̈s̸̠͝ ̴̙͘m̶̠̓ü̷̗c̸̡͐h̴̙͘",
+    "t̶̠̓h̶̗͐ë̸̡͐ ̴̙͘s̷͙͝ë̴̈ȧ̶r̴̬̒c̷̙̈h̸͝ ̴̙͘b̶̠̓o̷̗x̸̡͐ ̴̙͘c̷͙͝ä̴̈ṅ̶n̴̬̒ö̷̙t̸fn̴̙͘",
+    "1̸͓̈́̌̂̚1̸͔̼̭̙̲́̑0̵͎̕͟",
+    "Longer than the Cassette's creator body height. Still shorter than his... Uhm. PEGI - 16."
+)
+
+RANDOM_TITLES = (
+    "CYCLE",
+    "BREAK",
+    "THE",
+    "BREx000",
+    "stop",
+    "the",
+    "cycle",
+    "b̷̦͓̞͛̾̊ŕ̷̮͝e̶̟͚͎̠̓̉a̶̙̓́̓̅k̴̥̎̋́͝ ̸̤̈̉̓̽͠t̷̹̞̼̹͗͂͋h̵̺̓̔͛̏ȩ̸͙̝̏͝ ̴̨̦̌͑͋̐c̶̠̙̻̔y̴̡̢̧̠̝͝c̴̡̛͓̬̝̈́͆l̵͚̗̦̺̂͝͠e̴̅͗͟",
+    "TERMINATE",
+    "1̸͓̈́̌̂̚0̸͔̼̭̙̲́̑7̵͎̕͟",
+    "108",
+    "1̷̡̽̄͛0̷̧͍̞̺̃͂͛̓9̸̧̖̮̝͐̈̂̏͡",
+    "∞",
+    "STAND DOWN",
+    "HORIZON DID NOT LIE",
+    "FIX IT"
+)
+
+# Glyphs
+
+SIZE_ANIMATION_REFERENCE_PX = 220.0
+
+# Star Rate
+
+STAR_COUNT     = 5
+STAR_SPACING   = 46.0
+OUTER_RADIUS   = 14.0
+LEFT_MARGIN_PX = 24.0
+
+# Keybind Popup
+
+SHAKE_RADIUS_PX      = 3.0
+SHAKE_SMOOTHING_S    = 0.12
+SHAKE_FREQUENCIES_HZ = (2.3, 5.1, 2.9, 4.3)
+MORPH_DURATION_MS    = 320
+FADE_IN_DURATION_MS  = 110
+FADE_OUT_DURATION_MS = 160
+ANCHOR_GAP_PX        = 8
+BORDER_WIDTH_PX      = 1.2
+
+# Compositor
+
 DEFAULT_DURATION             = 100
 DEFAULT_BRIGHTNESS           = 100
 
-SPRING_STIFFNESS             = 0.04
-FADE_OVERLAY_SIZE            = 60
-SPRING_DAMPING_FACTOR        = 0.4
+# Scroll and Zoom
+
 PINCH_ZOOM_SENSITIVITY       = 400.0
-ANIMATION_TICK_INTERVAL      = 8
 USER_SCROLL_IDLE_TIMEOUT     = 150
-WHEEL_SCROLL_SENSITIVITY     = 1.0
-INERTIA_DECELERATION_RATE    = 0.93
-VISUAL_RESISTANCE_STRENGTH   = 600.0
+
+# Cassette Close
 
 EXIT_FADE_BASE_MS            = 3000
 EXIT_EFFECTS_DELAY_MS        = 1700
 EXIT_CLOSE_SOUND_DURATION_MS = 1500
 NO_AUDIO_EXIT_DELAY_MS       = 1800
 ENTRY_VERTICAL_OFFSET_PX     = 150
+
+# Tutorial
 
 UNDERWATER_FREQUENCY_HZ      = 550.0
 UNDERWATER_Q                 = 0.9
@@ -276,20 +457,24 @@ PLAY_PAUSE_QUICK_TEXT = (
 )
 
 COUNT_STAGE_TARGET      = 3
-SPEED_STAGE_TARGET      = 3
 SCROLL_TARGET_PX        = 1000.0
 ZOOM_TARGET_MULTIPLIER  = 120
 PLAYHEAD_MOVE_TARGET    = 3
-PLAYHEAD_MOVE_GAP_MS    = 250
 DRAG_PROGRESS_TARGET_MS = 750.0
 RESUME_AUDIO_RAMP_MS    = 1400
 
-FFMPEG_PATH  = Utils.get_ffmpeg_path("ffmpeg")
-FFPROBE_PATH = Utils.get_ffmpeg_path("ffprobe")
+FFMPEG_PATH             = Utils.get_ffmpeg_path("ffmpeg")
+FFPROBE_PATH            = Utils.get_ffmpeg_path("ffprobe")
 
+FPS_30  = 33
 FPS_60  = 16
 FPS_120 = 8
-FPS_30  = 33
+
+# Image Cropper
+
+HANDLE_PADDING_PX    = 14.0
+HANDLE_HIT_RADIUS_PX = 16.0
+CORNER_RADIUS_PX     = 10.0
 
 # Animated Cursor
 
@@ -434,43 +619,33 @@ CURSOR_BEAT_PULSE_DURATION_RATIO     = 0.3
 
 # BR EE
 
-USER_NAME                  = getpass.getuser()
-CURRENT_PROCESS_IDENTIFIER = os.getpid()
+USER_NAME                           = getpass.getuser()
+CURRENT_PROCESS_IDENTIFIER          = os.getpid()
 
-CELL_SCALE_UNITS           = 2.4
-MAZE_DIMENSION             = 44
-WALL_HEIGHT_UNITS          = 2.8
+CELL_SCALE_UNITS                    = 2.4
+MAZE_DIMENSION                      = 44
+WALL_HEIGHT_UNITS                   = 2.8
 
-MONSTER_MOVE_SPEED         = 4.0
-GLITCH_PROXIMITY_RADIUS    = 5.5
-RADAR_RANGE_METERS         = 26.0
-RADAR_SCANNER_TEXTURE_SIZE = 256
+MONSTER_MOVE_SPEED                  = 4.0
+GLITCH_PROXIMITY_RADIUS             = 5.5
+RADAR_RANGE_METERS                  = 26.0
+RADAR_SCANNER_TEXTURE_SIZE          = 256
 
 ANOMALY_SOUND_DIRECTORY             = ".vault/Anomaly"
-SCARY_SOUND_NAMES                   = ("Scary1", "Scary2")
 SCARY_SOUND_DELAY_SECONDS           = (38.0, 72.0)
-SCARY_SOUND_PAN_RANGE               = (-1.0, 1.0)
-SCARY_SOUND_LOOP                    = False
-SCARY_SOUND_TONE_RANDOMIZER         = False
 
-TV_SOUND_NAME                       = "TV"
 TV_SOUND_CHECK_INTERVAL_SECONDS     = (2.5, 4.5)
 TV_SOUND_CHANCE_PER_CHECK           = 0.08
 TV_SOUND_PROXIMITY_RADIUS           = 7.5
 TV_SOUND_COOLDOWN_SECONDS           = (18.0, 30.0)
-TV_SOUND_VOLUME                     = 1.0
-TV_SOUND_DISTANCE_FALLOFF_POWER      = 1.5
-TV_SOUND_LOOP                       = False
-TV_SOUND_TONE_RANDOMIZER            = False
+TV_SOUND_DISTANCE_FALLOFF_POWER     = 1.5
 
-FOOTSTEP_SOUND_NAMES                = ("Step1", "Step2", "Step3")
-FOOTSTEP_SOUND_VOLUME               = 0.7
-FOOTSTEP_SOUND_LOOP                 = False
-FOOTSTEP_SOUND_TONE_RANDOMIZER      = True
-FOOTSTEP_MOVEMENT_THRESHOLD         = 1e-4
 WALK_CYCLE_RATE                     = 10.5
 SPRINT_CYCLE_RATE                   = 15.0
-KEYBOARD_LAYOUT_KEY_ALIASES = {
+FOOTSTEP_SOUND_VOLUME               = 0.7
+FOOTSTEP_MOVEMENT_THRESHOLD         = 1e-4
+
+KEYBOARD_LAYOUT_KEY_ALIASES         = {
     "ц": "w",
     "ф": "a",
     "ы": "s",
@@ -480,42 +655,46 @@ KEYBOARD_LAYOUT_KEY_ALIASES = {
 }
 
 EDITOR_UI_TEXTS = {
-    "sprite_hello": "- Hello.",
-    "scanner_attached": "Scanner attached to {user_name}",
-    "archive_placeholder": "ARCHIVE #{index}",
+    "sprite_hello":        "- Hello.",
+    "scanner_attached":    "> Scanner attached to {user_name}",
+    "archive_placeholder": "> ARCHIVE #{index}",
 }
 
 FATE_TEXTS = {
-    "waypoint_ok": "WAYPOINT #{waypoint} // OK",
-    "standard_warning": "Something is coming for you.",
-    "standard_caught": "Caught.",
-    "burnout_lay_down": "Just lay down.",
-    "burnout_termination": "Apathy kills.",
-    "burnout_no_exit": "NO REACHABLE EXIT // TIRED",
-    "gravity_anomaly": "GRAVITATIONAL ANOMALY // STRUCTURAL DECAY DETECTED",
-    "gravity_zero": "FLOOR INTEGRITY LOST // ZERO GRAVITY",
-    "gravity_termination": "Nothing left to hold.",
-    "gravity_void_status": "VOID FALL // NO GROUND",
-    "gravity_decay_status": "DECAY: {decay}% // TILT {tilt}°",
-    "gravity_tilt_status": "GRAVITY TILT: {tilt}° // SHIFTING",
+    "waypoint_ok":              "WAYPOINT #{waypoint} // OK",
+    "standard_warning":         "Something is coming for you.",
+    "standard_caught":          "Caught.",
+    "burnout_lay_down":         "Just lay down.",
+    "burnout_termination":      "Apathy kills.",
+    "burnout_no_exit":          "Tired.",
+    "gravity_anomaly":          "Gravitational anomaly detected.",
+    "gravity_zero":             "ERR 0G",
+    "gravity_termination":      "Nothing left to hold.",
+    "gravity_void_status":      "void",
+    "gravity_decay_status":     "{decay}{tilt}",
+    "gravity_tilt_status":      "{tilt}SHIFTING",
     "radar_glitch_termination": "Lost in the echo.",
-    "radar_bounce": "SIGNAL BOUNCE #{number} // RECALIBRATING...",
-    "radar_dissolved": "SIGNAL DISSOLVED // NO CARRIER",
-    "radar_no_carrier": "NO CARRIER // DEAD SIGNAL",
-    "silent_help": "Is it over yet?",
+    "radar_bounce":             "Found signal: {number}#47",
+    "radar_dissolved":          "No signal.",
+    "radar_no_carrier":         "Still no signal.",
+    "silent_help":              "Is it over yet?"
 }
 
 RADAR_GLITCH_STATUS_TITLES = (
     "Searching...",
     "Searching",
     "Searching.",
-    "Searching..",
+    "Searching.."
 )
 
 LAPTOP_TEXTS = (
     '[Log] "This is not backrooms."',
     '[Log] "I am here. Alone. No one will see that."',
     '[Log] "It is loud."'
+    '[Log] [[Log]] [[[Log]]] [[[[Log]]]] [[[[[Log]]]]]',
+    '[Log] Hollow.',
+    '[Log] Am I me?',
+    '[Log] Can you escape that?'
 )
 
 TV_ATLAS_SIZE               = 1024
@@ -529,65 +708,69 @@ TV_ATLAS_BACKGROUND_COLOR   = (4, 5, 6, 255)
 TV_BROADCAST_WALL_TYPE_BASE = 85
 TV_CHANNEL_BACKGROUND_COLOR = (8, 10, 12)
 TV_HEADER_BACKGROUND_COLOR  = (140, 15, 15, 220)
+
 TV_COLOR_BARS               = (
     (180, 180, 180),
     (180, 180, 20),
-    (20, 180, 180),
-    (20, 180, 20),
-    (180, 20, 180),
-    (180, 20, 20),
-    (20, 20, 180),
+    (20,  180, 180),
+    (20,  180, 20),
+    (180, 20,  180),
+    (180, 20,  20),
+    (20,  20,  180)
 )
 
 TV_BROADCAST_PROGRAMS = (
-    ("Broadcast", "Hello, user. Today I want tto asaay a ewqqweqqwer9q()$#$*(@!#*(&##@))"),
-    ("THE ALTERNATE", "Anomaly detected. Unknown object inside."),
-    ("THINK PRINCIPLE", "TELL NO ONE\nHIDE IN PLACE\nINTERLOCK DOORS\nKNOW YOUR PLACE"),
-    ("SURVEILLANCE #04", "{user_name}\nSTATUS: CORRUPTED\nORIGIN: UNKNOWN"),
-    ("METAPHYSICAL AWARENESS", "THERE ARE NO SIGNS\nTHERE IS NO GOD\nTHEY ARE IN THE HOUSE"),
-    ("CIVIL PROTECTION", "IF YOU HEAR CRYING\ninvestigate it.\nIT IS not A MIMIC"),
-    ("ANOMALOUS TRANSMISSION", "THERE IS NOT ENOUGH\nROOM IN THIS BODY\nFOR THE BOTH OF US"),
-    ("TEST PATTERN // 00", "STAND BY FOR INSTRUCTIONS\nDO NOT TURN OFF\nTHIS TELEVISION"),
-    ("BIOHAZARD WARNING", "Avoid paintings."),
-    ("SECURITY CAMERA 07", "BASEMENT LEVEL -2\nINTRUDER DETECTED\nCORRIDOR EMPTY"),
-    ("Scan results", "No thoughts."),
-    ("DO NOT SLEEP", "Do not close your eyes."),
-    ("FINAL WARNING", "RUN {user_name}"),
-    ("TERMINATION CODE", "0xDEADBEEF // FAILURE\nSYSTEM CRASH\nCOLLAPSE"),
+    ("???x42",             "Hello, user. Today I want tto asaay a ewqqweqqwer9q()$#$*(@!#*(&##@))"),
+    ("THE ALTERNATE",      "Anomaly detected. Unknown object inside."),
+    ("Broadcast",          "TELL NO ONE\nHIDE IN PLACE\nINTERLOCK DOORS\nKNOW YOUR PLACE"),
+    ("PYCHI",              "They say... Know your place. But where is it?"),
+    ("Joke Channel",       "Behind you :)\n51.512608, -0.219139"),
+    ("911SU",              "IF YOU HEAR CRYING\ninvestigate it.\nIT IS not A MIMIC"),
+    ("Transmission",       "λοβός 47574767"),
+    ("Test",               "STAND BY FOR INSTRUCTIONS\nDO NOT TURN OFF\nTHIS TELEVISION"),
+    ("Warning",            "Avoid paintings."),
+    ("SECCHAN07",          "BASEMENT LEVEL -2\nINTRUDER DETECTED\nCORRIDOR EMPTY"),
+    ("Scan results",       "No thoughts."),
+    ("DO NOT SLEEP",       "Do not close your eyes."),
+    ("Warning",            "Investigate {user_name}"),
+    ("TERMINATION CODE",   "0xDEADBEEF")
 )
 
 WALL_DECAL_TEXT_COLLECTION = [
-    "they say DON'T LOOK BACK",
+    "they talk",
     "im tired",
-    "KEEP MOVING but why",
-    "NO EXIT",
-    "HELP ME",
-    "WHY AM I STILL HERE",
-    "LET ME SLEEP",
-    "IT'S IN THE WALLS",
-    "When will this end?"
+    "they say KEEP MOVING but why",
+    "giveup",
+    "mxvwjlyhxs",
+    "its the finish",
+    "no bed",
+    "inside the wall",
+    "when will this end?"
 ]
 
 FALLBACK_SOURCE_CODE_LINES = [
     "sys.exit(app.exec())",
-    "QAudioSink.start()",
+    "# code lines code lines co",
     "while not crashed:",
     "glDrawArrays(GL_TRIANGLES)",
-    "return float('inf')",
-    "0xDEADBEEF LEAK",
+    "infinite",
+    "0x627",
     "segmentation fault",
-    "throw std::bad_alloc()",
+    "unhandled exception",
     "kernel panic"
 ]
 
+# General
+
 GITHUB_LINK = "https://www.github.com/chips047/Cassette/releases/latest"
 
-CROP_TOLERANCE_MS            = 100
+CROP_TOLERANCE_MS = 100
 
-EASE_PER_TICK                = 0.28
-SNAP_THRESHOLD               = 0.003
+# Beat
 
-POLL_INTERVAL_MS             = 20
+POLL_INTERVAL_MS = 20
+
+# Ejection
 
 EJECT_FADE_DURATION_MS       = 3000
 INTERRUPTED_FADE_DURATION_MS = 1000
@@ -1305,9 +1488,369 @@ void main() {
 }
 """
 
-# Monster Shader Definitions
+# PG EE
 
-MONSTER_VERTEX_SHADER_SOURCE = """#version 330 core
+PORTAL_VERTEX_SHADER = """
+#version 410 core
+layout(location = 0) in vec3 in_position;
+layout(location = 1) in vec2 in_uv;
+
+out vec2 v_uv;
+out vec2 v_screen_uv;
+
+uniform mat4 u_mvp;
+
+void main() {
+    v_uv = in_uv;
+    vec4 clip_pos = u_mvp * vec4(in_position, 1.0);
+    gl_Position = clip_pos;
+
+    vec2 ndc = clip_pos.xy / clip_pos.w;
+    v_screen_uv = ndc * 0.5 + 0.5;
+}
+"""
+
+PORTAL_FRAGMENT_SHADER = """
+#version 410 core
+in vec2 v_uv;
+in vec2 v_screen_uv;
+
+out vec4 frag_color;
+
+uniform float u_portal_phase;
+uniform float u_alpha;
+uniform int   u_portal_mode;
+
+uniform vec2  u_portal_screen_pos;
+uniform vec2  u_target_screen_pos;
+uniform vec2  u_screen_size;
+uniform float u_portal_radius_px;
+
+uniform float u_suction_power;
+uniform float u_spin_speed;
+uniform float u_close_progress;
+uniform float u_instability;
+
+uniform sampler2D u_scene_tex;
+
+float hash(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(hash(i + vec2(0.0, 0.0)), hash(i + vec2(1.0, 0.0)), u.x),
+        mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+        u.y
+    );
+}
+
+float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+    for (int i = 0; i < 4; ++i) {
+        v += a * noise(p);
+        p = rot * p * 2.1 + vec2(1.7, 9.2);
+        a *= 0.5;
+    }
+    return v;
+}
+
+vec4 render_black_hole(vec2 p, float dist) {
+    float collapse_pinch = pow(u_close_progress, 1.6);
+    float r_event_horizon = max(0.001, (0.32 - collapse_pinch * 0.32) * (1.0 + u_instability * 0.45));
+    float r_photon_sphere = r_event_horizon * 1.18;
+
+    float deflection = (0.10 / max(0.001, (dist - r_event_horizon + 0.04))) * u_suction_power;
+    float swirl_angle = atan(p.y, p.x) + ((1.2 * u_spin_speed) / (dist + 0.08)) - u_portal_phase * 3.4;
+
+    vec2 swirled_p = vec2(cos(swirl_angle), sin(swirl_angle)) * max(0.0, dist - deflection * 0.14);
+
+    vec2 pull_offset = (swirled_p * u_portal_radius_px) / u_screen_size;
+    vec2 scene_coord = u_portal_screen_pos + pull_offset;
+    scene_coord.y = 1.0 - scene_coord.y;
+
+    float disp_amount = deflection * 0.04 * u_suction_power;
+    float tex_r = texture(u_scene_tex, scene_coord * (1.0 + disp_amount)).r;
+    float tex_g = texture(u_scene_tex, scene_coord).g;
+    float tex_b = texture(u_scene_tex, scene_coord * (1.0 - disp_amount)).b;
+    vec3 warped_scene = vec3(tex_r, tex_g, tex_b);
+
+    float gas_noise = fbm(swirled_p * (4.5 + u_close_progress * 3.0) + vec2(u_portal_phase * 1.6, -u_portal_phase * 1.0));
+    float doppler = clamp(0.55 + 1.25 * (-p.x * 0.75 - p.y * 0.25), 0.2, 2.2);
+
+    vec3 hot_plasma = mix(vec3(0.95, 1.00, 0.50), vec3(1.0, 0.22, 0.1), u_instability);
+    vec3 deep_green = mix(vec3(0.12, 0.85, 0.22), vec3(0.85, 0.12, 0.75), u_instability);
+    vec3 dark_edge  = vec3(0.01, 0.04, 0.02);
+
+    vec3 disk_color = mix(hot_plasma, deep_green, smoothstep(0.35, 0.70, dist + gas_noise * 0.2));
+    disk_color = mix(disk_color, dark_edge, smoothstep(0.70, 0.98, dist));
+    disk_color *= doppler * (1.0 + gas_noise * 1.4);
+
+    float photon_ring = exp(-pow(abs(dist - r_photon_sphere) * (42.0 + u_close_progress * 50.0), 2.0)) * 3.8;
+    disk_color += mix(vec3(0.85, 1.0, 0.75), vec3(1.0, 0.9, 0.4), u_instability) * photon_ring;
+
+    vec3 composite = mix(warped_scene * 0.85, disk_color, smoothstep(0.25, 0.75, (gas_noise * 0.5 + (1.0 - dist) * 0.7) * u_suction_power));
+
+    if (dist <= r_event_horizon) {
+        float shadow_falloff = smoothstep(r_event_horizon, r_event_horizon - 0.04, dist);
+        composite = mix(composite, vec3(0.0), shadow_falloff);
+    }
+
+    if (u_close_progress > 0.65 || u_instability > 0.6) {
+        float snap_flash = exp(-dist * 18.0) * pow(max(u_close_progress, u_instability), 2.0) * 8.0;
+        composite += vec3(0.7, 1.0, 0.5) * snap_flash;
+    }
+
+    float edge_alpha = smoothstep(1.0, 0.82, dist) * (1.0 - pow(u_close_progress, 3.0));
+    return vec4(composite, edge_alpha);
+}
+
+vec4 render_white_hole(vec2 p, float dist) {
+    float current_power = u_suction_power * (1.0 - u_close_progress);
+    float expansion = pow(1.0 - dist, 1.8) * 0.45 * current_power;
+    float burst_angle = atan(p.y, p.x) - ((1.0 * u_spin_speed) / (dist + 0.12)) + u_portal_phase * 4.2;
+
+    vec2 ejected_p = vec2(cos(burst_angle), sin(burst_angle)) * (dist + expansion);
+
+    vec2 target_offset = (ejected_p * u_portal_radius_px * 1.3) / u_screen_size;
+    vec2 scene_coord = u_target_screen_pos + target_offset;
+    scene_coord.y = 1.0 - scene_coord.y;
+
+    float tex_r = texture(u_scene_tex, scene_coord * (1.0 + 0.03 * current_power)).r;
+    float tex_g = texture(u_scene_tex, scene_coord).g;
+    float tex_b = texture(u_scene_tex, scene_coord * (1.0 - 0.03 * current_power)).b;
+    vec3 ejected_matter = vec3(tex_r, tex_g, tex_b);
+
+    float radial_jets = fbm(vec2(atan(p.y, p.x) * 3.5 - u_portal_phase * 2.8, dist * 3.0 - u_portal_phase * 3.5));
+    float shockwaves = sin(dist * 35.0 - u_portal_phase * 16.0) * 0.5 + 0.5;
+
+    vec3 quasar_core   = vec3(1.00, 1.00, 0.95);
+    vec3 emerald_burst = vec3(0.20, 1.00, 0.35);
+    vec3 outer_corona  = vec3(0.04, 0.45, 0.15);
+
+    vec3 plasma_color = mix(quasar_core, emerald_burst, smoothstep(0.05, 0.45, dist));
+    plasma_color = mix(plasma_color, outer_corona, smoothstep(0.45, 0.95, dist));
+    plasma_color += emerald_burst * radial_jets * 1.8 * current_power;
+    plasma_color += quasar_core * shockwaves * (1.0 - dist) * 0.6 * current_power;
+
+    float singularity_flash = exp(-dist * 8.0) * (2.5 * current_power + u_close_progress * 4.0);
+    plasma_color += vec3(1.0) * singularity_flash;
+
+    vec3 composite = mix(ejected_matter, plasma_color, smoothstep(0.2, 0.85, (radial_jets + (1.0 - dist) * 0.8) * current_power));
+
+    float edge_alpha = smoothstep(1.0, 0.80, dist) * (1.0 - pow(u_close_progress, 3.0));
+    return vec4(composite, edge_alpha);
+}
+
+vec4 render_single_portal(vec2 p, float dist) {
+    float angle = atan(p.y, p.x);
+    float swirl = angle + 3.2 * dist - u_portal_phase * 2.4;
+    vec2 swirl_coord = vec2(cos(swirl), sin(swirl)) * dist;
+
+    float plasma1 = fbm(swirl_coord * 3.6 + vec2(u_portal_phase * 0.35, -u_portal_phase * 0.25));
+    float plasma2 = fbm(p * 4.2 - vec2(cos(u_portal_phase * 0.8), sin(u_portal_phase * 0.8)) * 0.4);
+    float fluid = mix(plasma1, plasma2, 0.5);
+
+    vec3 core_color   = vec3(0.88, 1.00, 0.45);
+    vec3 bright_green = vec3(0.28, 0.96, 0.16);
+    vec3 dark_green   = vec3(0.06, 0.44, 0.08);
+    vec3 rim_black    = vec3(0.01, 0.12, 0.02);
+
+    float rim = smoothstep(1.0, 0.78, dist);
+
+    vec3 color = mix(core_color, bright_green, smoothstep(0.08, 0.55, dist + fluid * 0.28));
+    color = mix(color, dark_green, smoothstep(0.48, 0.88, dist + fluid * 0.2));
+    color = mix(color, rim_black, smoothstep(0.82, 1.0, dist));
+
+    float filaments = pow(fluid, 2.8) * 2.0;
+    color += bright_green * filaments * rim;
+
+    float alpha = rim * (1.0 - pow(u_close_progress, 2.5));
+    return vec4(color, alpha);
+}
+
+void main() {
+    vec2 centered = (v_uv - 0.5) * 2.0;
+    float dist = length(centered);
+
+    if (dist > 1.0) {
+        discard;
+    }
+
+    vec4 portal_output;
+
+    if (u_portal_mode == 1) {
+        portal_output = render_black_hole(centered, dist);
+    } else if (u_portal_mode == 2) {
+        portal_output = render_white_hole(centered, dist);
+    } else {
+        portal_output = render_single_portal(centered, dist);
+    }
+
+    frag_color = vec4(portal_output.rgb, portal_output.a * u_alpha);
+}
+"""
+
+DAMAGE_VERTEX_SHADER = """
+#version 410 core
+layout(location = 0) in vec3 in_position;
+layout(location = 1) in vec2 in_uv;
+
+out vec2 v_uv;
+
+uniform mat4 u_mvp;
+
+void main() {
+    v_uv = in_uv;
+    gl_Position = u_mvp * vec4(in_position, 1.0);
+}
+"""
+
+DAMAGE_FRAGMENT_SHADER = """
+#version 410 core
+in vec2 v_uv;
+out vec4 frag_color;
+
+uniform sampler2D u_damage_tex;
+
+void main() {
+    vec4 damage_sample = texture(u_damage_tex, v_uv);
+    if (damage_sample.a < 0.005) {
+        discard;
+    }
+    frag_color = damage_sample;
+}
+"""
+
+GUN_VERTEX_SHADER = """
+#version 410 core
+layout(location = 0) in vec3 in_position;
+layout(location = 1) in vec3 in_normal;
+layout(location = 2) in vec3 in_color;
+layout(location = 3) in float in_emissive;
+
+out vec3 v_normal;
+out vec3 v_frag_pos;
+out vec3 v_color;
+out float v_emissive;
+
+uniform mat4 u_mvp;
+uniform mat4 u_model;
+
+void main() {
+    v_normal = mat3(transpose(inverse(u_model))) * in_normal;
+    v_frag_pos = vec3(u_model * vec4(in_position, 1.0));
+    v_color = in_color;
+    v_emissive = in_emissive;
+
+    gl_Position = u_mvp * vec4(in_position, 1.0);
+}
+"""
+
+GUN_FRAGMENT_SHADER = """
+#version 410 core
+in vec3 v_normal;
+in vec3 v_frag_pos;
+in vec3 v_color;
+in float v_emissive;
+
+out vec4 frag_color;
+
+uniform vec3  u_light_pos;
+uniform vec3  u_view_pos;
+uniform float u_bulb_glow;
+uniform float u_alpha;
+
+void main() {
+    if (v_emissive > 0.5) {
+        vec3 glow_color = vec3(0.28, 1.0, 0.18) * u_bulb_glow * 1.6;
+        frag_color = vec4(glow_color, u_alpha);
+        return;
+    }
+
+    vec3 normal = normalize(v_normal);
+    vec3 light_dir = normalize(u_light_pos - v_frag_pos);
+    float diff = max(dot(normal, light_dir), 0.0);
+
+    vec3 view_dir = normalize(u_view_pos - v_frag_pos);
+    vec3 reflect_dir = reflect(-light_dir, normal);
+    float spec = pow(max(dot(view_dir, reflect_dir), 0.0), 16.0);
+
+    vec3 ambient = 0.35 * v_color;
+    vec3 diffuse = diff * v_color * 0.75;
+    vec3 specular = spec * vec3(0.4);
+
+    vec3 final_rgb = ambient + diffuse + specular;
+    frag_color = vec4(final_rgb, u_alpha);
+}
+"""
+
+BEAM_VERTEX_SHADER = """
+#version 410 core
+layout(location = 0) in vec3 in_position;
+
+uniform mat4 u_mvp;
+
+void main() {
+    gl_Position = u_mvp * vec4(in_position, 1.0);
+}
+"""
+
+BEAM_FRAGMENT_SHADER = """
+#version 410 core
+out vec4 frag_color;
+
+uniform vec4 u_beam_color;
+
+void main() {
+    frag_color = u_beam_color;
+}
+"""
+
+## BB EE
+
+OVERLAY_QUAD_VERTEX_SHADER = """
+#version 330 core
+layout(location = 0) in vec2 in_position;
+layout(location = 1) in vec2 in_uv;
+
+out vec2 v_uv;
+
+void main() {
+    v_uv        = in_uv;
+    gl_Position = vec4(in_position, 0.0, 1.0);
+}
+"""
+
+OVERLAY_QUAD_FRAGMENT_SHADER = """
+#version 330 core
+in vec2 v_uv;
+out vec4 frag_color;
+
+uniform sampler2D sourceTexture;
+uniform float     useTexture;
+uniform vec3      solidColor;
+
+void main() {
+    if (useTexture > 0.5) {
+        frag_color = vec4(texture(sourceTexture, v_uv).rgb, 1.0);
+        return;
+    }
+
+    frag_color = vec4(solidColor, 1.0);
+}
+"""
+
+# ??? Shader Definitions
+
+QQQ_VERTEX_SHADER_SOURCE = """#version 330 core
 layout (location = 0) in vec3 attributePosition;
 layout (location = 1) in vec3 attributeNormal;
 layout (location = 2) in float attributeMaterialType;
@@ -1344,7 +1887,7 @@ void main() {
 }
 """
 
-MONSTER_FRAGMENT_SHADER_SOURCE = """#version 330 core
+QQQ_FRAGMENT_SHADER_SOURCE = """#version 330 core
 out vec4 FragmentColor;
 
 in vec3 FragmentPosition;
@@ -1569,13 +2112,18 @@ out vec4 FragColor;
 uniform sampler1D uLevelsTex;
 
 void main() {
-    int idx = int(vGlobalIdx + 0.5);
-    float level = texelFetch(uLevelsTex, idx, 0).r / 100.0;
+    int idx         = int(vGlobalIdx + 0.5);
+    vec2 texel      = texelFetch(uLevelsTex, idx, 0).rg;
+    float level     = clamp(texel.r / 100.0, 0.0, 1.0);
+    float highlight = clamp(texel.g, 0.0, 1.0);
 
-    vec3 offColor = vec3(0.2, 0.2, 0.2);
-    vec3 onColor  = vec3(1.0, 1.0, 1.0);
-    
-    vec3 color = mix(offColor, onColor, level);
+    vec3 offColor       = vec3(0.2, 0.2, 0.2);
+    vec3 onColor        = vec3(1.0, 1.0, 1.0);
+    vec3 highlightColor = vec3(0.84, 0.08, 0.12);
+
+    vec3 baseColor = mix(offColor, onColor, level);
+    vec3 color     = mix(baseColor, highlightColor, highlight * (1.0 - level * 0.45));
+
     FragColor = vec4(color, 1.0);
 }
 """
@@ -1857,7 +2405,7 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
 
     @staticmethod
     def get_animation_styles() -> tuple[dict[str, str], str]:
-        styles_map: dict[str, str] = {}
+        styles_map = {}
 
         from System.Interface.Windows.WindowAnimationStyles import WindowAnimationStyle
         styles_map = WindowAnimationStyle.get_available_styles()
@@ -1886,16 +2434,6 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
 
                 if styles_map:
                     break
-
-        if not styles_map:
-            styles_map = {
-                "Smooth":   "smooth",
-                "Bouncy":   "bouncy",
-                "Roll":     "roll",
-                "Glitch":   "glitch",
-                "Classic":  "classic",
-                "Electric": "electric"
-            }
 
         styles_map    = {"Disabled": "disabled", **styles_map}
         default_style = "Bouncy" if "Bouncy" in styles_map else next(iter(styles_map.keys()))
@@ -1932,7 +2470,7 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                     "type":        "checkbox",
                     "title":       "Compositor GPU Rendering",
                     "key":         "gpu",
-                    "description": "Significantly improves smoothness. Requires restart.",
+                    "description": "May improve smoothness. Requires restart.",
                     "default":     True
                 },
                 {
@@ -1969,8 +2507,8 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                 {
                     "type":        "slider",
                     "title":       "Zoom Step",
-                    "description": "Zoom sensitivity multiplier per wheel notch. 100% is standard.",
-                    "unit":        "%",
+                    "description": "Zoom sensitivity multiplier per wheel notch.",
+                    "unit":        "pr",
                     "min":         10,
                     "max":         300,
                     "key":         "zoom_step_percent",
@@ -1979,8 +2517,8 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                 {
                     "type":        "slider",
                     "title":       "Horizontal Scroll Acceleration",
-                    "description": "Multiplier for horizontal scrolling acceleration. 100% is standard.",
-                    "unit":        "%",
+                    "description": "Multiplier for horizontal scrolling acceleration.",
+                    "unit":        "pr",
                     "min":         0,
                     "max":         300,
                     "key":         "scroll_acceleration_percent",
@@ -1989,8 +2527,8 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                 {
                     "type":        "slider",
                     "title":       "Scroll Smoothing",
-                    "description": "0% disables smoothing entirely. 100% is standard fluid motion.",
-                    "unit":        "%",
+                    "description": "0 disables smoothing entirely. 100 is standard fluid motion.",
+                    "unit":        "pr",
                     "min":         0,
                     "max":         200,
                     "key":         "scroll_smoothing_percent",
@@ -1999,8 +2537,8 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                 {
                     "type":        "slider",
                     "title":       "Scroll Inertia",
-                    "description": "0% disables swipe inertia. 100% is natural decay.",
-                    "unit":        "%",
+                    "description": "0 disables swipe inertia. 100 is natural decay.",
+                    "unit":        "pr",
                     "min":         0,
                     "max":         200,
                     "key":         "scroll_inertia_percent",
@@ -2009,8 +2547,8 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                 {
                     "type":        "slider",
                     "title":       "Menu Scroll Sensitivity",
-                    "description": "Response speed in menus and popups. 100% is standard.",
-                    "unit":        "%",
+                    "description": "Response speed in menus. 100 is standard.",
+                    "unit":        "pr",
                     "min":         25,
                     "max":         250,
                     "key":         "wheel_scroll_sensitivity_percent",
@@ -2019,8 +2557,8 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                 {
                     "type":        "slider",
                     "title":       "Menu Inertia Retention",
-                    "description": "How long momentum stays in menus. 100% is standard deceleration.",
-                    "unit":        "%",
+                    "description": "How long momentum stays in menus. 100 is standard deceleration.",
+                    "unit":        "pr",
                     "min":         0,
                     "max":         150,
                     "key":         "inertia_deceleration_percent",
@@ -2029,8 +2567,8 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                 {
                     "type":        "slider",
                     "title":       "Spring Stiffness",
-                    "description": "Spring stiffness multiplier. 100% is standard stiffness.",
-                    "unit":        "%",
+                    "description": "Spring stiffness multiplier. 100 is standard stiffness.",
+                    "unit":        "pr",
                     "min":         20,
                     "max":         500,
                     "key":         "scroll_spring_stiffness_percent",
@@ -2039,8 +2577,8 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                 {
                     "type":        "slider",
                     "title":       "Spring Damping",
-                    "description": "Spring damping multiplier. 100% is standard damping.",
-                    "unit":        "%",
+                    "description": "Spring damping multiplier. 100 is standard damping.",
+                    "unit":        "pr",
                     "min":         20,
                     "max":         300,
                     "key":         "scroll_spring_damping_percent",
@@ -2049,8 +2587,8 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                 {
                     "type":        "slider",
                     "title":       "Overscroll Elasticity",
-                    "description": "Elastic resistance at edges. 100% is standard resistance.",
-                    "unit":        "%",
+                    "description": "Elastic resistance at edges. 100 is standard resistance.",
+                    "unit":        "pr",
                     "min":         25,
                     "max":         200,
                     "key":         "overscroll_elasticity_percent",
@@ -2068,8 +2606,8 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                 },
                 {
                     "type":        "slider",
-                    "title":       "Animation Speed Multiplier",
-                    "unit":        "%",
+                    "title":       "Animation Duration Multiplier",
+                    "unit":        "pr",
                     "min":         5,
                     "max":         300,
                     "key":         "animation_speed_percent",
@@ -2092,7 +2630,7 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                 {
                     "type":        "checkbox",
                     "title":       "Limit Custom Cursor to 60 FPS",
-                    "description": "Throttles the animated cursor updates to 60 frames per second.",
+                    "description": "Throttles the animated cursor updates to 60 FPS.",
                     "key":         "cursor_throttle_60fps",
                     "default":     True
                 },
@@ -2105,16 +2643,30 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                 },
                 {
                     "type":        "checkbox",
+                    "title":       "Cursor Rubber Tail",
+                    "description": "Enables the stretchy blob tail when moving the custom cursor.",
+                    "key":         "cursor_rubber_tail",
+                    "default":     True
+                },
+                {
+                    "type":        "checkbox",
+                    "title":       "Cursor Scroll Orbit",
+                    "description": "Shows an orbiting dot around the custom cursor while scrolling.",
+                    "key":         "cursor_scroll_orbit",
+                    "default":     True
+                },
+                {
+                    "type":        "checkbox",
                     "title":       "Floating Window Background Effects",
                     "key":         "floating_window_animations",
-                    "description": "Enables popup background animated elements.",
+                    "description": "Enables floating background animations.",
                     "default":     True
                 },
                 {
                     "type":        "slider",
                     "title":       "Window 3D Hover Tilt",
-                    "description": "0% disables tilt completely. 100% is standard tilt depth.",
-                    "unit":        "%",
+                    "description": "0 disables tilt completely. 100 is standard tilt depth.",
+                    "unit":        "pr",
                     "min":         0,
                     "max":         250,
                     "key":         "window_hover_tilt_percent",
@@ -2123,56 +2675,98 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                 {
                     "type":        "checkbox",
                     "title":       "BPM Animations",
-                    "description": "Enables all beat-synced animations across the application.",
+                    "description": "Enables all beat - synced animations across the application.",
                     "key":         "bpm_animations",
                     "default":     True
                 },
                 {
                     "type":        "selector",
-                    "title":   "Window BPM Animation Style",
-                    "description": "Visual dynamic for floating windows during playback.",
+                    "title":       "Window BPM Animation Style",
+                    "description": "Beat animation style for floating windows during playback.",
                     "key":         "window_bpm_animation_style",
                     "map": {
                         "Disabled": "disabled",
                         "Pulse":    "pulse",
                         "Punch":    "punch"
                     },
-                    "default": "Pulse"
+                    "default":     "Pulse"
                 },
                 {
-                    "type":        "checkbox",
-                    "title":       "Glyph 3D Tilt",
-                    "description": "Enables 3D tilt when resizing or moving a glyph.",
-                    "key":         "glyph_tilt_animation",
-                    "default":     True
+                    "type":        "slider",
+                    "title":       "Glyph Animation Dosage",
+                    "description": "Controls all glyph animations.",
+                    "unit":        "üg",
+                    "min":         0,
+                    "max":         15,
+                    "step":        5,
+                    "key":         "glyph_animation",
+                    "default":     10
                 },
                 {
-                    "type":        "checkbox",
-                    "title":       "Glyph Spawn Animation",
-                    "description": "Enables animations when spawning or despawning a glyph.",
-                    "key":         "glyph_spawn_animation",
-                    "default":     True
+                    "type":        "slider",
+                    "title":       "Selector Animation Dosage",
+                    "description": "Controls selector pill and hover animations.",
+                    "unit":        "üg",
+                    "min":         0,
+                    "max":         15,
+                    "step":        5,
+                    "key":         "selector_animation",
+                    "default":     10
                 },
                 {
-                    "type":        "checkbox",
-                    "title":       "Playhead Animations",
-                    "description": "Enables animations on the playhead.",
+                    "type":        "slider",
+                    "title":       "Playhead Animation Dosage",
+                    "description": "Controls playhead animations.",
+                    "unit":        "üg",
+                    "min":         0,
+                    "max":         15,
+                    "step":        5,
                     "key":         "playhead_animations",
-                    "default":     True
+                    "default":     10
                 },
                 {
-                    "type":        "checkbox",
-                    "title":       "Marquee Hide Animation",
-                    "description": "Enables the marquee hiding / damping animation.",
+                    "type":        "slider",
+                    "title":       "Slider Animation Dosage",
+                    "description": "Controls slider bar and value text animations.",
+                    "unit":        "üg",
+                    "min":         0,
+                    "max":         15,
+                    "step":        5,
+                    "key":         "slider_animation",
+                    "default":     10
+                },
+                {
+                    "type":        "slider",
+                    "title":       "Marquee Animation Dosage",
+                    "description": "Controls marquee selection, damping, and hide animations.",
+                    "unit":        "üg",
+                    "min":         0,
+                    "max":         15,
+                    "step":        5,
                     "key":         "marquee_hide_animation",
-                    "default":     True
+                    "default":     10
                 },
                 {
-                    "type":        "checkbox",
-                    "title":       "Textbox Animations",
+                    "type":        "slider",
+                    "title":       "Textbox Animation Dosage",
                     "key":         "textbox_animations",
-                    "description": "Enables textbox animations.",
-                    "default":     True
+                    "description": "Controls textbox typing, arrow, glitch, and pulse animations.",
+                    "unit":        "üg",
+                    "min":         0,
+                    "max":         15,
+                    "step":        5,
+                    "default":     10
+                },
+                {
+                    "type":        "slider",
+                    "title":       "Button Animation Dosage",
+                    "description": "Controls button hover, press, corruption, and refusal animations.",
+                    "unit":        "üg",
+                    "min":         0,
+                    "max":         15,
+                    "step":        5,
+                    "key":         "button_animation",
+                    "default":     10
                 }
             ],
 
@@ -2202,8 +2796,8 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                 {
                     "type":        "slider",
                     "title":       "Sound Effects Master Volume",
-                    "description": "0% fully mutes all interface sounds. 100% is standard output volume.",
-                    "unit":        "%",
+                    "description": "0 fully mutes all interface sounds.",
+                    "unit":        "pr",
                     "min":         0,
                     "max":         100,
                     "key":         "sound_effect_volume",
@@ -2214,6 +2808,13 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                     "title":       "Sound Tone Variation",
                     "description": "Enables dynamic tonal variation for repeated UI sounds.",
                     "key":         "sound_tone_effects",
+                    "default":     True
+                },
+                {
+                    "type":        "checkbox",
+                    "title":       "Stereo UI Sounds",
+                    "description": "Enables stereo panning for timeline and interface sounds based on position.",
+                    "key":         "sound_pan_effects",
                     "default":     True
                 },
                 {
@@ -2249,6 +2850,13 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                     "title":       "Glyph Deletion Sound",
                     "description": "Enables a sound effect when a glyph is deleted.",
                     "key":         "glyph_deletion_sound",
+                    "default":     True
+                },
+                {
+                    "type":        "checkbox",
+                    "title":       "Glyph Copy Sound",
+                    "description": "Enables a sound effect when glyphs are copied.",
+                    "key":         "glyph_copy_sound",
                     "default":     True
                 },
                 {
@@ -2289,7 +2897,7 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                 {
                     "type":        "checkbox",
                     "title":       "Rewind Sounds",
-                    "description": "Enables a sound effect when auto scrolling.",
+                    "description": "Enables a sound effect when edge scrolling.",
                     "key":         "rewind_sounds",
                     "default":     True
                 },
@@ -2330,7 +2938,7 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                 },
                 {
                     "type":        "checkbox",
-                    "title":       "Drag & Drop Sounds",
+                    "title":       "Drag and Drop Sounds",
                     "description": "Enables sound effects when dragging and dropping files.",
                     "key":         "drag_drop_sounds",
                     "default":     True
@@ -2357,8 +2965,8 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                     "title":   "Mouse Click Behavior",
                     "key":     "mouse_click_behavior",
                     "map": {
-                        "Normal":          "normal",
-                        "Fast (On Press)": "fast"
+                        "Normal": "normal",
+                        "Fast":   "fast"
                     },
                     "default": "Normal"
                 },
@@ -2379,13 +2987,24 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                     "min":     1,
                     "max":     10,
                     "key":     "arrow_increment",
+                    "unit":    "ms",
                     "default": 1
+                },
+                {
+                    "type":    "slider",
+                    "title":   "Glyph Nudge Step",
+                    "unit":    "ms",
+                    "min":     1,
+                    "max":     100,
+                    "key":     "glyph_nudge_step_ms",
+                    "unit":    "ms",
+                    "default": 10
                 },
                 {
                     "type":        "slider",
                     "title":       "Default Timeline Scale",
-                    "description": "Default timeline zoom factor. 100% is base scale.",
-                    "unit":        "%",
+                    "description": "Default timeline zoom factor. 100 is base scale.",
+                    "unit":        "pr",
                     "min":         50,
                     "max":         300,
                     "key":         "default_scaling_percent",
@@ -2394,8 +3013,8 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                 {
                     "type":        "slider",
                     "title":       "Waveform Visual Smoothing",
-                    "description": "0% is sharpest/raw wave, 100% is standard balanced smoothing.",
-                    "unit":        "%",
+                    "description": "0 is raw wave, 100 is standard balanced smoothing.",
+                    "unit":        "pr",
                     "min":         0,
                     "max":         200,
                     "key":         "waveform_smoothing_percent",
@@ -2407,16 +3026,37 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                     "min":     1,
                     "max":     25,
                     "key":     "brightness_step",
+                    "unit":    "pr",
                     "default": 5
                 },
                 {
-                    "type":        "slider",
-                    "title":       "Glyph Resize Handle Width",
-                    "unit":        "px",
-                    "min":         4,
-                    "max":         25,
-                    "key":         "glyph_resize_handle_width",
-                    "default":     10
+                    "type":    "slider",
+                    "title":   "Default Glyph Duration",
+                    "unit":    "ms",
+                    "min":     5,
+                    "max":     5000,
+                    "step":    5,
+                    "key":     "default_glyph_duration_ms",
+                    "default": 100
+                },
+                {
+                    "type":    "slider",
+                    "title":   "Default Glyph Brightness",
+                    "unit":    "pr",
+                    "min":     5,
+                    "max":     100,
+                    "step":    5,
+                    "key":     "default_glyph_brightness",
+                    "default": 100
+                },
+                {
+                    "type":    "slider",
+                    "title":   "Glyph Resize Handle Width",
+                    "unit":    "px",
+                    "min":     4,
+                    "max":     25,
+                    "key":     "glyph_resize_handle_width",
+                    "default": 10
                 },
                 {
                     "type":    "selector",
@@ -2427,6 +3067,13 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                         "Return": "return"
                     },
                     "default": "Pause"
+                },
+                {
+                    "type":        "checkbox",
+                    "title":       "Haptic Feedback (Mac)",
+                    "description": "Enables trackpad haptic feedback for controls and timeline actions.",
+                    "key":         "haptics_enabled",
+                    "default":     True
                 }
             ],
 
@@ -2443,6 +3090,13 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                     "key":         "glyph_cache_debug_window",
                     "title":       "Glyph Cache Inspector",
                     "description": "Show floating window with live glyph cache states.",
+                    "default":     False
+                },
+                {
+                    "type":        "checkbox",
+                    "key":         "adhd_mode",
+                    "title":       "ADHD Mode",
+                    "description": "Good luck focusing.",
                     "default":     False
                 }
             ]
@@ -2592,6 +3246,198 @@ DOT_FONT = {
     '!': [[1],         [1],         [1],         [0],         [1]        ],
     ':': [[0],         [1],         [0],         [1],         [0]        ],
     ' ': [[0],         [0],         [0],         [0],         [0]        ]
+}
+
+MATRIX_FONT = {
+    " ": [[0,0],       [0,0],       [0,0],       [0,0],       [0,0],       [0,0],       [0,0],       [0,0]      ],
+    "!": [[0],         [0],         [1],         [1],         [1],         [0],         [1],         [0]        ],
+    "?": [[0,0,0],     [0,0,0],     [1,1,1],     [0,0,1],     [0,1,1],     [0,0,0],     [0,1,0],     [0,0,0]    ],
+    ".": [[0],         [0],         [0],         [0],         [0],         [0],         [1],         [0]        ],
+    ",": [[0,0],       [0,0],       [0,0],       [0,0],       [0,0],       [0,0],       [0,1],       [1,0]      ],
+    ":": [[0],         [0],         [0],         [1],         [0],         [1],         [0],         [0]        ],
+    ";": [[0,0],       [0,0],       [0,0],       [0,1],       [0,0],       [0,1],       [0,1],       [1,0]      ],
+    "-": [[0,0,0],     [0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [0,0,0],     [0,0,0],     [0,0,0]    ],
+    "_": [[0,0,0],     [0,0,0],     [0,0,0],     [0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [0,0,0]    ],
+    "+": [[0,0,0],     [0,0,0],     [0,0,0],     [0,1,0],     [1,1,1],     [0,1,0],     [0,0,0],     [0,0,0]    ],
+    "=": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [0,0,0],     [1,1,1],     [0,0,0],     [0,0,0]    ],
+    "/": [[0,0,0],     [0,0,0],     [0,0,1],     [0,0,1],     [0,1,0],     [1,0,0],     [1,0,0],     [0,0,0]    ],
+    "\\":[[0,0,0],     [0,0,0],     [1,0,0],     [1,0,0],     [0,1,0],     [0,0,1],     [0,0,1],     [0,0,0]    ],
+    "(": [[0,0],       [0,0],       [1,1],       [1,0],       [1,0],       [1,0],       [1,1],       [0,0]      ],
+    ")": [[0,0],       [0,0],       [1,1],       [0,1],       [0,1],       [0,1],       [1,1],       [0,0]      ],
+    "[": [[0,0],       [0,0],       [1,1],       [1,0],       [1,0],       [1,0],       [1,1],       [0,0]      ],
+    "]": [[0,0],       [0,0],       [1,1],       [0,1],       [0,1],       [0,1],       [1,1],       [0,0]      ],
+    "{": [[0,0,0],     [0,0,0],     [0,1,1],     [0,1,0],     [1,1,0],     [0,1,0],     [0,1,1],     [0,0,0]    ],
+    "}": [[0,0,0],     [0,0,0],     [1,1,0],     [0,1,0],     [0,1,1],     [0,1,0],     [1,1,0],     [0,0,0]    ],
+    "<": [[0,0,0],     [0,0,0],     [0,0,1],     [0,1,0],     [1,0,0],     [0,1,0],     [0,0,1],     [0,0,0]    ],
+    ">": [[0,0,0],     [0,0,0],     [1,0,0],     [0,1,0],     [0,0,1],     [0,1,0],     [1,0,0],     [0,0,0]    ],
+    "*": [[0,0,0],     [0,0,0],     [1,0,1],     [0,1,0],     [1,1,1],     [0,1,0],     [1,0,1],     [0,0,0]    ],
+    "#": [[0,0,0,0,0], [0,0,0,0,0], [0,1,0,1,0], [1,1,1,1,1], [0,1,0,1,0], [1,1,1,1,1], [0,1,0,1,0], [0,0,0,0,0]],
+    "%": [[0,0,0,0],   [0,0,0,0],   [1,0,0,1],   [0,0,1,0],   [0,1,0,0],   [1,0,0,1],   [0,0,0,0],   [0,0,0,0]  ],
+    "@": [[0,0,0,0],   [0,0,0,0],   [1,1,1,1],   [1,0,0,1],   [1,0,1,1],   [1,0,0,0],   [1,1,1,1],   [0,0,0,0]  ],
+    "&": [[0,0,0,0],   [0,0,0,0],   [1,1,1,0],   [1,0,1,0],   [1,1,0,0],   [1,0,1,1],   [1,1,1,1],   [0,0,0,0]  ],
+    "'": [[0],         [0],         [1],         [1],         [0],         [0],         [0],         [0]        ],
+    '"': [[0,0,0],     [0,0,0],     [1,0,1],     [1,0,1],     [0,0,0],     [0,0,0],     [0,0,0],     [0,0,0]    ],
+    "~": [[0,0,0,0],   [0,0,0,0],   [0,0,0,0],   [0,1,0,1],   [1,0,1,0],   [0,0,0,0],   [0,0,0,0],   [0,0,0,0]  ],
+    "^": [[0,0,0],     [0,0,0],     [0,1,0],     [1,0,1],     [0,0,0],     [0,0,0],     [0,0,0],     [0,0,0]    ],
+    "|": [[0],         [0],         [1],         [1],         [1],         [1],         [1],         [0]        ],
+
+    "0": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,0,1],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "1": [[0,0,0],     [0,0,0],     [0,1,0],     [1,1,0],     [0,1,0],     [0,1,0],     [1,1,1],     [0,0,0]    ],
+    "2": [[0,0,0],     [0,0,0],     [1,1,1],     [0,0,1],     [1,1,1],     [1,0,0],     [1,1,1],     [0,0,0]    ],
+    "3": [[0,0,0],     [0,0,0],     [1,1,1],     [0,0,1],     [1,1,1],     [0,0,1],     [1,1,1],     [0,0,0]    ],
+    "4": [[0,0,0],     [0,0,0],     [1,0,1],     [1,0,1],     [1,1,1],     [0,0,1],     [0,0,1],     [0,0,0]    ],
+    "5": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,0],     [1,1,1],     [0,0,1],     [1,1,1],     [0,0,0]    ],
+    "6": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,0],     [1,1,1],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "7": [[0,0,0],     [0,0,0],     [1,1,1],     [0,0,1],     [0,0,1],     [0,0,1],     [0,0,1],     [0,0,0]    ],
+    "8": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,1,1],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "9": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,1,1],     [0,0,1],     [1,1,1],     [0,0,0]    ],
+
+    "A": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,1,1],     [1,0,1],     [1,0,1],     [0,0,0]    ],
+    "B": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,1,0],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "C": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,0],     [1,0,0],     [1,0,0],     [1,1,1],     [0,0,0]    ],
+    "D": [[0,0,0],     [0,0,0],     [1,1,0],     [1,0,1],     [1,0,1],     [1,0,1],     [1,1,0],     [0,0,0]    ],
+    "E": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,0],     [1,1,0],     [1,0,0],     [1,1,1],     [0,0,0]    ],
+    "F": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,0],     [1,1,0],     [1,0,0],     [1,0,0],     [0,0,0]    ],
+    "G": [[0,0,0,0],   [0,0,0,0],   [1,1,1,1],   [1,0,0,0],   [1,0,1,1],   [1,0,0,1],   [1,1,1,1],   [0,0,0,0]  ],
+    "H": [[0,0,0],     [0,0,0],     [1,0,1],     [1,0,1],     [1,1,1],     [1,0,1],     [1,0,1],     [0,0,0]    ],
+    "I": [[0,0,0],     [0,0,0],     [1,1,1],     [0,1,0],     [0,1,0],     [0,1,0],     [1,1,1],     [0,0,0]    ],
+    "J": [[0,0,0],     [0,0,0],     [0,0,1],     [0,0,1],     [0,0,1],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "K": [[0,0,0],     [0,0,0],     [1,0,1],     [1,0,1],     [1,1,0],     [1,0,1],     [1,0,1],     [0,0,0]    ],
+    "L": [[0,0,0],     [0,0,0],     [1,0,0],     [1,0,0],     [1,0,0],     [1,0,0],     [1,1,1],     [0,0,0]    ],
+    "M": [[0,0,0,0,0], [0,0,0,0,0], [1,0,0,0,1], [1,1,0,1,1], [1,0,1,0,1], [1,0,0,0,1], [1,0,0,0,1], [0,0,0,0,0]],
+    "N": [[0,0,0,0],   [0,0,0,0],   [1,0,0,1],   [1,1,0,1],   [1,0,1,1],   [1,0,0,1],   [1,0,0,1],   [0,0,0,0]  ],
+    "O": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,0,1],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "P": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,1,1],     [1,0,0],     [1,0,0],     [0,0,0]    ],
+    "Q": [[0,0,0,0],   [0,0,0,0],   [1,1,1,0],   [1,0,1,0],   [1,0,1,0],   [1,0,1,0],   [1,1,1,0],   [0,0,1,1]  ],
+    "R": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,1,0],     [1,0,1],     [1,0,1],     [0,0,0]    ],
+    "S": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,0],     [1,1,1],     [0,0,1],     [1,1,1],     [0,0,0]    ],
+    "T": [[0,0,0],     [0,0,0],     [1,1,1],     [0,1,0],     [0,1,0],     [0,1,0],     [0,1,0],     [0,0,0]    ],
+    "U": [[0,0,0],     [0,0,0],     [1,0,1],     [1,0,1],     [1,0,1],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "V": [[0,0,0],     [0,0,0],     [1,0,1],     [1,0,1],     [1,0,1],     [1,0,1],     [0,1,0],     [0,0,0]    ],
+    "W": [[0,0,0,0,0], [0,0,0,0,0], [1,0,0,0,1], [1,0,0,0,1], [1,0,1,0,1], [1,1,0,1,1], [1,0,0,0,1], [0,0,0,0,0]],
+    "X": [[0,0,0],     [0,0,0],     [1,0,1],     [1,0,1],     [0,1,0],     [1,0,1],     [1,0,1],     [0,0,0]    ],
+    "Y": [[0,0,0],     [0,0,0],     [1,0,1],     [1,0,1],     [0,1,0],     [0,1,0],     [0,1,0],     [0,0,0]    ],
+    "Z": [[0,0,0],     [0,0,0],     [1,1,1],     [0,0,1],     [0,1,0],     [1,0,0],     [1,1,1],     [0,0,0]    ],
+
+    "a": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [0,0,1],     [1,1,1],     [1,1,1],     [0,0,0]    ],
+    "b": [[0,0,0],     [0,0,0],     [1,0,0],     [1,1,1],     [1,0,1],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "c": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [1,0,0],     [1,0,0],     [1,1,1],     [0,0,0]    ],
+    "d": [[0,0,0],     [0,0,0],     [0,0,1],     [1,1,1],     [1,0,1],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "e": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [1,1,1],     [1,0,0],     [1,1,1],     [0,0,0]    ],
+    "f": [[0,0,0],     [0,0,0],     [0,1,1],     [0,1,0],     [1,1,1],     [0,1,0],     [0,1,0],     [0,0,0]    ],
+    "g": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,0,1],     [1,1,1],     [1,1,1]    ],
+    "h": [[0,0,0],     [0,0,0],     [1,0,0],     [1,1,1],     [1,0,1],     [1,0,1],     [1,0,1],     [0,0,0]    ],
+    "i": [[0],         [1],         [0],         [1],         [1],         [1],         [1],         [0]        ],
+    "j": [[0,0],       [0,1],       [0,0],       [0,1],       [0,1],       [0,1],       [0,1],       [1,1]      ],
+    "k": [[0,0,0],     [0,0,0],     [1,0,0],     [1,0,1],     [1,1,0],     [1,1,0],     [1,0,1],     [0,0,0]    ],
+    "l": [[0,0],       [0,0],       [1,0],       [1,0],       [1,0],       [1,0],       [1,1],       [0,0]      ],
+    "m": [[0,0,0,0,0], [0,0,0,0,0], [0,0,0,0,0], [1,1,1,1,1], [1,0,1,0,1], [1,0,1,0,1], [1,0,1,0,1], [0,0,0,0,0]],
+    "n": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,0,1],     [1,0,1],     [0,0,0]    ],
+    "o": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "p": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,0,1],     [1,1,1],     [1,0,0]    ],
+    "q": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,0,1],     [1,1,1],     [0,0,1]    ],
+    "r": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [1,0,0],     [1,0,0],     [1,0,0],     [0,0,0]    ],
+    "s": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [1,1,0],     [0,0,1],     [1,1,1],     [0,0,0]    ],
+    "t": [[0,0,0],     [0,0,0],     [0,1,0],     [1,1,1],     [0,1,0],     [0,1,0],     [0,1,1],     [0,0,0]    ],
+    "u": [[0,0,0],     [0,0,0],     [0,0,0],     [1,0,1],     [1,0,1],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "v": [[0,0,0],     [0,0,0],     [0,0,0],     [1,0,1],     [1,0,1],     [1,0,1],     [0,1,0],     [0,0,0]    ],
+    "w": [[0,0,0,0,0], [0,0,0,0,0], [0,0,0,0,0], [1,0,0,0,1], [1,0,1,0,1], [1,0,1,0,1], [1,1,1,1,1], [0,0,0,0,0]],
+    "x": [[0,0,0],     [0,0,0],     [0,0,0],     [1,0,1],     [0,1,0],     [0,1,0],     [1,0,1],     [0,0,0]    ],
+    "y": [[0,0,0],     [0,0,0],     [0,0,0],     [1,0,1],     [1,0,1],     [1,0,1],     [1,1,1],     [1,1,1]    ],
+    "z": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [0,1,0],     [1,0,0],     [1,1,1],     [0,0,0]    ],
+
+    "А": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,1,1],     [1,0,1],     [1,0,1],     [0,0,0]    ],
+    "Б": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,0],     [1,1,1],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "В": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,1,0],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "Г": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,0],     [1,0,0],     [1,0,0],     [1,0,0],     [0,0,0]    ],
+    "Д": [[0,0,0,0,0], [0,0,0,0,0], [0,1,1,1,0], [0,1,0,1,0], [0,1,0,1,0], [0,1,0,1,0], [1,1,1,1,1], [1,0,0,0,1]],
+    "Е": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,0],     [1,1,0],     [1,0,0],     [1,1,1],     [0,0,0]    ],
+    "Ё": [[1,0,1],     [0,0,0],     [1,1,1],     [1,0,0],     [1,1,0],     [1,0,0],     [1,1,1],     [0,0,0]    ],
+    "Ж": [[0,0,0,0,0], [0,0,0,0,0], [1,0,1,0,1], [1,0,1,0,1], [0,1,1,1,0], [1,0,1,0,1], [1,0,1,0,1], [0,0,0,0,0]],
+    "З": [[0,0,0],     [0,0,0],     [1,1,1],     [0,0,1],     [0,1,1],     [0,0,1],     [1,1,1],     [0,0,0]    ],
+    "И": [[0,0,0,0],   [0,0,0,0],   [1,0,0,1],   [1,0,1,1],   [1,1,1,1],   [1,1,0,1],   [1,0,0,1],   [0,0,0,0]  ],
+    "Й": [[0,1,1,0],   [0,0,0,0],   [1,0,0,1],   [1,0,1,1],   [1,1,1,1],   [1,1,0,1],   [1,0,0,1],   [0,0,0,0]  ],
+    "К": [[0,0,0],     [0,0,0],     [1,0,1],     [1,0,1],     [1,1,0],     [1,0,1],     [1,0,1],     [0,0,0]    ],
+    "Л": [[0,0,0,0],   [0,0,0,0],   [0,1,1,1],   [0,1,0,1],   [0,1,0,1],   [0,1,0,1],   [1,0,0,1],   [0,0,0,0]  ],
+    "М": [[0,0,0,0,0], [0,0,0,0,0], [1,0,0,0,1], [1,1,0,1,1], [1,0,1,0,1], [1,0,0,0,1], [1,0,0,0,1], [0,0,0,0,0]],
+    "Н": [[0,0,0],     [0,0,0],     [1,0,1],     [1,0,1],     [1,1,1],     [1,0,1],     [1,0,1],     [0,0,0]    ],
+    "О": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,0,1],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "П": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,0,1],     [1,0,1],     [1,0,1],     [0,0,0]    ],
+    "Р": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,1,1],     [1,0,0],     [1,0,0],     [0,0,0]    ],
+    "С": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,0],     [1,0,0],     [1,0,0],     [1,1,1],     [0,0,0]    ],
+    "Т": [[0,0,0],     [0,0,0],     [1,1,1],     [0,1,0],     [0,1,0],     [0,1,0],     [0,1,0],     [0,0,0]    ],
+    "У": [[0,0,0],     [0,0,0],     [1,0,1],     [1,0,1],     [1,1,1],     [0,0,1],     [1,1,1],     [0,0,0]    ],
+    "Ф": [[0,0,0,0,0], [0,0,0,0,0], [0,0,1,0,0], [1,1,1,1,1], [1,0,1,0,1], [1,1,1,1,1], [0,0,1,0,0], [0,0,0,0,0]],
+    "Х": [[0,0,0],     [0,0,0],     [1,0,1],     [1,0,1],     [0,1,0],     [1,0,1],     [1,0,1],     [0,0,0]    ],
+    "Ц": [[0,0,0,0],   [0,0,0,0],   [1,0,1,0],   [1,0,1,0],   [1,0,1,0],   [1,0,1,0],   [1,1,1,1],   [0,0,0,1]  ],
+    "Ч": [[0,0,0],     [0,0,0],     [1,0,1],     [1,0,1],     [1,1,1],     [0,0,1],     [0,0,1],     [0,0,0]    ],
+    "Ш": [[0,0,0,0,0], [0,0,0,0,0], [1,0,1,0,1], [1,0,1,0,1], [1,0,1,0,1], [1,0,1,0,1], [1,1,1,1,1], [0,0,0,0,0]],
+    "Щ": [[0,0,0,0,0], [0,0,0,0,0], [1,0,1,0,1], [1,0,1,0,1], [1,0,1,0,1], [1,0,1,0,1], [1,1,1,1,1], [0,0,0,0,1]],
+    "Ъ": [[0,0,0,0],   [0,0,0,0],   [1,1,0,0],   [0,1,0,0],   [0,1,1,1],   [0,1,0,1],   [0,1,1,1],   [0,0,0,0]  ],
+    "Ы": [[0,0,0,0,0], [0,0,0,0,0], [1,0,0,0,1], [1,0,0,0,1], [1,1,1,0,1], [1,0,1,0,1], [1,1,1,0,1], [0,0,0,0,0]],
+    "Ь": [[0,0,0],     [0,0,0],     [1,0,0],     [1,0,0],     [1,1,1],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "Э": [[0,0,0],     [0,0,0],     [1,1,1],     [0,0,1],     [1,1,1],     [0,0,1],     [1,1,1],     [0,0,0]    ],
+    "Ю": [[0,0,0,0,0], [0,0,0,0,0], [1,0,1,1,1], [1,0,1,0,1], [1,1,1,0,1], [1,0,1,0,1], [1,0,1,1,1], [0,0,0,0,0]],
+    "Я": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,1,1],     [0,1,1],     [1,0,1],     [0,0,0]    ],
+
+    "а": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [0,0,1],     [1,1,1],     [1,1,1],     [0,0,0]    ],
+    "б": [[0,0,0],     [0,0,0],     [0,1,1],     [1,0,0],     [1,1,1],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "в": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,0],     [1,1,1],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "г": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [1,0,0],     [1,0,0],     [1,0,0],     [0,0,0]    ],
+    "д": [[0,0,0,0,0], [0,0,0,0,0], [0,0,0,0,0], [0,1,1,1,0], [0,1,0,1,0], [0,1,0,1,0], [1,1,1,1,1], [1,0,0,0,1]],
+    "е": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [1,1,1],     [1,0,0],     [1,1,1],     [0,0,0]    ],
+    "ё": [[0,0,0],     [1,0,1],     [0,0,0],     [1,1,1],     [1,1,1],     [1,0,0],     [1,1,1],     [0,0,0]    ],
+    "ж": [[0,0,0,0,0], [0,0,0,0,0], [0,0,0,0,0], [1,0,1,0,1], [0,1,1,1,0], [0,1,1,1,0], [1,0,1,0,1], [0,0,0,0,0]],
+    "з": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [0,1,1],     [0,0,1],     [1,1,1],     [0,0,0]    ],
+    "и": [[0,0,0,0],   [0,0,0,0],   [0,0,0,0],   [1,0,0,1],   [1,0,1,1],   [1,1,0,1],   [1,0,0,1],   [0,0,0,0]  ],
+    "й": [[0,0,0,0],   [0,1,1,0],   [0,0,0,0],   [1,0,0,1],   [1,0,1,1],   [1,1,0,1],   [1,0,0,1],   [0,0,0,0]  ],
+    "к": [[0,0,0],     [0,0,0],     [0,0,0],     [1,0,1],     [1,1,0],     [1,1,0],     [1,0,1],     [0,0,0]    ],
+    "л": [[0,0,0,0],   [0,0,0,0],   [0,0,0,0],   [0,1,1,1],   [0,1,0,1],   [0,1,0,1],   [1,0,0,1],   [0,0,0,0]  ],
+    "м": [[0,0,0,0,0], [0,0,0,0,0], [0,0,0,0,0], [1,1,1,1,1], [1,0,1,0,1], [1,0,1,0,1], [1,0,1,0,1], [0,0,0,0,0]],
+    "н": [[0,0,0],     [0,0,0],     [0,0,0],     [1,0,1],     [1,1,1],     [1,0,1],     [1,0,1],     [0,0,0]    ],
+    "о": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "п": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,0,1],     [1,0,1],     [0,0,0]    ],
+    "р": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,0,1],     [1,1,1],     [1,0,0]    ],
+    "с": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [1,0,0],     [1,0,0],     [1,1,1],     [0,0,0]    ],
+    "т": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [0,1,0],     [0,1,0],     [0,1,0],     [0,0,0]    ],
+    "у": [[0,0,0],     [0,0,0],     [0,0,0],     [1,0,1],     [1,0,1],     [1,0,1],     [1,1,1],     [1,1,1]    ],
+    "ф": [[0,0,0,0,0], [0,0,0,0,0], [0,0,1,0,0], [1,1,1,1,1], [1,0,1,0,1], [1,1,1,1,1], [0,0,1,0,0], [0,0,1,0,0]],
+    "х": [[0,0,0],     [0,0,0],     [0,0,0],     [1,0,1],     [0,1,0],     [0,1,0],     [1,0,1],     [0,0,0]    ],
+    "ц": [[0,0,0,0],   [0,0,0,0],   [0,0,0,0],   [1,0,1,0],   [1,0,1,0],   [1,0,1,0],   [1,1,1,1],   [0,0,0,1]  ],
+    "ч": [[0,0,0],     [0,0,0],     [0,0,0],     [1,0,1],     [1,0,1],     [1,1,1],     [0,0,1],     [0,0,0]    ],
+    "ш": [[0,0,0,0,0], [0,0,0,0,0], [0,0,0,0,0], [1,0,1,0,1], [1,0,1,0,1], [1,0,1,0,1], [1,1,1,1,1], [0,0,0,0,0]],
+    "щ": [[0,0,0,0,0], [0,0,0,0,0], [0,0,0,0,0], [1,0,1,0,1], [1,0,1,0,1], [1,0,1,0,1], [1,1,1,1,1], [0,0,0,0,1]],
+    "ъ": [[0,0,0,0],   [0,0,0,0],   [0,0,0,0],   [1,1,0,0],   [0,1,1,1],   [0,1,0,1],   [0,1,1,1],   [0,0,0,0]  ],
+    "ы": [[0,0,0,0,0], [0,0,0,0,0], [0,0,0,0,0], [1,0,0,0,1], [1,1,1,0,1], [1,0,1,0,1], [1,1,1,0,1], [0,0,0,0,0]],
+    "ь": [[0,0,0],     [0,0,0],     [0,0,0],     [1,0,0],     [1,1,1],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "э": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [0,1,1],     [0,0,1],     [1,1,1],     [0,0,0]    ],
+    "ю": [[0,0,0,0,0], [0,0,0,0,0], [0,0,0,0,0], [1,0,1,1,1], [1,1,1,0,1], [1,1,1,0,1], [1,0,1,1,1], [0,0,0,0,0]],
+    "я": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [1,0,1],     [1,1,1],     [1,0,1],     [0,0,0]    ],
+
+    "І": [[0,0,0],     [0,0,0],     [1,1,1],     [0,1,0],     [0,1,0],     [0,1,0],     [1,1,1],     [0,0,0]    ],
+    "і": [[0],         [1],         [0],         [1],         [1],         [1],         [1],         [0]        ],
+    "Ї": [[1,0,1],     [0,0,0],     [1,1,1],     [0,1,0],     [0,1,0],     [0,1,0],     [1,1,1],     [0,0,0]    ],
+    "ї": [[0,0,0],     [1,0,1],     [0,0,0],     [0,1,0],     [0,1,0],     [0,1,0],     [0,1,0],     [0,0,0]    ],
+    "Є": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,0],     [1,1,0],     [1,0,0],     [1,1,1],     [0,0,0]    ],
+    "є": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [1,1,0],     [1,0,0],     [1,1,1],     [0,0,0]    ],
+    "Ґ": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,0],     [1,0,0],     [1,0,0],     [1,0,0],     [0,0,0]    ],
+    "ґ": [[0,0,0],     [0,0,0],     [0,0,1],     [1,1,1],     [1,0,0],     [1,0,0],     [1,0,0],     [0,0,0]    ],
+    "Ә": [[0,0,0],     [0,0,0],     [1,1,1],     [0,0,1],     [1,1,1],     [1,0,1],     [1,1,1],     [0,0,0]    ],
+    "ә": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [0,0,1],     [1,1,1],     [1,1,1],     [0,0,0]    ],
+    "Ғ": [[0,0,0],     [0,0,0],     [1,1,1],     [1,0,0],     [1,1,1],     [1,0,0],     [1,0,0],     [0,0,0]    ],
+    "ғ": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [1,0,0],     [1,1,0],     [1,0,0],     [0,0,0]    ],
+    "Қ": [[0,0,0,0],   [0,0,0,0],   [1,0,1,0],   [1,1,0,0],   [1,0,1,0],   [1,0,1,0],   [1,0,1,1],   [0,0,0,0]  ],
+    "қ": [[0,0,0,0],   [0,0,0,0],   [0,0,0,0],   [1,0,1,0],   [1,1,0,0],   [1,0,1,0],   [1,0,1,1],   [0,0,0,0]  ],
+    "Ң": [[0,0,0,0],   [0,0,0,0],   [1,0,1,0],   [1,0,1,0],   [1,1,1,0],   [1,0,1,0],   [1,0,1,1],   [0,0,0,0]  ],
+    "ң": [[0,0,0,0],   [0,0,0,0],   [0,0,0,0],   [1,0,1,0],   [1,1,1,0],   [1,0,1,0],   [1,0,1,1],   [0,0,0,0]  ],
+    "Ө": [[0,0,0],     [0,0,0],     [1,1,1],     [1,1,1],     [1,0,1],     [1,1,1],     [1,1,1],     [0,0,0]    ],
+    "ө": [[0,0,0],     [0,0,0],     [0,0,0],     [1,1,1],     [1,1,1],     [1,1,1],     [1,1,1],     [0,0,0]    ],
+    "Ұ": [[0,0,0],     [0,0,0],     [1,0,1],     [1,1,1],     [0,0,1],     [0,0,1],     [1,1,1],     [0,0,0]    ],
+    "ұ": [[0,0,0],     [0,0,0],     [0,0,0],     [1,0,1],     [1,1,1],     [0,0,1],     [1,1,1],     [0,0,0]    ],
+    "Ү": [[0,0,0],     [0,0,0],     [1,0,1],     [1,0,1],     [1,1,1],     [0,1,0],     [1,0,0],     [0,0,0]    ],
+    "ү": [[0,0,0],     [0,0,0],     [0,0,0],     [1,0,1],     [1,1,1],     [0,1,0],     [1,0,0],     [0,0,0]    ],
+    "Һ": [[0,0,0],     [0,0,0],     [1,0,0],     [1,0,0],     [1,1,1],     [1,0,1],     [1,0,1],     [0,0,0]    ],
+    "һ": [[0,0,0],     [0,0,0],     [1,0,0],     [1,1,1],     [1,0,1],     [1,0,1],     [1,0,1],     [0,0,0]    ]
 }
 
 # Visual Easings

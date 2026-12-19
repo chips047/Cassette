@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import random
 
 from PyQt6.QtCore import (
@@ -32,9 +33,9 @@ from PyQt6.QtWidgets import (
 )
 
 from System.Common import (
-    Dev,
     Utils,
-    Styles
+    Styles,
+    Constants
 )
 
 from System.Services import (
@@ -49,11 +50,8 @@ from System.Interface.Animation import (
     LoomEngine
 )
 
-@Dev.track_ram
 class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
     selectionChanged = pyqtSignal(int, str, object)
-
-    corner_radius: int = 12
 
     def __init__(
             self,
@@ -71,15 +69,15 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
-        self.pill_color        = QColor(pill_color) if pill_color else QColor(Styles.Colors.NothingAccent)
-        self.hover_color       = self.resolve_hover_color(hover_color)
-        self.hovered_button    = None
-        self.has_indicator     = False
-        self.switch_sound      = switch_sound
-        self.wheel_accumulator = 0.0
+        self.pill_color         = QColor(pill_color) if pill_color else QColor(Styles.Colors.NothingAccent)
+        self.hover_color        = self.resolve_hover_color(hover_color)
+        self.hovered_button     = None
+        self.has_indicator      = False
+        self.switch_sound       = switch_sound
+        self.wheel_accumulator  = 0.0
 
-        self.data_by_identifier: dict[int, object] = {}
-        self.buttons:            list[QPushButton] = []
+        self.data_by_identifier = {}
+        self.buttons            = []
 
         self.setup_layout(items, button_font_size)
         self.setup_animation_handles()
@@ -132,6 +130,38 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
             on_change  = self.on_hover_opacity_changed
         )
 
+        self.indicator_opacity_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "indicator_opacity",
+            base_value = 1.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_indicator_changed
+        )
+
+        self.pill_scale_x_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "pill_scale_x",
+            base_value = 1.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_indicator_changed
+        )
+
+        self.pill_scale_y_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "pill_scale_y",
+            base_value = 1.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_indicator_changed
+        )
+
+        self.pill_rotation_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "pill_rotation",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_indicator_changed
+        )
+
     def setup_layout(
             self,
             items:            list[str] | dict,
@@ -140,7 +170,12 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
 
         self.layout = QHBoxLayout(self)
 
-        self.layout.setContentsMargins(0, 0, 0, 0)
+        self.layout.setContentsMargins(
+            0,
+            0,
+            0,
+            0
+        )
         self.layout.setSpacing(4)
 
         self.group = QButtonGroup(self)
@@ -151,7 +186,12 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
         source = items.items() if isinstance(items, dict) else ((identifier, identifier) for identifier in items)
 
         for index, (text, data) in enumerate(source):
-            self.add_button(index, text, data, button_font_size)
+            self.add_button(
+                index,
+                text,
+                data,
+                button_font_size
+            )
 
     def add_button(
             self,
@@ -192,7 +232,7 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
         if available_width <= 0:
             return
 
-        text_widths: list[int] = []
+        text_widths = []
 
         for button in self.buttons:
             font_metrics = QFontMetrics(button.font())
@@ -237,24 +277,48 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
 
         return super().eventFilter(watched, event)
 
+    @staticmethod
+    def selector_animation_dosage() -> int:
+        return Constants.current_settings.get("selector_animation", 10)
+
     def handle_hover_enter(self, watched: QPushButton) -> None:
         self.hovered_button = watched
         target_rectangle    = QRectF(watched.geometry())
+        dosage              = self.selector_animation_dosage()
 
-        if self.hover_opacity_handle.value == 0.0 or self.hover_rectangle_handle.value.isNull():
+        if dosage <= 0:
+            self.hover_rectangle_handle.stop_targeting()
             self.hover_rectangle_handle.set_base(target_rectangle)
+            self.hover_opacity_handle.stop_targeting()
+            self.hover_opacity_handle.set_base(1.0)
 
-        self.hover_rectangle_handle.set_target(
-            value           = target_rectangle,
-            duration_ms     = 200,
-            easing_function = LoomEngine.Easing.ease_out_quint
-        )
+        elif dosage <= 5:
+            self.hover_rectangle_handle.stop_targeting()
+            self.hover_rectangle_handle.set_base(target_rectangle)
+            self.hover_opacity_handle.set_target(
+                value           = 1.0,
+                duration_ms     = 140,
+                easing_function = LoomEngine.Easing.ease_in_out_sine
+            )
 
-        self.hover_opacity_handle.set_target(
-            value           = 1.0,
-            duration_ms     = 150,
-            easing_function = LoomEngine.Easing.ease_in_out_sine
-        )
+        else:
+            if self.hover_opacity_handle.value == 0.0 or self.hover_rectangle_handle.value.isNull():
+                self.hover_rectangle_handle.set_base(target_rectangle)
+
+            hover_easing   = LoomEngine.Easing.ease_out_back if dosage >= 15 else LoomEngine.Easing.ease_out_quint
+            hover_duration = 260 if dosage >= 15 else 200
+
+            self.hover_rectangle_handle.set_target(
+                value           = target_rectangle,
+                duration_ms     = hover_duration,
+                easing_function = hover_easing
+            )
+
+            self.hover_opacity_handle.set_target(
+                value           = 1.0,
+                duration_ms     = 150,
+                easing_function = LoomEngine.Easing.ease_in_out_sine
+            )
 
         button_count = len(self.buttons)
         button_index = self.group.id(watched)
@@ -271,12 +335,42 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
 
     def handle_hover_leave(self) -> None:
         self.hovered_button = None
+        dosage              = self.selector_animation_dosage()
+
+        if dosage <= 0:
+            self.hover_opacity_handle.stop_targeting()
+            self.hover_opacity_handle.set_base(0.0)
+            return
 
         self.hover_opacity_handle.set_target(
             value           = 0.0,
             duration_ms     = 150,
             easing_function = LoomEngine.Easing.ease_in_out_sine
         )
+
+    def resolve_clip_geometry(self) -> tuple[QRectF, float]:
+        contents_rect = self.contentsRect()
+        clip_rect     = QRectF(contents_rect)
+        stylesheet    = self.styleSheet()
+
+        if clip_rect == QRectF(self.rect()) and stylesheet:
+            border_match = re.search(r"border(?:-width)?\s*:\s*(\d+(?:\.\d+)?)px", stylesheet)
+
+            if border_match:
+                border_px = float(border_match.group(1))
+                clip_rect = clip_rect.adjusted(
+                    border_px,
+                    border_px,
+                    -border_px,
+                    -border_px
+                )
+
+        inset        = max(0.0, clip_rect.left() - float(self.rect().left()))
+        radius_match = re.search(r"border-radius\s*:\s*(\d+(?:\.\d+)?)px", stylesheet) if stylesheet else None
+        outer_radius = float(radius_match.group(1)) if radius_match else (float(Constants.CORNER_RADIUS) + inset)
+        clip_radius  = max(0.0, min(outer_radius - inset, clip_rect.width() * 0.5, clip_rect.height() * 0.5))
+
+        return clip_rect, clip_radius
 
     def paintEvent(self, event: QEvent) -> None:
         super().paintEvent(event)
@@ -285,6 +379,12 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
 
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setPen(Qt.PenStyle.NoPen)
+
+        clip_rect, clip_radius = self.resolve_clip_geometry()
+        clip_path              = QPainterPath()
+        clip_path.addRoundedRect(clip_rect, clip_radius, clip_radius)
+
+        painter.setClipPath(clip_path)
 
         self.draw_hover_pill(painter)
         self.draw_main_pill(painter)
@@ -402,16 +502,75 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
             return
 
         target_rectangle   = QRectF(checked_button.geometry())
-        start_rectangle    = QRectF(target_rectangle.translated(-self.width(), 0))
+        dosage             = self.selector_animation_dosage()
         self.has_indicator = True
 
+        if dosage <= 0:
+            self.indicator_handle.stop_targeting()
+            self.indicator_handle.set_base(target_rectangle)
+            self.indicator_opacity_handle.set_base(1.0)
+            self.pill_scale_x_handle.set_base(1.0)
+            self.pill_scale_y_handle.set_base(1.0)
+            self.pill_rotation_handle.set_base(0.0)
+            return
+
+        if dosage <= 5:
+            self.indicator_handle.stop_targeting()
+            self.indicator_handle.set_base(target_rectangle)
+            self.pill_scale_x_handle.set_base(1.0)
+            self.pill_scale_y_handle.set_base(1.0)
+            self.pill_rotation_handle.set_base(0.0)
+            self.indicator_opacity_handle.set_base(0.0)
+            self.indicator_opacity_handle.set_target(
+                value           = 1.0,
+                duration_ms     = 220,
+                easing_function = LoomEngine.Easing.ease_out_cubic
+            )
+            return
+
+        self.indicator_opacity_handle.set_base(1.0)
+
+        start_rectangle = QRectF(target_rectangle.translated(-self.width(), 0))
         self.indicator_handle.set_base(start_rectangle)
 
+        if dosage >= 15:
+            duration_ms = random.randint(360, 650)
+
+            self.indicator_handle.set_target(
+                value           = target_rectangle,
+                duration_ms     = duration_ms + 300,
+                easing_function = LoomEngine.Easing.a_bit_bouncy
+            )
+            self.pill_scale_x_handle.play_curve(
+                keyframes       = [(0.0, 1.28), (1.0, 1.0)],
+                duration_ms     = duration_ms + 80,
+                easing_function = LoomEngine.Easing.ease_out_elastic
+            )
+            self.pill_scale_y_handle.play_curve(
+                keyframes       = [(0.0, 0.78), (1.0, 1.0)],
+                duration_ms     = duration_ms + 80,
+                easing_function = LoomEngine.Easing.ease_out_elastic
+            )
+            self.pill_rotation_handle.play_curve(
+                keyframes       = [(0.0, -6.0), (1.0, 0.0)],
+                duration_ms     = duration_ms + 120,
+                easing_function = LoomEngine.Easing.ease_out_elastic
+            )
+            return
+
+        self.pill_scale_x_handle.set_base(1.0)
+        self.pill_scale_y_handle.set_base(1.0)
+        self.pill_rotation_handle.set_base(0.0)
         self.indicator_handle.set_target(
             value           = target_rectangle,
             duration_ms     = random.randint(200, 600),
             easing_function = LoomEngine.Easing.ease_out_quint
         )
+
+    def play_show_animation(self) -> None:
+        self.update_button_widths()
+        self.layout.activate()
+        self.animate_entrance()
 
     def move_indicator(
             self,
@@ -425,12 +584,71 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
             return
 
         target_rectangle   = QRectF(button.geometry())
+        dosage             = self.selector_animation_dosage()
         self.has_indicator = True
 
-        if not animated:
+        if not animated or dosage <= 0:
+            self.indicator_handle.stop_targeting()
             self.indicator_handle.set_base(target_rectangle)
+            self.indicator_opacity_handle.set_base(1.0)
+            self.pill_scale_x_handle.set_base(1.0)
+            self.pill_scale_y_handle.set_base(1.0)
+            self.pill_rotation_handle.set_base(0.0)
             return
 
+        if dosage <= 5:
+            self.indicator_handle.stop_targeting()
+            self.indicator_handle.set_base(target_rectangle)
+            self.pill_scale_x_handle.set_base(1.0)
+            self.pill_scale_y_handle.set_base(1.0)
+            self.pill_rotation_handle.set_base(0.0)
+            self.indicator_opacity_handle.set_base(0.0)
+            self.indicator_opacity_handle.set_target(
+                value           = 1.0,
+                duration_ms     = 180,
+                easing_function = LoomEngine.Easing.ease_out_cubic
+            )
+            return
+
+        self.indicator_opacity_handle.set_base(1.0)
+
+        if dosage >= 15:
+            current_rectangle = self.indicator_handle.value
+            delta_x           = 0.0 if current_rectangle.isNull() else target_rectangle.center().x() - current_rectangle.center().x()
+            direction_sign    = 1.0 if delta_x >= 0.0 else -1.0
+            span_ratio        = min(1.0, abs(delta_x) / max(1.0, float(self.width())))
+            tilt_angle        = (3.0 + span_ratio * 10.0) * direction_sign
+
+            self.indicator_handle.set_target(
+                value           = target_rectangle,
+                duration_ms     = 380,
+                easing_function = LoomEngine.Easing.ease_out_back
+            )
+            
+            self.pill_scale_x_handle.play_curve(
+                keyframes       = [(0.0, 1.0), (0.25, 1.24), (0.65, 0.92), (1.0, 1.0)],
+                duration_ms     = 420,
+                easing_function = LoomEngine.Easing.ease_out_cubic
+            )
+            
+            self.pill_scale_y_handle.play_curve(
+                keyframes       = [(0.0, 1.0), (0.25, 0.80), (0.65, 1.08), (1.0, 1.0)],
+                duration_ms     = 420,
+                easing_function = LoomEngine.Easing.ease_out_cubic
+            )
+            
+            self.pill_rotation_handle.play_curve(
+                keyframes       = [(0.0, float(self.pill_rotation_handle.value)), (0.3, tilt_angle), (1.0, 0.0)],
+                duration_ms     = 460,
+                easing_function = LoomEngine.Easing.ease_out_elastic
+            )
+            
+            return
+
+        self.pill_scale_x_handle.set_base(1.0)
+        self.pill_scale_y_handle.set_base(1.0)
+        self.pill_rotation_handle.set_base(0.0)
+        
         self.indicator_handle.set_target(
             value           = target_rectangle,
             duration_ms     = 300,
@@ -453,24 +671,38 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
         painter.setBrush(QBrush(self.hover_color))
 
         path = QPainterPath()
-        path.addRoundedRect(rectangle, self.corner_radius, self.corner_radius)
+        path.addRoundedRect(rectangle, Constants.CORNER_RADIUS, Constants.CORNER_RADIUS)
         painter.drawPath(path)
 
     def draw_main_pill(self, painter: QPainter) -> None:
         rectangle = self.indicator_handle.value
+        opacity   = max(0.0, min(1.0, float(self.indicator_opacity_handle.value)))
 
-        if not self.has_indicator or rectangle.isNull():
+        if not self.has_indicator or rectangle.isNull() or opacity <= 0.001:
             return
 
         if rectangle.width() <= 0 or rectangle.height() <= 0:
             return
 
-        painter.setOpacity(1.0)
+        scale_x  = float(self.pill_scale_x_handle.value)
+        scale_y  = float(self.pill_scale_y_handle.value)
+        rotation = float(self.pill_rotation_handle.value)
+
+        painter.save()
+        painter.setOpacity(opacity)
         painter.setBrush(QBrush(self.pill_color))
 
+        if scale_x != 1.0 or scale_y != 1.0 or abs(rotation) > 0.01:
+            center = rectangle.center()
+            painter.translate(center)
+            painter.rotate(rotation)
+            painter.scale(scale_x, scale_y)
+            painter.translate(-center)
+
         path = QPainterPath()
-        path.addRoundedRect(rectangle, self.corner_radius, self.corner_radius)
+        path.addRoundedRect(rectangle, Constants.CORNER_RADIUS, Constants.CORNER_RADIUS)
         painter.drawPath(path)
+        painter.restore()
 
     # Selection and State
 
@@ -515,6 +747,7 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
                 continue
 
             self.select_index(self.group.id(button), animated = animated, emit = emit)
+            
             return True
 
         for index, data in self.data_by_identifier.items():
@@ -522,6 +755,7 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
                 continue
 
             self.select_index(index, animated = animated, emit = emit)
+            
             return True
 
         return False
@@ -538,6 +772,7 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
                 continue
 
             self.select_index(index, animated = animated, emit = emit)
+            
             return True
 
         for button in self.group.buttons():
@@ -545,6 +780,7 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
                 continue
 
             self.select_index(self.group.id(button), animated = animated, emit = emit)
+            
             return True
 
         return False
@@ -605,7 +841,6 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
 
         return (index / (count - 1)) * 2.0 - 1.0
 
-@Dev.track_ram
 class Selector(QWidget):
     selectionChanged = pyqtSignal(int, str)
 
@@ -618,12 +853,22 @@ class Selector(QWidget):
 
         super().__init__()
 
-        self.setContentsMargins(0, 0, 0, 0)
+        self.setContentsMargins(
+            0,
+            0,
+            0,
+            0
+        )
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
 
         self.layout = QVBoxLayout(self)
 
-        self.layout.setContentsMargins(0, 0, 0, 0)
+        self.layout.setContentsMargins(
+            0,
+            0,
+            0,
+            0
+        )
         self.layout.setSpacing(0)
 
         self.strip = SegmentedStrip(
@@ -659,21 +904,21 @@ class Selector(QWidget):
     def current_index(self) -> int:
         return self.strip.current_index()
 
-    def set_current_index(self, index: int) -> None:
-        self.strip.select_index(index, animated = False, emit = False)
+    def set_current_index(self, index: int, animated: bool = False) -> None:
+        self.strip.select_index(index, animated = animated, emit = False)
 
     def current_text(self) -> str:
         return self.strip.current_text()
 
-    def set_current_text(self, text: str) -> None:
-        self.strip.select_text(text, animated = False, emit = False)
+    def set_current_text(self, text: str, animated: bool = False) -> None:
+        self.strip.select_text(text, animated = animated, emit = False)
 
-    def set_value(self, value: int | str) -> None:
+    def set_value(self, value: int | str, animated: bool = False) -> None:
         if isinstance(value, int):
-            self.set_current_index(value)
+            self.set_current_index(value, animated = animated)
             return
 
-        self.set_current_text(str(value))
+        self.set_current_text(str(value), animated = animated)
 
     def get_value_as_text(self) -> str:
         return self.current_text()
@@ -682,7 +927,9 @@ class Selector(QWidget):
         self.strip.setFont(font)
         super().setFont(font)
 
-@Dev.track_ram
+    def play_show_animation(self) -> None:
+        self.strip.play_show_animation()
+
 class SelectorWithLabel(Widgets.BaseControlContainer):
     selectionChanged = pyqtSignal(int, str, object)
 
@@ -690,18 +937,28 @@ class SelectorWithLabel(Widgets.BaseControlContainer):
             self,
             description:   str,
             items:         list[str] | dict,
-            default_text:  str | None = None,
-            default_value: object     = None,
-            switch_sound:  str        = "Controls/Selector/Select"
+            default_text:  str       | None = None,
+            default_value: object           = None,
+            switch_sound:  str              = "Controls/Selector/Select"
         ) -> None:
 
         super().__init__()
 
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-        self.inner_layout.setContentsMargins(12, 8, 12, 12)
+        self.inner_layout.setContentsMargins(
+            12,
+            8,
+            12,
+            12
+        )
 
         self.setup_label(description)
-        self.setup_strip(items, default_text, default_value, switch_sound)
+        self.setup_strip(
+            items,
+            default_text,
+            default_value,
+            switch_sound
+        )
 
     def setup_label(self, description: str) -> None:
         self.label = QLabel(description, self.container_background)
@@ -740,12 +997,15 @@ class SelectorWithLabel(Widgets.BaseControlContainer):
     def current_data(self) -> object:
         return self.strip.current_data()
 
-    def set_current_text(self, text: str) -> None:
-        self.strip.select_text(text, animated = False, emit = False)
+    def set_current_text(self, text: str, animated: bool = False) -> None:
+        self.strip.select_text(text, animated = animated, emit = False)
 
-    def set_current_data(self, key: object) -> None:
-        self.strip.select_data(key, animated = False, emit = False)
+    def set_current_data(self, key: object, animated: bool = False) -> None:
+        self.strip.select_data(key, animated = animated, emit = False)
 
     def setFont(self, font: QFont) -> None:
         self.strip.setFont(font)
         super().setFont(font)
+
+    def play_show_animation(self) -> None:
+        self.strip.play_show_animation()

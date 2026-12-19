@@ -3,7 +3,6 @@ from __future__ import annotations
 import time
 import math
 import threading
-import traceback
 import importlib.util
 
 from enum      import Enum
@@ -12,20 +11,17 @@ from weakref   import WeakKeyDictionary
 
 from loguru import logger
 
-from collections.abc import Callable
+from System.Common import Constants
 
-from System.Common import (
-    Dev,
-    Constants
-)
+from collections.abc import Callable
 
 # Signals
 
 class EventSignal:
-    __slots__ = ("callbacks",)
+    __slots__ = ("callbacks",) # fuck python why cant i remove the comma if i remove that my app will fucking die!!! wtf python bruh!!!!!!
 
     def __init__(self) -> None:
-        self.callbacks: list[Callable[..., object]] = []
+        self.callbacks = []
 
     def connect(self, callback: Callable[..., object]) -> None:
         if callback in self.callbacks:
@@ -56,7 +52,7 @@ class EventSignal:
                 callback(*arguments, **keywords)
 
             except Exception:
-                logger.error(f"Signal callback failed: {traceback.format_exc()}")
+                logger.exception("Signal callback failed")
 
             return
 
@@ -65,7 +61,7 @@ class EventSignal:
                 callback(*arguments, **keywords)
 
             except Exception:
-                logger.error(f"Signal callback failed: {traceback.format_exc()}")
+                logger.exception("Signal callback failed")
 
 # Geometry
 
@@ -443,6 +439,21 @@ class Easing:
         return amplitude * math.pow(2, -10 * t) * math.sin((t - shift) * (2 * math.pi) / period) + 1.0
 
     @staticmethod
+    def a_bit_bouncy(t: float) -> float:
+        if t == 0:
+            return 0.0
+
+        if t == 1:
+            return 1.0
+
+        amplitude = 0.35
+        period    = 0.27
+        rise      = 1.0 - math.pow(2, -80 * t)
+        bounce    = amplitude * math.pow(2, -10 * t) * math.sin((t / period) * 2 * math.pi)
+
+        return rise + bounce
+
+    @staticmethod
     def very_bouncy(t: float) -> float:
         if t == 0:
             return 0.0
@@ -628,8 +639,8 @@ class PlaybackMode(Enum):
 # Animation Math
 
 class AnimationMath:
-    _shape_cache:    dict[type, str]              = {}
-    _accessor_cache: dict[tuple[type, str], bool] = {}
+    _shape_cache = {}
+    _accessor_cache = {}
 
     @staticmethod
     def lerp_scalar(start, end, progress):
@@ -637,7 +648,7 @@ class AnimationMath:
 
     @staticmethod
     def is_number(value: object) -> bool:
-        return isinstance(value, (int, float))
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
 
     @staticmethod
     def is_color_like(value: object) -> bool:
@@ -657,14 +668,12 @@ class AnimationMath:
     def is_size_like(value: object) -> bool:
         return (
             all(hasattr(value, attribute) for attribute in ("width", "height"))
-            and not AnimationMath.is_rect_like(value)
         )
 
     @staticmethod
     def is_point_like(value: object) -> bool:
         return (
             all(hasattr(value, attribute) for attribute in ("x", "y"))
-            and not AnimationMath.is_rect_like(value)
         )
 
     @staticmethod
@@ -675,7 +684,10 @@ class AnimationMath:
         if kind is not None:
             return kind
 
-        if AnimationMath.is_number(value):
+        if AnimationMath.is_rect_like(value):
+            kind = "rect"
+
+        elif AnimationMath.is_number(value):
             kind = "number"
 
         elif AnimationMath.is_point_like(value):
@@ -683,9 +695,6 @@ class AnimationMath:
 
         elif AnimationMath.is_size_like(value):
             kind = "size"
-
-        elif AnimationMath.is_rect_like(value):
-            kind = "rect"
 
         elif AnimationMath.is_color_like(value):
             kind = "color"
@@ -719,7 +728,7 @@ class AnimationMath:
             return type(value)(*arguments)
 
         except (TypeError, ValueError):
-            return type(value)(*[int(argument) for argument in arguments])
+            return type(value)(*[int(round(argument)) for argument in arguments])
 
     @staticmethod
     def interpolate(
@@ -757,7 +766,13 @@ class AnimationMath:
             width  = AnimationMath.component_value(start, "width")  + (AnimationMath.component_value(end, "width")  - AnimationMath.component_value(start, "width"))  * progress
             height = AnimationMath.component_value(start, "height") + (AnimationMath.component_value(end, "height") - AnimationMath.component_value(start, "height")) * progress
 
-            return AnimationMath.construct_like(start, x, y, width, height)
+            return AnimationMath.construct_like(
+                start,
+                x,
+                y,
+                width,
+                height
+            )
 
         if kind == "color":
             red   = int(AnimationMath.component_value(start, "red")   + (AnimationMath.component_value(end, "red")   - AnimationMath.component_value(start, "red"))   * progress)
@@ -765,7 +780,13 @@ class AnimationMath:
             blue  = int(AnimationMath.component_value(start, "blue")  + (AnimationMath.component_value(end, "blue")  - AnimationMath.component_value(start, "blue"))  * progress)
             alpha = int(AnimationMath.component_value(start, "alpha") + (AnimationMath.component_value(end, "alpha") - AnimationMath.component_value(start, "alpha")) * progress)
 
-            return AnimationMath.construct_like(start, red, green, blue, alpha)
+            return AnimationMath.construct_like(
+                start,
+                red,
+                green,
+                blue,
+                alpha
+            )
 
         return start
 
@@ -1136,8 +1157,8 @@ class AnimationClip:
         progress       = (self.elapsed_ms - self.delay_ms) / self.duration_ms if self.duration_ms > 0 else 1.0
         eased_progress = self.easing(progress)
 
-        clamped_low  = self.moments[0]
-        clamped_high = self.moments[-1]
+        clamped_low    = self.moments[0]
+        clamped_high   = self.moments[-1]
 
         if eased_progress <= clamped_low[0]:
             return self.interpolate_between(self.moments[0], self.moments[1], eased_progress)
@@ -1251,8 +1272,10 @@ class PropertyTrack:
         color_types    = (Color, qt.qt_color_type) if qt else (Color,)
 
         is_integer_target = isinstance(value, (int, *integer_points, *integer_sizes, *integer_rects, *color_types))
+        cast              = (lambda number: int(round(number))) if is_integer_target else (lambda number: number)
 
-        cast = (lambda number: int(round(number))) if is_integer_target else (lambda number: number)
+        if isinstance(value, (str, bool, type(None))):
+            return lambda start, end, progress: start if progress < 0.5 else end
 
         if isinstance(value, int):
             return lambda start, end, progress: int(round(start + (end - start) * progress))
@@ -1281,11 +1304,12 @@ class PropertyTrack:
             )
 
         if isinstance(value, color_types):
+            clamp = lambda c: max(0, min(255, int(round(c))))
             return lambda start, end, progress: v_type(
-                int(AnimationMath.lerp_scalar(start.red(),   end.red(),   progress)),
-                int(AnimationMath.lerp_scalar(start.green(), end.green(), progress)),
-                int(AnimationMath.lerp_scalar(start.blue(),  end.blue(),  progress)),
-                int(AnimationMath.lerp_scalar(start.alpha(), end.alpha(), progress))
+                clamp(AnimationMath.lerp_scalar(start.red(),   end.red(),   progress)),
+                clamp(AnimationMath.lerp_scalar(start.green(), end.green(), progress)),
+                clamp(AnimationMath.lerp_scalar(start.blue(),  end.blue(),  progress)),
+                clamp(AnimationMath.lerp_scalar(start.alpha(), end.alpha(), progress))
             )
 
         if isinstance(value, tuple):
@@ -1299,9 +1323,6 @@ class PropertyTrack:
             return lambda start, end, progress: [
                 interp(s, e, progress) for interp, s, e in zip(interpolators, start, end)
             ]
-            
-        if isinstance(value, (str, bool, type(None))):
-            return lambda start, end, progress: start if progress < 0.5 else end
 
         logger.error(f"{v_type} is an unsupported type for animations.")
 
@@ -1310,7 +1331,7 @@ class PropertyTrack:
     def set_max_value(
             self,
             max_value:         object | None,
-            soft_limit_factor: float | None = None
+            soft_limit_factor: float  | None = None
         ) -> None:
 
         self.max_value = max_value
@@ -1468,7 +1489,7 @@ class PropertyTrack:
 
             self.clips = running_clips
 
-        target     = self.base_value
+        target = self.base_value
 
         if self.is_targeting:
             self.target_elapsed_ms += delta_ms
@@ -1680,7 +1701,6 @@ class PropertyHandle:
 
 # Engine
 
-@Dev.track_ram
 class AnimationEngine:
     def __init__(
             self,
@@ -1691,19 +1711,19 @@ class AnimationEngine:
         self.backend   = RuntimeBackend(backend_name)
         self.namespace = PropertyNamespace()
 
-        self.tracks: dict[str, PropertyTrack] = {}
-        self.active_tracks: dict[str, PropertyTrack] = {}
-        self._pending_active_tracks: dict[str, PropertyTrack | None] = {}
-        self._is_ticking = False
+        self.tracks                 = {}
+        self.active_tracks          = {}
+        self._pending_active_tracks = {}
+        self._is_ticking            = False
 
-        self.stopwatch         = self.backend.create_stopwatch()
-        self.last_tick_ms      = 0
-        self.frames_per_second = frames_per_second
-        self.interval_ms       = max(1, 1000 // max(1, frames_per_second))
-        self.ticker            = None
-        self.running           = False
-        self.active_users      = 0
-        self.updated           = EventSignal()
+        self.stopwatch              = self.backend.create_stopwatch()
+        self.last_tick_ms           = 0
+        self.frames_per_second      = frames_per_second
+        self.interval_ms            = max(1, 1000 // max(1, frames_per_second))
+        self.ticker                 = None
+        self.running                = False
+        self.active_users           = 0
+        self.updated                = EventSignal()
 
         Constants.current_settings.setting_changed.connect(self.on_setting_changed)
         Constants.current_settings.settings_reloaded.connect(self.apply_settings)
@@ -1759,6 +1779,7 @@ class AnimationEngine:
 
         if track.is_active:
             self.activate_track(key)
+        
         else:
             self.deactivate_track(key, track)
 
@@ -1768,6 +1789,7 @@ class AnimationEngine:
         if track is not None:
             if self._is_ticking:
                 self._pending_active_tracks[key] = track
+            
             else:
                 self.active_tracks[key] = track
 
@@ -1784,6 +1806,7 @@ class AnimationEngine:
                 return
 
             self._pending_active_tracks[key] = None
+
             return
 
         if expected_track is None or self.active_tracks.get(key) is expected_track:
@@ -1846,6 +1869,9 @@ class AnimationEngine:
             self.pause()
 
     def unbind_owner(self, owner: object) -> None:
+        if owner is None:
+            return
+
         owner_id = self.namespace.identifiers_by_owner.get(owner)
         
         if owner_id is None:
@@ -1858,6 +1884,8 @@ class AnimationEngine:
         for key in keys_to_delete:
             del self.tracks[key]
             self.deactivate_track(key)
+
+        self.namespace.identifiers_by_owner.pop(owner, None)
 
     def bind(
             self,
@@ -2018,8 +2046,9 @@ class AnimationEngine:
         if key not in self.tracks:
             return
 
-        track = self.tracks[key]
+        track         = self.tracks[key]
         was_targeting = track.is_targeting
+
         track.stop_target()
 
         if was_targeting:
@@ -2066,6 +2095,7 @@ class AnimationEngine:
             for key, track in self._pending_active_tracks.items():
                 if track is None or self.tracks.get(key) is not track:
                     self.active_tracks.pop(key, None)
+                
                 else:
                     self.active_tracks[key] = track
 
@@ -2088,6 +2118,7 @@ class AnimationEngine:
         if self._is_ticking:
             for key in self.active_tracks:
                 self._pending_active_tracks[key] = None
+        
         else:
             self.active_tracks.clear()
             self._pending_active_tracks.clear()

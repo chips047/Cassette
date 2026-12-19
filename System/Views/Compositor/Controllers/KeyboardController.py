@@ -34,7 +34,6 @@ class KeyboardController(QObject):
     tooltip_requested              = pyqtSignal(str)
     zoom_fit_requested             = pyqtSignal()
     duplicate_requested            = pyqtSignal()
-    playground_requested           = pyqtSignal()
     select_all_requested           = pyqtSignal()
     speed_cycle_requested          = pyqtSignal()
     select_track_requested         = pyqtSignal()
@@ -46,6 +45,8 @@ class KeyboardController(QObject):
     navigate_glyph_requested       = pyqtSignal(int)
     zoom_selection_requested       = pyqtSignal()
     shift_segments_requested       = pyqtSignal(int)
+    shift_matrix_rows_requested   = pyqtSignal(int)
+    scale_matrix_glyphs_requested = pyqtSignal(int)
     nudge_duration_requested       = pyqtSignal(int)
     duration_dialog_requested      = pyqtSignal()
     move_track_down_requested      = pyqtSignal()
@@ -79,7 +80,7 @@ class KeyboardController(QObject):
         self.is_playing         = False
 
         self.space_press_times  = []
-        self.easter_egg_active  = False
+        self.ee_active          = False
 
         self.target_widget.installEventFilter(self)
 
@@ -101,10 +102,7 @@ class KeyboardController(QObject):
     # Banks
 
     def total_banks(self) -> int:
-        numbered_tracks = [
-            track for track in self.track_names
-            if track != Constants.MASTER_TRACK_IDENTIFIER
-        ]
+        numbered_tracks = self.get_numbered_tracks()
 
         if len(numbered_tracks) <= 11:
             return 1
@@ -142,30 +140,35 @@ class KeyboardController(QObject):
         self.bank_mode_active   = True
         self.current_bank_index = bank_index
 
-        numbered_tracks = [
-            track for track in self.track_names
-            if track != Constants.MASTER_TRACK_IDENTIFIER
-        ]
-
-        total_numbered = len(numbered_tracks)
-        start_number   = bank_index * 10 + 1
-        end_number     = min(total_numbered, (bank_index + 1) * 10)
+        numbered_tracks = self.get_numbered_tracks()
+        total_numbered  = len(numbered_tracks)
+        start_number    = bank_index * 10 + 1
+        end_number      = min(total_numbered, (bank_index + 1) * 10)
 
         Player.ui_player.play_sound("Controls/Selector/Page")
         self.tooltip_requested.emit(f"Bank {bank_index + 1}: Tracks {start_number} -- {end_number}")
         self.bank_changed.emit(bank_index)
 
+    def is_master_track_name(self, track_name: str) -> bool:
+        return track_name in (
+            Constants.MASTER_TRACK_IDENTIFIER,
+            Constants.STRIP_MASTER_TRACK_IDENTIFIER
+        )
+
+    def get_numbered_tracks(self) -> list[str]:
+        return [
+            track for track in self.track_names
+            if not self.is_master_track_name(track)
+        ]
+
     def is_track_dimmed(self, track_name: str) -> bool:
         if not self.bank_mode_active:
             return False
 
-        if track_name == Constants.MASTER_TRACK_IDENTIFIER:
+        if self.is_master_track_name(track_name):
             return False
 
-        numbered_tracks = [
-            track for track in self.track_names
-            if track != Constants.MASTER_TRACK_IDENTIFIER
-        ]
+        numbered_tracks = self.get_numbered_tracks()
 
         if len(numbered_tracks) <= 11 or track_name not in numbered_tracks:
             return False
@@ -180,13 +183,10 @@ class KeyboardController(QObject):
         if not self.bank_mode_active:
             return None
 
-        if track_name == Constants.MASTER_TRACK_IDENTIFIER:
+        if self.is_master_track_name(track_name):
             return None
 
-        numbered_tracks = [
-            track for track in self.track_names
-            if track != Constants.MASTER_TRACK_IDENTIFIER
-        ]
+        numbered_tracks = self.get_numbered_tracks()
 
         if len(numbered_tracks) <= 11 or track_name not in numbered_tracks:
             return None
@@ -209,12 +209,14 @@ class KeyboardController(QObject):
         if key == Qt.Key.Key_A:
             return Constants.MASTER_TRACK_IDENTIFIER
 
-        numbered_tracks = [
-            track for track in self.track_names
-            if track != Constants.MASTER_TRACK_IDENTIFIER
-        ]
+        if key == Qt.Key.Key_G:
+            if Constants.STRIP_MASTER_TRACK_IDENTIFIER in self.track_names:
+                return Constants.STRIP_MASTER_TRACK_IDENTIFIER
 
-        total_numbered = len(numbered_tracks)
+            return None
+
+        numbered_tracks = self.get_numbered_tracks()
+        total_numbered  = len(numbered_tracks)
 
         digit_slots = {
             Qt.Key.Key_1:     0,
@@ -261,71 +263,79 @@ class KeyboardController(QObject):
         zoom_step = 10 * (Constants.current_settings["zoom_step_percent"] / 100.0)
 
         base_shortcuts = [
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Z,                                         self.undo_requested.emit,                                      True),
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Y,                                         self.redo_requested.emit,                                      True),
-            (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_Z,     self.redo_requested.emit,                                      True),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Z,                                         self.undo_requested.emit,                                                                             True),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Y,                                         self.redo_requested.emit,                                                                             True),
+            (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_Z,     self.redo_requested.emit,                                                                             True),
 
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_C,                                         self.copy_requested.emit,                                      False),
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_V,                                         self.paste_requested.emit,                                     True),
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_X,                                         self.cut_requested.emit,                                       False),
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_D,                                         self.handle_duplicate,                                         False),
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_E,                                         self.handle_align_glyph_ends,                                  False),
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_S,                                         self.handle_align_glyph_starts,                                False),
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Left,                                      lambda: self.handle_navigate_glyph(-1),                        False),
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Right,                                     lambda: self.handle_navigate_glyph(1),                         False),
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_F11,                                       self.playground_requested.emit,                                False),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_C,                                         self.copy_requested.emit,                                                                             False),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_V,                                         self.paste_requested.emit,                                                                            True),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_X,                                         self.cut_requested.emit,                                                                              False),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_D,                                         self.handle_duplicate,                                                                                False),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_E,                                         self.handle_align_glyph_ends,                                                                         False),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_S,                                         self.handle_align_glyph_starts,                                                                       False),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Left,                                      lambda: self.handle_navigate_glyph(-1),                                                               False),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Right,                                     lambda: self.handle_navigate_glyph(1),                                                                False),
 
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_A,                                         self.handle_select_all,                                        False),
-            (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_A,     self.handle_select_track,                                      False),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_A,                                         self.handle_select_all,                                                                               False),
+            (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_A,     self.handle_select_track,                                                                             False),
 
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Equal,                                     lambda: self.horizontal_zoom_requested.emit(zoom_step * 5.0),  True),
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Minus,                                     lambda: self.horizontal_zoom_requested.emit(-zoom_step * 5.0), True),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Equal,                                     lambda: self.horizontal_zoom_requested.emit(zoom_step * 5.0),                                         True),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Minus,                                     lambda: self.horizontal_zoom_requested.emit(-zoom_step * 5.0),                                        True),
 
-            (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_Equal, lambda: self.vertical_zoom_requested.emit(0.05),               True),
-            (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_Minus, lambda: self.vertical_zoom_requested.emit(-0.05),              True),
-            (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_0,     self.vertical_zoom_reset_requested.emit,                       False),
+            (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_Equal, lambda: self.vertical_zoom_requested.emit(0.05),                                                      True),
+            (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_Minus, lambda: self.vertical_zoom_requested.emit(-0.05),                                                     True),
+            (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_0,     self.vertical_zoom_reset_requested.emit,                                                              False),
 
-            (Qt.Key.Key_Equal,                                                                           self.cycle_bank,                                               False),
-            (Qt.Key.Key_PageDown,                                                                        self.next_bank,                                                False),
-            (Qt.Key.Key_PageUp,                                                                          self.previous_bank,                                            False),
+            (Qt.Key.Key_Equal,                                                                           self.cycle_bank,                                                                                      False),
+            (Qt.Key.Key_PageDown,                                                                        self.next_bank,                                                                                       False),
+            (Qt.Key.Key_PageUp,                                                                          self.previous_bank,                                                                                   False),
 
-            (Qt.Key.Key_F,                                                                               self.handle_zoom_fit,                                          False),
-            (Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_F,                                           self.handle_zoom_selection,                                    False),
+            (Qt.Key.Key_F,                                                                               self.handle_zoom_fit,                                                                                 False),
+            (Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_F,                                           self.handle_zoom_selection,                                                                           False),
 
-            (Qt.Key.Key_Up,                                                                              self.handle_move_track_up,                                     True),
-            (Qt.Key.Key_Down,                                                                            self.handle_move_track_down,                                   True),
+            (Qt.Key.Key_Up,                                                                              self.handle_move_track_up,                                                                            True),
+            (Qt.Key.Key_Down,                                                                            self.handle_move_track_down,                                                                          True),
 
-            (Qt.Key.Key_Space,                                                                           lambda: self.handle_playback_toggle(False),                    False),
-            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Space,                                     lambda: self.handle_playback_toggle(True),                     False),
-            (Qt.Key.Key_Left,                                                                            self.handle_arrow_left,                                        True),
-            (Qt.Key.Key_Right,                                                                           self.handle_arrow_right,                                       True),
-            (Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_Left,                                        self.handle_shift_arrow_left,                                  True),
-            (Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_Right,                                       self.handle_shift_arrow_right,                                 True),
-            (Qt.KeyboardModifier.AltModifier | Qt.Key.Key_Left,                                          lambda: self.shift_segments_requested.emit(-1),                True),
-            (Qt.KeyboardModifier.AltModifier | Qt.Key.Key_Right,                                         lambda: self.shift_segments_requested.emit(1),                 True),
-            (Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_S,                                           self.segments_dialog_requested.emit,                           False),
+            (Qt.Key.Key_Space,                                                                           lambda: self.handle_playback_toggle(False),                                                           False),
+            (Qt.KeyboardModifier.ControlModifier | Qt.Key.Key_Space,                                     lambda: self.handle_playback_toggle(True),                                                            False),
+            (Qt.Key.Key_Left,                                                                            self.handle_arrow_left,                                                                               True),
+            (Qt.Key.Key_Right,                                                                           self.handle_arrow_right,                                                                              True),
+            (Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_Left,                                        self.handle_shift_arrow_left,                                                                         True),
+            (Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_Right,                                       self.handle_shift_arrow_right,                                                                        True),
+            (Qt.KeyboardModifier.AltModifier | Qt.Key.Key_Left,                                          lambda: self.shift_segments_requested.emit(-1),                                                       True),
+            (Qt.KeyboardModifier.AltModifier | Qt.Key.Key_Right,                                         lambda: self.shift_segments_requested.emit(1),                                                        True),
+            (Qt.KeyboardModifier.AltModifier | Qt.Key.Key_Up,                                            lambda: self.shift_matrix_rows_requested.emit(-1),                                                    True),
+            (Qt.KeyboardModifier.AltModifier | Qt.Key.Key_Down,                                          lambda: self.shift_matrix_rows_requested.emit(1),                                                     True),
+            (Qt.KeyboardModifier.AltModifier | Qt.Key.Key_Equal,                                         lambda: self.scale_matrix_glyphs_requested.emit(1),                                                  True),
+            (Qt.KeyboardModifier.AltModifier | Qt.Key.Key_Minus,                                         lambda: self.scale_matrix_glyphs_requested.emit(-1),                                                 True),
+            (Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_S,                                           self.segments_dialog_requested.emit,                                                                  False),
 
-            (Qt.Key.Key_Delete,                                                                          self.handle_deletion,                                          True),
-            (Qt.Key.Key_Backspace,                                                                       self.handle_deletion,                                          True),
+            (Qt.Key.Key_Delete,                                                                          self.handle_deletion,                                                                                 True),
+            (Qt.Key.Key_Backspace,                                                                       self.handle_deletion,                                                                                 True),
 
-            (Qt.Key.Key_S,                                                                               self.speed_cycle_requested.emit,                               False),
-            (Qt.Key.Key_E,                                                                               self.effect_cycle_requested.emit,                              False),
-            (Qt.Key.Key_B,                                                                               self.open_brightness_editor,                                   False),
-            (Qt.Key.Key_D,                                                                               self.open_duration_editor,                                     False),
-            (Qt.Key.Key_BracketLeft,                                                                     lambda: self.adjust_brightness_by_step(-1),                    True),
-            (Qt.Key.Key_BracketRight,                                                                    lambda: self.adjust_brightness_by_step(1),                     True),
+            (Qt.Key.Key_S,                                                                               self.speed_cycle_requested.emit,                                                                      False),
+            (Qt.Key.Key_E,                                                                               self.effect_cycle_requested.emit,                                                                     False),
+            (Qt.Key.Key_B,                                                                               self.open_brightness_editor,                                                                          False),
+            (Qt.Key.Key_D,                                                                               self.open_duration_editor,                                                                            False),
+            (Qt.Key.Key_BracketLeft,                                                                     lambda: self.adjust_brightness_by_step(-1),                                                           True),
+            (Qt.Key.Key_BracketRight,                                                                    lambda: self.adjust_brightness_by_step(1),                                                            True),
 
-            (Qt.Key.Key_Escape,                                                                          self.escape_requested.emit,                                    False),
+            (Qt.Key.Key_Escape,                                                                          self.escape_requested.emit,                                                                           False),
 
             (Qt.Key.Key_Home,                                                                            lambda: self.playhead_manual_jump_requested.emit(0.0, "Controls/Playhead/Forward", "playhead_home"),  False),
             (Qt.Key.Key_End,                                                                             lambda: self.playhead_manual_jump_requested.emit(-1.0, "Controls/Playhead/Backward", "playhead_end"), False)
         ]
 
         for key_combination, callback, auto_repeat in base_shortcuts:
-            self.bind(key_combination, callback, auto_repeat = auto_repeat)
+            self.bind(
+                key_combination,
+                callback,
+                auto_repeat = auto_repeat
+            )
 
         track_keys = [
             Qt.Key.Key_A,
+            Qt.Key.Key_G,
             Qt.Key.Key_1,
             Qt.Key.Key_2,
             Qt.Key.Key_3,
@@ -343,14 +353,25 @@ class KeyboardController(QObject):
             self.bind(
                 key,
                 lambda key_code = key: self.spawn_track_glyph_requested.emit(self.get_track_for_key(key_code) or ""),
-                auto_repeat     = False
+                auto_repeat = False
             )
+
+        self.bind(
+            Qt.KeyboardModifier.ShiftModifier | Qt.Key.Key_A,
+            lambda: self.spawn_track_glyph_requested.emit(
+                Constants.STRIP_MASTER_TRACK_IDENTIFIER
+                if Constants.STRIP_MASTER_TRACK_IDENTIFIER in self.track_names
+                else ""
+            ),
+            auto_repeat = False
+        )
 
     # Action Handlers
 
     def handle_arrow_left(self) -> None:
         if self.has_selection:
-            self.nudge_horizontal_requested.emit(-10)
+            step = int(Constants.current_settings.get("glyph_nudge_step_ms", 10))
+            self.nudge_horizontal_requested.emit(-step)
             return
 
         increment = int(Constants.current_settings.get("arrow_increment", 1))
@@ -358,7 +379,8 @@ class KeyboardController(QObject):
 
     def handle_arrow_right(self) -> None:
         if self.has_selection:
-            self.nudge_horizontal_requested.emit(10)
+            step = int(Constants.current_settings.get("glyph_nudge_step_ms", 10))
+            self.nudge_horizontal_requested.emit(step)
             return
 
         increment = int(Constants.current_settings.get("arrow_increment", 1))
@@ -366,7 +388,8 @@ class KeyboardController(QObject):
 
     def handle_shift_arrow_left(self) -> None:
         if self.has_selection:
-            self.nudge_duration_requested.emit(-10)
+            step = int(Constants.current_settings.get("glyph_nudge_step_ms", 10))
+            self.nudge_duration_requested.emit(-step)
             return
 
         increment = int(Constants.current_settings.get("arrow_increment", 1)) * 10
@@ -374,7 +397,8 @@ class KeyboardController(QObject):
 
     def handle_shift_arrow_right(self) -> None:
         if self.has_selection:
-            self.nudge_duration_requested.emit(10)
+            step = int(Constants.current_settings.get("glyph_nudge_step_ms", 10))
+            self.nudge_duration_requested.emit(step)
             return
 
         increment = int(Constants.current_settings.get("arrow_increment", 1)) * 10
@@ -385,7 +409,6 @@ class KeyboardController(QObject):
             return
 
         self.delete_requested.emit()
-        Player.ui_player.play_sound("Controls/Glyphs/Delete", setting_key = "glyph_deletion_sound", lock_tag = "glyph_deletion")
 
     def handle_move_track_up(self) -> None:
         if not self.ensure_selection("warning_move_track"):
@@ -448,7 +471,7 @@ class KeyboardController(QObject):
     def ensure_selection(self, lock_tag: str = "warning") -> bool:
         if not self.has_selection:
             Player.ui_player.play_sound(
-                f"Alerts/Warnings/Warning{random.randint(1, 4)}",
+                name     = f"Alerts/Warnings/Warning{random.randint(1, 4)}",
                 lock_tag = lock_tag
             )
             self.tooltip_requested.emit("No glyphs selected.")
@@ -486,8 +509,8 @@ class KeyboardController(QObject):
         self.space_press_times.append(current_time)
 
         if len(self.space_press_times) >= 10:
-            if not self.easter_egg_active:
-                self.easter_egg_active = True
+            if not self.ee_active:
+                self.ee_active = True
                 self.space_press_times.clear()
 
                 if self.is_playing:
@@ -497,7 +520,7 @@ class KeyboardController(QObject):
                     ErrorWindow("Uhm", "Why?").exec()
 
                 finally:
-                    self.easter_egg_active = False
+                    self.ee_active = False
                     self.space_press_times.clear()
 
             return

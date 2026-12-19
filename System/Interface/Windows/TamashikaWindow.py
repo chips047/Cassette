@@ -81,7 +81,7 @@ class ParryGameWindow(FloatingWindowGPU):
 
         self.frames                     = self.slice_sprite_sheet()
         self.tick_timer                 = QElapsedTimer()
-        self.window_animator            = WindowAnimator.WindowAnimator.get()
+        self.window_animator            = WindowAnimator.animator
 
         self.setup_parry_layout()
         self.setup_parry_animations()
@@ -177,7 +177,12 @@ class ParryGameWindow(FloatingWindowGPU):
         current_green = self.base_rectangle_color[1] + (self.flash_color[1] - self.base_rectangle_color[1]) * curve_ratio
         current_blue  = self.base_rectangle_color[2] + (self.flash_color[2] - self.base_rectangle_color[2]) * curve_ratio
 
-        self.set_rect_color(current_red, current_green, current_blue, 1.0)
+        self.set_rect_color(
+            current_red,
+            current_green,
+            current_blue,
+            1.0
+        )
 
     def on_game_over_scale_changed(self, scale_value: float) -> None:
         if not self.game_over_active:
@@ -277,7 +282,7 @@ class ParryGameWindow(FloatingWindowGPU):
     # Animation Helpers
 
     def animate_parry_deflect(self, phase_number: int) -> None:
-        duration_ms = 450
+        duration_ms = 650
 
         if phase_number == 1:
             self.window_animator.offset_x_handle.play_curve(
@@ -286,8 +291,14 @@ class ParryGameWindow(FloatingWindowGPU):
                 easing_function = LoomEngine.Easing.ease_out_expo
             )
 
+            self.window_animator.rotation_z_handle.play_curve(
+                keyframes       = [(0.0, float(random.randint(-30, 30))), (1.0, 0.0)],
+                duration_ms     = duration_ms,
+                easing_function = LoomEngine.Easing.bouncy
+            )
+
             self.window_animator.scale_handle.play_curve(
-                keyframes       = [(0.0, 1.3), (1.0, 1.0)],
+                keyframes       = [(0.0, 1.15), (1.0, 1.0)],
                 duration_ms     = duration_ms,
                 easing_function = LoomEngine.Easing.bouncy
             )
@@ -297,6 +308,12 @@ class ParryGameWindow(FloatingWindowGPU):
                 keyframes       = [(0.0, 300.0), (1.0, 0.0)],
                 duration_ms     = duration_ms,
                 easing_function = LoomEngine.Easing.ease_out_expo
+            )
+
+            self.window_animator.rotation_z_handle.play_curve(
+                keyframes       = [(0.0, float(random.randint(-30, 30))), (1.0, 0.0)],
+                duration_ms     = duration_ms,
+                easing_function = LoomEngine.Easing.bouncy
             )
 
             self.window_animator.scale_handle.play_curve(
@@ -315,7 +332,7 @@ class ParryGameWindow(FloatingWindowGPU):
         )
 
         self.window_animator.scale_handle.play_curve(
-            keyframes       = [(0.0, 1.5), (1.0, 1.0)],
+            keyframes       = [(0.0, 1.8), (1.0, 1.0)],
             duration_ms     = duration_ms,
             easing_function = LoomEngine.Easing.bouncy
         )
@@ -331,7 +348,7 @@ class ParryGameWindow(FloatingWindowGPU):
         )
 
         self.window_animator.rotation_z_handle.play_curve(
-            keyframes       = [(0.0, float(random.randint(-20, 20))), (1.0, 0.0)],
+            keyframes       = [(0.0, float(random.randint(-10, 10))), (1.0, 0.0)],
             duration_ms     = duration_ms + 700,
             easing_function = LoomEngine.Easing.bouncy
         )
@@ -348,7 +365,13 @@ class ParryGameWindow(FloatingWindowGPU):
         self.base_rectangle_color = [red, green, blue]
 
         if float(self.flash_ratio_handle.value) <= 0.001:
-            self.set_rect_color(red, green, blue, 1.0, duration_ms = 140)
+            self.set_rect_color(
+                red,
+                green,
+                blue,
+                1.0,
+                duration_ms = 140
+            )
 
     def trigger_background_flash(
             self,
@@ -511,9 +534,9 @@ class ParryGameWindow(FloatingWindowGPU):
         pulse_ratio = self.game_over_pulse_ms / self.game_over_duration_ms
 
         keyframes = [
-            (0.0, 1.0),
+            (0.0,         1.0),
             (pulse_ratio, 1.2),
-            (1.0, 0.2)
+            (1.0,         0.2)
         ]
 
         self.configure_shake(35, 6.0)
@@ -548,6 +571,7 @@ class ParryGameWindow(FloatingWindowGPU):
 
         self.game_over_scale_handle.stop()
         self.game_over_jitter_handle.stop()
+
         self.stop_shake()
         self.reset_shake_parameters()
 
@@ -588,6 +612,7 @@ class ParryGameWindow(FloatingWindowGPU):
             return
 
         Player.ui_player.play_sound(".vault/NOK/MeleeStart")
+        
         self.status_label.setText("RMB to parry.")
         self.current_phase = 1
         self.launch_frame_sequence("SWING_1", self.frames_swing_one)
@@ -612,13 +637,28 @@ class ParryGameWindow(FloatingWindowGPU):
 
     def trigger_current_phase_failure(self, status_text: str) -> None:
         if self.current_phase == 1:
-            self.trigger_phase_failure(1, "FAIL_1", self.frames_fail_one, status_text)
+            self.trigger_phase_failure(
+                1,
+                "FAIL_1",
+                self.frames_fail_one,
+                status_text
+            )
 
         elif self.current_phase == 2:
-            self.trigger_phase_failure(2, "FAIL_2", self.frames_fail_two, status_text)
+            self.trigger_phase_failure(
+                2,
+                "FAIL_2",
+                self.frames_fail_two,
+                status_text
+            )
 
         else:
-            self.trigger_phase_failure(3, "FAIL_3", self.frames_fail_three, status_text)
+            self.trigger_phase_failure(
+                3,
+                "FAIL_3",
+                self.frames_fail_three,
+                status_text
+            )
 
     def advance_game_tick(self) -> None:
         delta_ms          = min(50.0, float(self.tick_timer.restart()))
@@ -643,6 +683,7 @@ class ParryGameWindow(FloatingWindowGPU):
             if should_step_frame and self.step_forward_sequence_frame():
                 self.current_state   = "DELAY_1"
                 self.action_timer_ms = 0.0
+                
                 self.set_base_rectangle_color(0.24, 0.20, 0.12)
                 self.set_border_color(0.95, 0.80, 0.20, 1.0, duration_ms = 100)
 
@@ -653,7 +694,12 @@ class ParryGameWindow(FloatingWindowGPU):
             self.action_timer_ms += delta_ms
 
             if self.action_timer_ms >= self.parry_window_ms:
-                self.trigger_phase_failure(1, "FAIL_1", self.frames_fail_one, "Loser.")
+                self.trigger_phase_failure(
+                    1,
+                    "FAIL_1",
+                    self.frames_fail_one,
+                    "Loser."
+                )
 
         elif self.current_state == "SWING_2":
             self.current_phase = 2
@@ -661,6 +707,7 @@ class ParryGameWindow(FloatingWindowGPU):
             if should_step_frame and self.step_forward_sequence_frame():
                 self.current_state   = "DELAY_2"
                 self.action_timer_ms = 0.0
+                
                 self.set_base_rectangle_color(0.24, 0.20, 0.12)
                 self.set_border_color(0.95, 0.80, 0.20, 1.0, duration_ms = 100)
 
@@ -671,7 +718,12 @@ class ParryGameWindow(FloatingWindowGPU):
             self.action_timer_ms += delta_ms
 
             if self.action_timer_ms >= self.parry_window_ms:
-                self.trigger_phase_failure(2, "FAIL_2", self.frames_fail_two, "Loser.")
+                self.trigger_phase_failure(
+                    2,
+                    "FAIL_2",
+                    self.frames_fail_two,
+                    "Loser."
+                )
 
         elif self.current_state == "SWING_3":
             self.current_phase = 3
@@ -679,6 +731,7 @@ class ParryGameWindow(FloatingWindowGPU):
             if should_step_frame and self.step_forward_sequence_frame():
                 self.current_state   = "DELAY_3"
                 self.action_timer_ms = 0.0
+                
                 self.set_base_rectangle_color(0.24, 0.20, 0.12)
                 self.set_border_color(0.95, 0.80, 0.20, 1.0, duration_ms = 100)
 
@@ -689,12 +742,18 @@ class ParryGameWindow(FloatingWindowGPU):
             self.action_timer_ms += delta_ms
 
             if self.action_timer_ms >= self.parry_window_ms:
-                self.trigger_phase_failure(3, "FAIL_3", self.frames_fail_three, "Loser.")
+                self.trigger_phase_failure(
+                    3,
+                    "FAIL_3",
+                    self.frames_fail_three,
+                    "Loser."
+                )
 
         elif self.current_state == "TAUNT_SWING_A":
             if should_step_frame and self.step_forward_sequence_frame():
                 self.current_state   = "DELAY_TAUNT_A"
                 self.action_timer_ms = 0.0
+                
                 self.set_base_rectangle_color(0.24, 0.20, 0.12)
                 self.set_border_color(0.95, 0.80, 0.20, 1.0, duration_ms = 100)
 
@@ -711,6 +770,7 @@ class ParryGameWindow(FloatingWindowGPU):
             if should_step_frame and self.step_forward_sequence_frame():
                 self.current_state   = "DELAY_TAUNT_B"
                 self.action_timer_ms = 0.0
+
                 self.set_base_rectangle_color(0.24, 0.20, 0.12)
                 self.set_border_color(0.95, 0.80, 0.20, 1.0, duration_ms = 100)
 
@@ -729,7 +789,7 @@ class ParryGameWindow(FloatingWindowGPU):
 
                 if has_finished_sequence and not self.game_over_active:
                     self.current_state = "STOPPED"
-                    self.status_label.setText("Loser.")
+                    self.status_label.setText("***/Loser./***")
 
             middle_threshold = len(self.active_frame_sequence) // 2
 
@@ -764,12 +824,23 @@ class ParryGameWindow(FloatingWindowGPU):
 
         if self.current_state == "WINDOW_1":
             self.current_phase = 2
-            self.trigger_phase_success("SWING_2", self.frames_swing_two, "Not bad.", ".vault/NOK/MeleeDeflect1")
+            self.trigger_phase_success(
+                "SWING_2",
+                self.frames_swing_two,
+                "Not bad.",
+                ".vault/NOK/MeleeDeflect1"
+            )
             return
 
         if self.current_state == "WINDOW_2":
             self.current_phase = 3
-            self.trigger_phase_success("SWING_3", self.frames_swing_three, "Even good.", ".vault/NOK/MeleeDeflect2")
+            self.trigger_phase_success(
+                "SWING_3",
+                self.frames_swing_three,
+                "Even good.",
+                ".vault/NOK/MeleeDeflect2"
+            )
+
             return
 
         if self.current_state == "WINDOW_3":
@@ -779,11 +850,21 @@ class ParryGameWindow(FloatingWindowGPU):
         if self.current_state in ("WINDOW_TAUNT_A", "WINDOW_TAUNT_B"):
             if self.current_phase == 1:
                 self.current_phase = 2
-                self.trigger_phase_success("SWING_2", self.frames_swing_two, "No way.", ".vault/NOK/MeleeDeflect1")
+                self.trigger_phase_success(
+                    "SWING_2",
+                    self.frames_swing_two,
+                    "No way.",
+                    ".vault/NOK/MeleeDeflect1"
+                )
 
             elif self.current_phase == 2:
                 self.current_phase = 3
-                self.trigger_phase_success("SWING_3", self.frames_swing_three, "Even good.", ".vault/NOK/MeleeDeflect2")
+                self.trigger_phase_success(
+                    "SWING_3",
+                    self.frames_swing_three,
+                    "Even good.",
+                    ".vault/NOK/MeleeDeflect2"
+                )
 
             else:
                 self.trigger_final_victory()
@@ -816,6 +897,7 @@ class ParryGameWindow(FloatingWindowGPU):
                 return
 
             self.handle_parry_action()
+            
             return
 
         if event.key() == Qt.Key.Key_R:
@@ -829,6 +911,7 @@ class ParryGameWindow(FloatingWindowGPU):
         if event.key() == Qt.Key.Key_Escape:
             event.accept()
             self.on_cancel()
+
             return
 
         super().keyPressEvent(event)

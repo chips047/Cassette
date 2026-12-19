@@ -8,8 +8,8 @@ from PyQt6.QtCore import (
     pyqtSignal
 )
 
-from System.Common import Constants
-from System.Services import Player
+from System.Services            import Player
+from System.Common              import Constants
 from System.Interface.Animation import LoomEngine
 
 # Scale Controller
@@ -118,8 +118,9 @@ class ScaleController(QObject):
     def on_vertical_zoom_changed(self, value: float) -> None:
         self.vertical_zoom = float(value)
 
-        percentage = int(round(self.vertical_zoom * 100.0))
-        self.tooltip_requested.emit(f"Vertical zoom: {percentage}%")
+        if self.vertical_anim_active:
+            percentage = int(round(self.vertical_zoom * 100.0))
+            self.tooltip_requested.emit(f"Vertical zoom: {percentage}%")
 
         animation_finished = abs(self.target_vertical_zoom - self.vertical_zoom) < 0.0001
 
@@ -178,18 +179,20 @@ class ScaleController(QObject):
 
         if not selected_items:
             Player.ui_player.play_sound(
-                f"Alerts/Warnings/Warning{random.randint(1, 4)}",
+                name     = f"Alerts/Warnings/Warning{random.randint(1, 4)}",
                 lock_tag = "warning_zoom_selection"
             )
+
             self.tooltip_requested.emit("No glyphs selected.")
+            
             return
 
         fit_px_per_sec  = viewport_width / (total_duration_ms / 1000.0) if total_duration_ms > 0 else 20.0
         minimum_scaling = max(fit_px_per_sec, 20.0)
 
-        min_start_ms = min(item.start_ms for item in selected_items)
-        max_end_ms   = max(item.start_ms + item.duration_ms for item in selected_items)
-        duration_ms  = max(10.0, float(max_end_ms - min_start_ms))
+        min_start_ms    = min(item.start_ms for item in selected_items)
+        max_end_ms      = max(item.start_ms + item.duration_ms for item in selected_items)
+        duration_ms     = max(10.0, float(max_end_ms - min_start_ms))
 
         usable_width_px = max(50.0, viewport_width - 120.0)
         target_scaling  = usable_width_px / (duration_ms / 1000.0)
@@ -204,10 +207,12 @@ class ScaleController(QObject):
 
         if (scale_matches and scroll_matches) or (self.scale_anim_active and is_already_targeting):
             Player.ui_player.play_sound(
-                f"Alerts/Warnings/Warning{random.randint(1, 4)}",
+                name     = f"Alerts/Warnings/Warning{random.randint(1, 4)}",
                 lock_tag = "warning_already_zoomed"
             )
+            
             self.tooltip_requested.emit("Already zoomed to selection.")
+            
             return
 
         self.target_px_per_sec      = target_scaling
@@ -234,10 +239,12 @@ class ScaleController(QObject):
 
         if (scale_matches and scroll_matches) or (self.scale_anim_active and is_already_targeting):
             Player.ui_player.play_sound(
-                f"Alerts/Warnings/Warning{random.randint(1, 4)}",
+                name     = f"Alerts/Warnings/Warning{random.randint(1, 4)}",
                 lock_tag = "warning_already_zoomed"
             )
+            
             self.tooltip_requested.emit("Already zoomed to fit.")
+            
             return
 
         self.target_px_per_sec      = target_scaling
@@ -267,6 +274,7 @@ class ScaleController(QObject):
                 mix_mode   = LoomEngine.MixMode.REPLACE,
                 on_change  = lambda alpha, index = tile_index: self.on_tile_fade_updated(index, alpha)
             )
+            
             self.tile_fade_handles[tile_index] = handle
 
         handle.play_curve(

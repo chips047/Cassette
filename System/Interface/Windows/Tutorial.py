@@ -3,15 +3,15 @@ from __future__ import annotations
 import time
 import platform
 
-from PyQt6.QtCore import QTimer
-from PyQt6.QtGui import QCloseEvent
+from PyQt6.QtCore    import QTimer
+from PyQt6.QtGui     import QCloseEvent
 from PyQt6.QtWidgets import (
     QWidget,
     QSizePolicy
 )
 
-from System.Common import Constants
 from System.Services import Player
+from System.Common   import Constants
 
 from System.Interface import (
     Timing,
@@ -27,7 +27,7 @@ class Tutorial(FloatingWindowGPU):
     def __init__(
             self,
             path:      str,
-            conductor: object | None = None,
+            conductor: object  | None = None,
             parent:    QWidget | None = None
         ) -> None:
 
@@ -35,9 +35,13 @@ class Tutorial(FloatingWindowGPU):
         self.audio_path                = path
         self.player                    = Player.player
 
-        super().__init__("Tutorial", parent = parent, enable_audioplayer_effects = False)
+        super().__init__(
+            "Tutorial",
+            parent                     = parent,
+            enable_audioplayer_effects = False
+        )
 
-        self.is_torn_down             = False
+        self.is_torn_down              = False
         self.stage                     = 0
         self.audio_enabled             = False
         self.audio_wind_down_sent      = False
@@ -94,7 +98,17 @@ class Tutorial(FloatingWindowGPU):
         if self.conductor is None:
             return 0
 
-        return len(self.conductor.track_names)
+        master_tracks = (
+            Constants.MASTER_TRACK_IDENTIFIER,
+            Constants.STRIP_MASTER_TRACK_IDENTIFIER
+        )
+
+        return len(
+            [
+                track for track in self.conductor.track_names
+                if track not in master_tracks
+            ]
+        )
 
     # Pages
 
@@ -103,7 +117,7 @@ class Tutorial(FloatingWindowGPU):
         is_matrix   = self.is_matrix_device()
         has_banks   = is_matrix and self.total_tracks_count() > 11
 
-        pages_list: list[dict] = [
+        pages_list = [
             {
                 "label":      "Welcome to Cassette",
                 "text":       "Get ready. We'll learn everything hands - on.",
@@ -242,7 +256,7 @@ class Tutorial(FloatingWindowGPU):
                     "text":         "Press `S` to cycle the playback speed, or use the `button` at the top of window.",
                     "bpm_peak":     1.04,
                     "resume_audio": True,
-                    "wait":         {"kind": "speed", "target": Constants.SPEED_STAGE_TARGET}
+                    "wait":         {"kind": "speed", "target": Constants.COUNT_STAGE_TARGET}
                 },
                 {
                     "label":        "Resize or move",
@@ -705,11 +719,7 @@ class Tutorial(FloatingWindowGPU):
         self.active_signal      = signal
         self.active_signal_slot = slot
 
-    def arm_progress_stage(
-            self,
-            steps: list
-        ) -> None:
-
+    def arm_progress_stage(self, steps: list) -> None:
         self.progress_steps = {
             step["identifier"]: {
                 "current":   0.0,
@@ -731,11 +741,7 @@ class Tutorial(FloatingWindowGPU):
             self.arm_progress_completion_signal(step)
             self.arm_progress_live_signal(step)
 
-    def arm_progress_completion_signal(
-            self,
-            step: dict
-        ) -> None:
-
+    def arm_progress_completion_signal(self, step: dict) -> None:
         signal     = step["get"](self)
         predicate  = step.get("predicate")
         identifier = step["identifier"]
@@ -764,11 +770,7 @@ class Tutorial(FloatingWindowGPU):
         signal.connect(slot)
         self.progress_connections.append((signal, slot))
 
-    def arm_progress_live_signal(
-            self,
-            step: dict
-        ) -> None:
-
+    def arm_progress_live_signal(self, step: dict) -> None:
         live_get = step.get("live_get")
 
         if live_get is None:
@@ -811,13 +813,9 @@ class Tutorial(FloatingWindowGPU):
     def update_progress_display(self) -> None:
         self.progress_bar.set_completed(sum(entry["current"] for entry in self.progress_steps.values()))
 
-    def arm_speed_stage(
-            self,
-            wait: dict
-        ) -> None:
-
+    def arm_speed_stage(self, wait: dict) -> None:
         self.progress_speed_current = 0.0
-        self.progress_speed_target  = float(wait.get("target", Constants.SPEED_STAGE_TARGET))
+        self.progress_speed_target  = float(wait.get("target", Constants.COUNT_STAGE_TARGET))
 
         self.progress_bar.set_total(self.progress_speed_target)
         self.progress_bar.set_completed(0.0)
@@ -856,16 +854,13 @@ class Tutorial(FloatingWindowGPU):
 
         self.original_set_bank = None
 
-    def arm_custom_segments_stage(
-            self,
-            wait: dict
-        ) -> None:
-
+    def arm_custom_segments_stage(self, wait: dict) -> None:
         signal = self.conductor.context_menu_controller.apply_segments_requested
 
         def slot(
                 selected_ids: list,
-                segments:     list
+                segments:     list,
+                *arguments:   object
             ) -> None:
 
             has_active = any(level > 0.0 for level in segments)
@@ -882,6 +877,7 @@ class Tutorial(FloatingWindowGPU):
                     f"{base_text}\n\nDo it now to continue.\n\n"
                     "Select a few segments, but not all of them, to create a custom pattern."
                 )
+
                 return
 
             self.safe_disconnect(signal, slot)
@@ -891,11 +887,7 @@ class Tutorial(FloatingWindowGPU):
         self.active_signal      = signal
         self.active_signal_slot = slot
 
-    def arm_dialog_cancel_hint(
-            self,
-            wait: dict
-        ) -> None:
-
+    def arm_dialog_cancel_hint(self, wait: dict) -> None:
         hint = wait.get("cancel_hint")
 
         if not hint or self.conductor is None:
@@ -951,11 +943,7 @@ class Tutorial(FloatingWindowGPU):
         self.disarm_play_pause_watch()
 
     @staticmethod
-    def safe_disconnect(
-            signal: object,
-            slot:   object
-        ) -> None:
-
+    def safe_disconnect(signal: object, slot: object) -> None:
         try:
             signal.disconnect(slot)
 
@@ -973,6 +961,7 @@ class Tutorial(FloatingWindowGPU):
                 duration_ms = Constants.PLAY_PAUSE_STOP_RAMP_MS,
                 on_finish   = self.finish_prepare_pickup
             )
+
             return
 
         self.finish_prepare_pickup()
@@ -1020,7 +1009,7 @@ class Tutorial(FloatingWindowGPU):
 
     def on_loop_playback_started(self) -> None:
         self.return_focus_to_tutorial()
-        self.text_label.setText("Loop playback active.")
+        self.text_label.setText("Loop playback active. Peak.")
 
         def finish_loop() -> None:
             self.player.stop()
@@ -1061,6 +1050,7 @@ class Tutorial(FloatingWindowGPU):
                     easing      = LoomEngine.Easing.ease_out_quad,
                     on_finish   = complete_stop
                 )
+
                 return
 
             complete_stop()
@@ -1159,7 +1149,12 @@ class Tutorial(FloatingWindowGPU):
         guard_until              = time.monotonic() + (duration_ms / 1000.0) + 0.05
         self.driving_speed_until = max(self.driving_speed_until, guard_until)
 
-        self.player.set_speed(value, duration_ms, on_finish = on_finish, **keywords)
+        self.player.set_speed(
+            value,
+            duration_ms,
+            on_finish = on_finish,
+            **keywords
+        )
 
     # Audio Control
 
@@ -1195,6 +1190,7 @@ class Tutorial(FloatingWindowGPU):
             return
 
         self.player.set_volume(0.0, 120)
+
         QTimer.singleShot(120, self.restart_loop)
 
     def restart_loop(self) -> None:
@@ -1238,15 +1234,15 @@ class Tutorial(FloatingWindowGPU):
         if not self.audio_enabled:
             return
 
-        total_stages = max(1, self.max_stage - 1)
-        progress     = min(1.0, max(0.0, self.stage / total_stages))
+        total_stages  = max(1, self.max_stage - 1)
+        progress      = min(1.0, max(0.0, self.stage / total_stages))
 
         min_frequency = 280.0
         max_frequency = 16000.0
         frequency     = min_frequency * ((max_frequency / min_frequency) ** progress)
 
-        base_mix   = max(0.0, 0.95 * (1.0 - progress))
-        filter_mix = min(1.0, base_mix + 0.15) if is_ducked else base_mix
+        base_mix      = max(0.0, 0.95 * (1.0 - progress))
+        filter_mix    = min(1.0, base_mix + 0.15) if is_ducked else base_mix
 
         self.player.set_passes(
             [frequency],

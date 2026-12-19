@@ -27,7 +27,6 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import QWidget
 
 from System.Common import (
-    Dev,
     Styles,
     Constants
 )
@@ -84,7 +83,12 @@ def blend_colors(
     blue_channel  = int(first_color.blue()  + (second_color.blue()  - first_color.blue())  * clamped_factor)
     alpha_channel = int(first_color.alpha() + (second_color.alpha() - first_color.alpha()) * clamped_factor)
 
-    return QColor(red_channel, green_channel, blue_channel, alpha_channel)
+    return QColor(
+        red_channel,
+        green_channel,
+        blue_channel,
+        alpha_channel
+    )
 
 # Base Segmented Bar
 
@@ -131,13 +135,17 @@ class BaseSegmentedBar(QWidget):
         ) -> QPainterPath:
 
         width_px  = segment_width_px if index == last_index else segment_width_px + 1
-        rectangle = QRectF(index * segment_width_px, 0, width_px, height_px)
+        rectangle = QRectF(
+            index * segment_width_px,
+            0,
+            width_px,
+            height_px
+        )
         radius    = self.CORNER_RADIUS
         path      = QPainterPath()
 
         if index == 0 and index == last_index:
             path.addRoundedRect(rectangle, radius, radius)
-
             return path
 
         if index == 0:
@@ -205,7 +213,7 @@ class ScheduledPreviewMixin(Lifecycle.LoomAnimationMixin):
         self.levels          = [0.0] * self.total_leds
         self.elapsed_timer   = QElapsedTimer()
 
-    # Schedule & Playback Api
+    # Schedule and Playback API
 
     def set_schedule(self, schedule: list) -> None:
         self.schedule    = schedule or []
@@ -264,7 +272,6 @@ class ScheduledPreviewMixin(Lifecycle.LoomAnimationMixin):
 
             else:
                 self.stop()
-
                 return
 
         new_levels = [0.0] * self.total_leds
@@ -320,7 +327,6 @@ class ScheduledPreviewMixin(Lifecycle.LoomAnimationMixin):
 
 # Scheduled Segmented Bar
 
-@Dev.track_ram
 class ScheduledSegmentedBar(ScheduledPreviewMixin, BaseSegmentedBar):
     def __init__(
             self,
@@ -343,10 +349,9 @@ class ScheduledSegmentedBar(ScheduledPreviewMixin, BaseSegmentedBar):
 
     def segment_color(self, index: int) -> QColor:
         factor = max(0.0, min(self.levels[index] / 100.0, 1.0))
-
         return blend_colors(self.color_off, self.color_on, factor)
 
-    # Api
+    # API
 
     def set_colors(
             self,
@@ -373,6 +378,8 @@ class InteractiveSegmentsMixin:
 
         self.total_segment_count            = max(1, count)
         self.brush_level                    = 1.0
+        self.interactive_enabled            = True
+        self.display_levels                 = None
         self.is_pressed                     = False
         self.hovered_index                  = None
         self.drag_target                    = None
@@ -386,7 +393,53 @@ class InteractiveSegmentsMixin:
 
     @property
     def active(self) -> list[bool]:
-        return [level > 0.0 for level in self.levels]
+        source_levels = self.display_levels if self.display_levels is not None else self.levels
+
+        return [level > 0.0 for level in source_levels]
+
+    def set_interactive(self, enabled: bool) -> None:
+        self.interactive_enabled = bool(enabled)
+
+        if not self.interactive_enabled:
+            self.is_pressed    = False
+            self.hovered_index = None
+            self.drag_target   = None
+
+        self.setCursor(
+            Qt.CursorShape.PointingHandCursor
+            if self.interactive_enabled
+            else Qt.CursorShape.ArrowCursor
+        )
+
+        self.update()
+
+    def set_editable_levels(
+            self,
+            levels: list[float],
+            emit:   bool = False
+        ) -> None:
+
+        if len(levels) != self.total_segment_count:
+            return
+
+        self.levels = [max(0.0, min(1.0, float(value))) for value in levels]
+
+        if emit:
+            self.segment_changed.emit()
+
+        self.update()
+
+    def set_display_levels(self, levels: list[float] | None) -> None:
+        if levels is None:
+            self.display_levels = None
+            self.update()
+            return
+
+        if len(levels) != self.total_segment_count:
+            return
+
+        self.display_levels = [max(0.0, min(1.0, float(value))) for value in levels]
+        self.update()
 
     def resolve_segment_color(
             self,
@@ -394,7 +447,8 @@ class InteractiveSegmentsMixin:
             hover_light: int = 115
         ) -> QColor:
 
-        level = self.levels[index]
+        source_levels = self.display_levels if self.display_levels is not None else self.levels
+        level         = source_levels[index]
 
         if level > 0.0:
             color = blend_colors(self.cached_border_color, self.cached_active_color, level)
@@ -410,10 +464,12 @@ class InteractiveSegmentsMixin:
         return self.cached_border_color
 
     def handle_hover(self, index: int | None) -> None:
-        if self.hovered_index == index:
+        target_index = index if self.interactive_enabled else None
+
+        if self.hovered_index == target_index:
             return
 
-        self.hovered_index = index
+        self.hovered_index = target_index
         self.update()
 
     def calculate_toggle_tone(self, index: int) -> float:
@@ -422,11 +478,16 @@ class InteractiveSegmentsMixin:
 
         return tone_speed
 
+    def calculate_toggle_pan(self, index: int) -> float:
+        return 0.0
+
     def play_toggle_sound(
             self,
             index:     int,
             alternate: bool = False
         ) -> None:
+
+        Haptics.ui_haptics.step()
 
         if alternate:
             current_timestamp_seconds = time.monotonic()
@@ -438,17 +499,19 @@ class InteractiveSegmentsMixin:
             self.last_sound_timestamp_seconds = current_timestamp_seconds
 
         Player.ui_player.play_sound(
-            "Alerts/Clicks/Toggle3" if alternate else "Alerts/Clicks/Toggle1",
-            speed = self.calculate_toggle_tone(index)
+            name  = "Alerts/Clicks/Toggle3" if alternate else "Alerts/Clicks/Toggle1",
+            speed = self.calculate_toggle_tone(index),
+            pan   = self.calculate_toggle_pan(index)
         )
-
-        Haptics.ui_haptics.step()
 
     def process_wheel_level_adjust(
             self,
             event: QWheelEvent,
             index: int | None
         ) -> bool:
+
+        if not self.interactive_enabled:
+            return False
 
         pixel_delta = event.pixelDelta().y() or event.pixelDelta().x()
         angle_delta = event.angleDelta().y() or event.angleDelta().x()
@@ -462,7 +525,7 @@ class InteractiveSegmentsMixin:
         else:
             return False
 
-        steps = int(self.wheel_accumulator)
+        steps                   = int(self.wheel_accumulator)
         self.wheel_accumulator -= float(steps)
 
         if steps == 0 or index is None or not (0 <= index < self.total_segment_count):
@@ -494,14 +557,22 @@ class InteractiveSegmentsMixin:
         self.segment_changed.emit()
         self.update()
 
-        Player.ui_player.play_sound("Alerts/Clicks/Toggle1", speed = 1.0, enable_tone_randomizer = False)
+        Player.ui_player.play_sound(
+            name                   = "Alerts/Clicks/Toggle1",
+            speed                  = 1.0,
+            enable_tone_randomizer = False
+        )
 
     def disable_all(self) -> None:
         self.levels = [0.0] * self.total_segment_count
         self.segment_changed.emit()
         self.update()
 
-        Player.ui_player.play_sound("Alerts/Clicks/Toggle1", speed = 0.7, enable_tone_randomizer = False)
+        Player.ui_player.play_sound(
+            name                   = "Alerts/Clicks/Toggle1",
+            speed                  = 0.7,
+            enable_tone_randomizer = False
+        )
 
     def invert(self) -> None:
         self.levels = [round(1.0 - level, 3) for level in self.levels]
@@ -512,7 +583,6 @@ class InteractiveSegmentsMixin:
 
 # Interactive Segmented Bar
 
-@Dev.track_ram
 class SegmentedBar(InteractiveSegmentsMixin, BaseSegmentedBar):
     segment_changed = pyqtSignal()
 
@@ -530,6 +600,7 @@ class SegmentedBar(InteractiveSegmentsMixin, BaseSegmentedBar):
 
         self.init_segment_interaction(amount_of_zones, hover_bg_light = 130)
         self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     # Helpers
 
@@ -557,6 +628,14 @@ class SegmentedBar(InteractiveSegmentsMixin, BaseSegmentedBar):
                 levels[segment_index] = 1.0
 
         return levels
+
+    def calculate_toggle_pan(self, index: int) -> float:
+        if self.amount_of_segments <= 1:
+            return 0.0
+
+        ratio = float(index) / float(self.amount_of_segments - 1)
+
+        return max(-1.0, min(1.0, ratio * 2.0 - 1.0))
 
     def segment_color(self, index: int) -> QColor:
         return self.resolve_segment_color(index)
@@ -591,9 +670,11 @@ class SegmentedBar(InteractiveSegmentsMixin, BaseSegmentedBar):
     # Events
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        if not self.interactive_enabled:
+            return
+
         if event.button() not in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
             super().mousePressEvent(event)
-
             return
 
         self.is_pressed = True
@@ -620,6 +701,9 @@ class SegmentedBar(InteractiveSegmentsMixin, BaseSegmentedBar):
         self.update()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if not self.interactive_enabled:
+            return
+
         self.is_pressed  = False
         self.last_index  = None
         self.drag_target = None
@@ -630,6 +714,10 @@ class SegmentedBar(InteractiveSegmentsMixin, BaseSegmentedBar):
         self.handle_hover(index)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if not self.interactive_enabled:
+            self.handle_hover(None)
+            return
+
         if self.amount_of_segments <= 0:
             return
 
@@ -641,7 +729,6 @@ class SegmentedBar(InteractiveSegmentsMixin, BaseSegmentedBar):
                 self.handle_drag(index)
 
             self.handle_hover(index)
-
             return
 
         self.handle_hover(index)
@@ -651,12 +738,16 @@ class SegmentedBar(InteractiveSegmentsMixin, BaseSegmentedBar):
         self.handle_hover(None)
 
     def wheelEvent(self, event: QWheelEvent) -> None:
+        if not self.interactive_enabled:
+            super().wheelEvent(event)
+            return
+
         index = self.get_index(int(event.position().x()))
 
         if not self.process_wheel_level_adjust(event, index):
             super().wheelEvent(event)
 
-    # Api
+    # API
 
     def zebra(self) -> None:
         self.levels = [1.0 if index % 2 == 0 else 0.0 for index in range(self.amount_of_segments)]
@@ -665,9 +756,79 @@ class SegmentedBar(InteractiveSegmentsMixin, BaseSegmentedBar):
 
         Player.ui_player.play_sound("Alerts/Clicks/Toggle3")
 
+    def shift_segments(self, delta: int) -> None:
+        if delta == 0:
+            return
+
+        new_levels = [0.0] * self.amount_of_segments
+
+        for index, level in enumerate(self.levels):
+            target_index = index + delta
+
+            if 0 <= target_index < self.amount_of_segments:
+                new_levels[target_index] = level
+
+        if not any(level > 0.0 for level in new_levels) or new_levels == self.levels:
+            Player.ui_player.play_sound("Alerts/Deny")
+            return
+
+        self.levels = new_levels
+        self.segment_changed.emit()
+        self.update()
+
+        pan = 0.35 if delta > 0 else -0.35
+
+        Player.ui_player.play_sound(
+            name  = "Alerts/Clicks/Toggle3",
+            speed = 1.1 if delta > 0 else 0.9,
+            pan   = pan
+        )
+
+        Haptics.ui_haptics.step()
+
+    def sample_segment_level(self, position: float) -> float:
+        floor_index = math.floor(position)
+        fraction    = position - floor_index
+        left_value  = self.levels[floor_index]     if 0 <= floor_index     < self.amount_of_segments else 0.0
+        right_value = self.levels[floor_index + 1] if 0 <= floor_index + 1 < self.amount_of_segments else 0.0
+
+        return left_value * (1.0 - fraction) + right_value * fraction
+
+    def scale_segments(self, direction: int) -> None:
+        if direction not in (-1, 1):
+            return
+
+        active_indices = [index for index, level in enumerate(self.levels) if level > 0.0]
+
+        if not active_indices:
+            return
+
+        center     = (min(active_indices) + max(active_indices)) / 2.0
+        scale      = 1.2 ** direction
+        new_levels = []
+
+        for index in range(self.amount_of_segments):
+            source_position = center + (index - center) / scale
+            sampled         = self.sample_segment_level(source_position)
+            new_levels.append(round(sampled, 3) if sampled > 0.02 else 0.0)
+
+        if not any(level > 0.0 for level in new_levels) or new_levels == self.levels:
+            Player.ui_player.play_sound("Alerts/Deny")
+            return
+
+        self.levels = new_levels
+        self.segment_changed.emit()
+        self.update()
+
+        Player.ui_player.play_sound(
+            name  = "Alerts/Clicks/Toggle1",
+            speed = 1.1 if direction > 0 else 0.9
+        )
+
+        Haptics.ui_haptics.step()
+
 # Scheduled Matrix Preview
 
-@Dev.track_ram
 class ScheduledMatrixPreview(ScheduledPreviewMixin, QWidget):
     def __init__(
             self,
@@ -731,7 +892,6 @@ class ScheduledMatrixPreview(ScheduledPreviewMixin, QWidget):
 
 # Interactive Matrix Segment Bar
 
-@Dev.track_ram
 class MatrixSegmentBar(InteractiveSegmentsMixin, QWidget):
     segment_changed = pyqtSignal()
 
@@ -750,7 +910,7 @@ class MatrixSegmentBar(InteractiveSegmentsMixin, QWidget):
         self.coordinates     = device.matrix_led_coordinates
         self.preview_size_px = preview_size_px
         self.levels          = SegmentedBar.build_initial_levels(self.total_leds, defaults, default_levels)
-        self.last_pos        = None
+        self.last_position   = None
 
         self.init_segment_interaction(self.total_leds, hover_bg_light = 135)
 
@@ -802,31 +962,46 @@ class MatrixSegmentBar(InteractiveSegmentsMixin, QWidget):
     # Interaction Helpers
 
     def calculate_toggle_tone(self, index: int) -> float:
+        if 0 <= index < len(self.coordinates):
+            _, normalized_y = self.coordinates[index]
+            vertical_ratio  = (1.0 - float(normalized_y)) * 0.5
+            tone_speed      = 0.75 + vertical_ratio * 0.5
+            tone_speed     += 0.05 if self.levels[index] > 0.0 else 0.0
+
+            return tone_speed
+
         tone_speed  = (index / max(1, self.total_leds)) * 0.5 + 0.75
         tone_speed += 0.05 if self.levels[index] > 0.0 else 0.0
 
         return tone_speed
 
-    def handle_drag(self, position: QPointF) -> None:
-        if self.last_pos is None:
-            self.last_pos = position
+    def calculate_toggle_pan(self, index: int) -> float:
+        if not (0 <= index < len(self.coordinates)):
+            return 0.0
 
+        normalized_x, _ = self.coordinates[index]
+
+        return max(-1.0, min(1.0, float(normalized_x)))
+
+    def handle_drag(self, position: QPointF) -> None:
+        if self.last_position is None:
+            self.last_position = position
             return
 
         _, _, dot_radius = self.get_geometry_metrics()
-        delta_x          = position.x() - self.last_pos.x()
-        delta_y          = position.y() - self.last_pos.y()
+        delta_x          = position.x() - self.last_position.x()
+        delta_y          = position.y() - self.last_position.y()
         distance         = math.hypot(delta_x, delta_y)
 
-        step_px       = max(2.0, dot_radius * 0.65)
-        steps_count   = max(1, int(math.ceil(distance / step_px)))
-        state_changed = False
-        last_changed  = None
+        step_px          = max(2.0, dot_radius * 0.65)
+        steps_count      = max(1, int(math.ceil(distance / step_px)))
+        state_changed    = False
+        last_changed     = None
 
         for step_index in range(1, steps_count + 1):
-            ratio       = step_index / float(steps_count)
-            sample_pos  = QPointF(self.last_pos.x() + delta_x * ratio, self.last_pos.y() + delta_y * ratio)
-            pixel_index = self.get_index(sample_pos)
+            ratio           = step_index / float(steps_count)
+            sample_position = QPointF(self.last_position.x() + delta_x * ratio, self.last_position.y() + delta_y * ratio)
+            pixel_index     = self.get_index(sample_position)
 
             if pixel_index is None or abs(self.levels[pixel_index] - self.drag_target) < 0.005:
                 continue
@@ -835,7 +1010,7 @@ class MatrixSegmentBar(InteractiveSegmentsMixin, QWidget):
             state_changed            = True
             last_changed             = pixel_index
 
-        self.last_pos = position
+        self.last_position = position
 
         if state_changed and last_changed is not None:
             self.play_toggle_sound(last_changed, alternate = True)
@@ -864,9 +1039,11 @@ class MatrixSegmentBar(InteractiveSegmentsMixin, QWidget):
         painter.end()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        if not self.interactive_enabled:
+            return
+
         if event.button() not in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
             super().mousePressEvent(event)
-
             return
 
         position = event.position()
@@ -876,7 +1053,7 @@ class MatrixSegmentBar(InteractiveSegmentsMixin, QWidget):
             return
 
         self.last_sound_timestamp_seconds = 0.0
-        self.is_pressed = True
+        self.is_pressed                   = True
 
         if event.button() == Qt.MouseButton.RightButton:
             new_level = 0.0
@@ -887,28 +1064,38 @@ class MatrixSegmentBar(InteractiveSegmentsMixin, QWidget):
 
         self.levels[index] = new_level
         self.drag_target   = new_level
-        self.last_pos      = position
+        self.last_position = position
 
         self.play_toggle_sound(index)
         self.segment_changed.emit()
         self.update()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if not self.interactive_enabled:
+            self.handle_hover(None)
+            return
+
         position = event.position()
 
         if self.is_pressed and self.drag_target is not None:
             self.handle_drag(position)
-
             return
 
         self.handle_hover(self.get_index(position))
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        self.is_pressed  = False
-        self.last_pos    = None
-        self.drag_target = None
+        if not self.interactive_enabled:
+            return
+
+        self.is_pressed    = False
+        self.last_position = None
+        self.drag_target   = None
 
     def wheelEvent(self, event: QWheelEvent) -> None:
+        if not self.interactive_enabled:
+            super().wheelEvent(event)
+            return
+
         index = self.get_index(event.position())
 
         if not self.process_wheel_level_adjust(event, index):
@@ -918,7 +1105,7 @@ class MatrixSegmentBar(InteractiveSegmentsMixin, QWidget):
         super().leaveEvent(event)
         self.handle_hover(None)
 
-    # Api
+    # API
 
     def set_preview_size(self, preview_size_px: int) -> None:
         resolved_size = max(120, int(preview_size_px))
@@ -930,12 +1117,20 @@ class MatrixSegmentBar(InteractiveSegmentsMixin, QWidget):
         self.setFixedSize(resolved_size, resolved_size)
         self.update()
 
-    def set_active_mask(self, levels: list[bool] | list[float]) -> None:
+    def set_active_mask(
+            self,
+            levels: list[bool] | list[float],
+            emit:   bool = True
+        ) -> None:
+
         if len(levels) != self.total_leds:
             return
 
         self.levels = [max(0.0, min(1.0, float(value))) for value in levels]
-        self.segment_changed.emit()
+
+        if emit:
+            self.segment_changed.emit()
+
         self.update()
 
     def zebra(self) -> None:
@@ -944,11 +1139,11 @@ class MatrixSegmentBar(InteractiveSegmentsMixin, QWidget):
 
         for led_index in range(self.total_leds):
             if led_index < len(self.device.matrix_led_to_row_segment):
-                row_str, segment_index = self.device.matrix_led_to_row_segment[led_index]
-                row_index              = int(row_str) - 1
-                row_width              = self.device.matrix_rows[row_index]
-                start_column           = (maximum_columns - row_width) // 2
-                column_index           = start_column + segment_index
+                row_string, segment_index = self.device.matrix_led_to_row_segment[led_index]
+                row_index                 = int(row_string) - 1
+                row_width                 = self.device.matrix_rows[row_index]
+                start_column              = (maximum_columns - row_width) // 2
+                column_index              = start_column + segment_index
 
                 new_levels.append(1.0 if (row_index + column_index) % 2 == 0 else 0.0)
 
@@ -960,3 +1155,144 @@ class MatrixSegmentBar(InteractiveSegmentsMixin, QWidget):
         self.update()
 
         Player.ui_player.play_sound("Alerts/Clicks/Toggle3")
+
+    def build_matrix_grid_map(self) -> tuple[list[tuple[int, int] | None], dict[tuple[int, int], int]]:
+        led_positions   = [None] * self.total_leds
+        position_to_led = {}
+
+        for led_index, (track, segment) in enumerate(self.device.matrix_led_to_row_segment):
+            if led_index >= self.total_leds:
+                break
+
+            row    = self.device.matrix_track_to_row[track]
+            column = (self.device.matrix_width - self.device.matrix_rows[row]) // 2 + segment
+
+            led_positions[led_index]       = (row, column)
+            position_to_led[(row, column)] = led_index
+
+        return led_positions, position_to_led
+
+    def shift_segments(
+            self,
+            delta_x: int,
+            delta_y: int
+        ) -> None:
+
+        if delta_x == 0 and delta_y == 0:
+            return
+
+        led_positions, position_to_led = self.build_matrix_grid_map()
+        new_levels                     = [0.0] * self.total_leds
+
+        for led_index, level in enumerate(self.levels):
+            if level <= 0.0:
+                continue
+
+            position = led_positions[led_index]
+
+            if position is None:
+                continue
+
+            target_led = position_to_led.get((position[0] + delta_y, position[1] + delta_x))
+
+            if target_led is not None:
+                new_levels[target_led] = level
+
+        if not any(level > 0.0 for level in new_levels) or new_levels == self.levels:
+            Player.ui_player.play_sound("Alerts/Deny")
+            return
+
+        self.levels = new_levels
+        self.segment_changed.emit()
+        self.update()
+
+        tone = 1.15 if delta_y < 0 else (0.85 if delta_y > 0 else (1.05 if delta_x > 0 else 0.95))
+        pan  = 0.35 if delta_x > 0 else (-0.35 if delta_x < 0 else 0.0)
+
+        Player.ui_player.play_sound(
+            name  = "Alerts/Clicks/Toggle3",
+            speed = tone,
+            pan   = pan
+        )
+        
+        Haptics.ui_haptics.step()
+
+    def sample_matrix_level(
+            self,
+            source: dict[tuple[int, int], float],
+            row:    float,
+            column: float
+        ) -> float:
+
+        row_floor       = math.floor(row)
+        column_floor    = math.floor(column)
+        row_fraction    = row - row_floor
+        column_fraction = column - column_floor
+
+        return sum(
+            source.get((sample_row, sample_column), 0.0) * row_weight * column_weight
+
+            for sample_row, row_weight in (
+                (row_floor, 1.0 - row_fraction),
+                (row_floor + 1, row_fraction)
+            )
+
+            for sample_column, column_weight in (
+                (column_floor, 1.0 - column_fraction),
+                (column_floor + 1, column_fraction)
+            )
+        )
+
+    def scale_segments(self, direction: int) -> None:
+        if direction not in (-1, 1):
+            return
+
+        led_positions, _ = self.build_matrix_grid_map()
+        source           = {}
+        active_positions = []
+
+        for led_index, level in enumerate(self.levels):
+            position = led_positions[led_index]
+
+            if position is None:
+                continue
+
+            clamped          = max(0.0, min(1.0, float(level)))
+            source[position] = clamped
+
+            if clamped > 0.0:
+                active_positions.append(position)
+
+        if not active_positions:
+            return
+
+        min_row       = min(row for row, _ in active_positions)
+        max_row       = max(row for row, _ in active_positions)
+        min_column    = min(column for _, column in active_positions)
+        max_column    = max(column for _, column in active_positions)
+        center_row    = (min_row + max_row) / 2.0
+        center_column = (min_column + max_column) / 2.0
+        scale         = 1.15 ** direction
+        new_levels    = [0.0] * self.total_leds
+
+        for led_index, position in enumerate(led_positions):
+            if position is None:
+                continue
+
+            source_row    = center_row    + (position[0] - center_row)    / scale
+            source_column = center_column + (position[1] - center_column) / scale
+            sampled       = self.sample_matrix_level(source, source_row, source_column)
+
+            if sampled > 0.02:
+                new_levels[led_index] = round(min(1.0, sampled), 3)
+
+        if not any(level > 0.0 for level in new_levels) or new_levels == self.levels:
+            Player.ui_player.play_sound("Alerts/Deny")
+            return
+
+        self.levels = new_levels
+        self.segment_changed.emit()
+        self.update()
+
+        Player.ui_player.play_sound("Alerts/Clicks/Toggle1", speed = 1.1 if direction > 0 else 0.9)
+        Haptics.ui_haptics.step()

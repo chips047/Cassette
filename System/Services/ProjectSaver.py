@@ -49,7 +49,6 @@ def is_valid_opus_file(file_path: str) -> bool:
     except Exception:
         return False
 
-
 def get_audio_duration_ms(file_path: str) -> int:
     command = [
         Constants.FFPROBE_PATH,
@@ -151,6 +150,7 @@ class SyncedDict(dict):
 
         if not effect or effect["name"] == "None":
             self.composition.cached_effects.pop(glyph_id, None)
+            self.composition.effect_event_starts.pop(glyph_id, None)
 
         else:
             self.composition.cached_effects[glyph_id] = GlyphEffects.effect_to_glyph(
@@ -158,6 +158,8 @@ class SyncedDict(dict):
                 self.composition.bpm,
                 self.composition.model
             )
+            
+            self.composition.effect_event_starts[glyph_id] = int(glyph_data["start"])
 
         if "video" not in glyph_data:
             self.composition.cached_video_effects.pop(glyph_id, None)
@@ -195,6 +197,7 @@ class SyncedDict(dict):
                     event["start"] + event["duration"] + timeline_offset_ms,
                     glyph_end_ms
                 )
+
                 event_start_ms = max(event_start_ms, int(glyph_data["start"]))
 
                 if event_end_ms <= event_start_ms:
@@ -233,7 +236,6 @@ class SyncedDict(dict):
 
         if not track_data:
             self.glyph_id_to_track.pop(glyph_id, None)
-
             return
 
         track_data.pop(glyph_id, None)
@@ -285,6 +287,7 @@ class SyncedDict(dict):
 
         self.sync_item_logic(key, value)
         self.finalize_sync()
+
         self.needs_sync = False
 
     def __delitem__(self, key: int) -> None:
@@ -292,6 +295,7 @@ class SyncedDict(dict):
             return
 
         self.composition.cached_effects.pop(key, None)
+        self.composition.effect_event_starts.pop(key, None)
         self.composition.cached_video_effects.pop(key, None)
         self.composition.video_event_starts.pop(key, None)
         self.composition.video_expansion_starts.pop(key, None)
@@ -330,6 +334,7 @@ class SyncedDict(dict):
 
         self.mark_dirty(0)
         self.finalize_sync()
+
         self.needs_sync = False
 
     def delete_keys(self, keys: list[int]) -> None:
@@ -338,6 +343,7 @@ class SyncedDict(dict):
                 continue
 
             self.composition.cached_effects.pop(key, None)
+            self.composition.effect_event_starts.pop(key, None)
             self.composition.cached_video_effects.pop(key, None)
             self.composition.video_event_starts.pop(key, None)
             self.composition.video_expansion_starts.pop(key, None)
@@ -365,31 +371,32 @@ class BaseComposition(QObject):
 
         super().__init__()
 
-        self.id    = identifier if identifier is not None else random.randint(10000000, 99999999)
-        self.model = settings.get("model")
+        self.id                          = identifier if identifier is not None else random.randint(10000000, 99999999)
+        self.model                       = settings.get("model")
 
-        self.audio_settings    = settings.get("audio", {})
-        self.bpm               = self.audio_settings.get("bpm")
-        self.start_ms          = self.audio_settings.get("start_ms")
-        self.end_ms            = self.audio_settings.get("end_ms")
-        self.fade_in_duration  = self.audio_settings.get("fade_in", 0)
-        self.fade_out_duration = self.audio_settings.get("fade_out", 0)
-        self.fade_in_type      = self.audio_settings.get("fade_in_type", "fade")
-        self.fade_out_type     = self.audio_settings.get("fade_out_type", "fade")
-        self.beats             = self.audio_settings.get("beats", [])
+        self.audio_settings              = settings.get("audio", {})
+        self.bpm                         = self.audio_settings.get("bpm")
+        self.start_ms                    = self.audio_settings.get("start_ms")
+        self.end_ms                      = self.audio_settings.get("end_ms")
+        self.fade_in_duration            = self.audio_settings.get("fade_in", 0)
+        self.fade_out_duration           = self.audio_settings.get("fade_out", 0)
+        self.fade_in_type                = self.audio_settings.get("fade_in_type", "fade")
+        self.fade_out_type               = self.audio_settings.get("fade_out_type", "fade")
+        self.beats                       = self.audio_settings.get("beats", [])
 
-        raw_glyphs  = settings.get("glyphs", {})
-        self.glyphs = {int(key): value for key, value in raw_glyphs.items()} if isinstance(raw_glyphs, dict) else {}
+        raw_glyphs                       = settings.get("glyphs", {})
+        self.glyphs                      = {int(key): value for key, value in raw_glyphs.items()} if isinstance(raw_glyphs, dict) else {}
 
         self.cached_effects              = {}
+        self.effect_event_starts         = {}
         self.cached_video_effects        = {}
         self.video_event_starts          = {}
         self.video_expansion_workers     = set()
         self.video_expansion_generations = {}
         self.video_expansion_starts      = {}
 
-        self.cropped_song_path = Utils.get_user_path(f"{self.id}/cropped_song.ogg", "Cassette/Songs")
-        self.full_song_path    = Utils.get_user_path(f"{self.id}/full_song.ogg", "Cassette/Songs")
+        self.cropped_song_path           = Utils.get_user_path(f"{self.id}/cropped_song.ogg", "Cassette/Songs")
+        self.full_song_path              = Utils.get_user_path(f"{self.id}/full_song.ogg", "Cassette/Songs")
 
     def ensure_full_song_is_opus(self) -> None:
         if not os.path.exists(self.full_song_path):
@@ -523,14 +530,26 @@ class BaseComposition(QObject):
 
         if fade_in_type == "fade" and fade_in > 0:
             fade_in_samples                  = min(total_samples, int(sample_rate * (fade_in / 1000.0)))
-            ramp                             = numpy.linspace(0.0, 1.0, fade_in_samples, dtype = numpy.float32)[:, None]
+            ramp                             = numpy.linspace(
+                0.0,
+                1.0,
+                fade_in_samples,
+                dtype = numpy.float32
+            )[:, None]
+
             processed_data[:fade_in_samples] *= ramp
 
         elif fade_in_type == "filter" and fade_in > 0:
             fade_in_samples = min(total_samples, int(sample_rate * (fade_in / 1000.0)))
-            progress        = numpy.linspace(0.0, 1.0, fade_in_samples, dtype = numpy.float32)
-            cutoff          = 300.0 + 11700.0 * (progress ** 2)
-            alpha           = numpy.clip(2.0 * numpy.pi * cutoff / sample_rate, 0.001, 0.999).astype(numpy.float32)
+            progress        = numpy.linspace(
+                0.0,
+                1.0,
+                fade_in_samples,
+                dtype = numpy.float32
+            )
+
+            cutoff = 300.0 + 11700.0 * (progress ** 2)
+            alpha  = numpy.clip(2.0 * numpy.pi * cutoff / sample_rate, 0.001, 0.999).astype(numpy.float32)
 
             for channel in range(processed_data.shape[1]):
                 filtered_sample = 0.0
@@ -541,15 +560,27 @@ class BaseComposition(QObject):
 
         if fade_out_type == "fade" and fade_out > 0:
             fade_out_samples                  = min(total_samples, int(sample_rate * (fade_out / 1000.0)))
-            ramp                              = numpy.linspace(1.0, 0.0, fade_out_samples, dtype = numpy.float32)[:, None]
+            ramp                              = numpy.linspace(
+                1.0,
+                0.0,
+                fade_out_samples,
+                dtype = numpy.float32
+            )[:, None]
+
             processed_data[-fade_out_samples:] *= ramp
 
         elif fade_out_type == "filter" and fade_out > 0:
             fade_out_samples = min(total_samples, int(sample_rate * (fade_out / 1000.0)))
-            progress         = numpy.linspace(1.0, 0.0, fade_out_samples, dtype = numpy.float32)
-            cutoff           = 300.0 + 11700.0 * (progress ** 2)
-            alpha            = numpy.clip(2.0 * numpy.pi * cutoff / sample_rate, 0.001, 0.999).astype(numpy.float32)
-            start_index      = total_samples - fade_out_samples
+            progress         = numpy.linspace(
+                1.0,
+                0.0,
+                fade_out_samples,
+                dtype = numpy.float32
+            )
+
+            cutoff      = 300.0 + 11700.0 * (progress ** 2)
+            alpha       = numpy.clip(2.0 * numpy.pi * cutoff / sample_rate, 0.001, 0.999).astype(numpy.float32)
+            start_index = total_samples - fade_out_samples
 
             for channel in range(processed_data.shape[1]):
                 filtered_sample = float(processed_data[start_index, channel])
@@ -707,12 +738,10 @@ class BaseComposition(QObject):
                     self.cached_video_effects[glyph_id] = video_events
 
                 singles.extend(copy.deepcopy(video_events))
-
                 continue
 
             if "effect" in glyph:
                 effects.append(copy.deepcopy(glyph))
-
                 continue
 
             singles.append(copy.deepcopy(glyph))
@@ -750,6 +779,17 @@ class BaseComposition(QObject):
 
         return os.path.join(self.media_directory_path, f"{uuid.uuid4().hex}.bin")
 
+    def new_image_asset_path(self) -> str:
+        os.makedirs(self.media_directory_path, exist_ok = True)
+
+        return os.path.join(self.media_directory_path, f"{uuid.uuid4().hex}.png")
+
+    def resolve_media_asset_path(self, file_name: str | None) -> str | None:
+        if not file_name or os.path.basename(file_name) != file_name:
+            return None
+
+        return os.path.join(self.media_directory_path, file_name)
+
     def resolve_video_asset_path(self, glyph: dict) -> str | None:
         video_data  = glyph.get("video", {})
         frames_file = video_data.get("frames_file")
@@ -776,7 +816,7 @@ class BaseComposition(QObject):
         if not asset_path or not os.path.isfile(asset_path):
             raise FileNotFoundError(f"Video asset for glyph {glyph_id} is missing.")
 
-        generation                                  = self.video_expansion_generations.get(glyph_id, 0) + 1
+        generation                                 = self.video_expansion_generations.get(glyph_id, 0) + 1
         self.video_expansion_generations[glyph_id] = generation
         self.video_expansion_starts[glyph_id]      = int(glyph_data["start"])
 
@@ -791,14 +831,18 @@ class BaseComposition(QObject):
             self.model,
             asset_path
         )
+
         worker.video_ready.connect(self.on_saved_video_expanded)
         worker.failed.connect(
             lambda identifier, version, message:
             logger.error(f"Couldn't prepare video glyph {identifier}: {message}")
         )
+        
         worker.finished.connect(lambda task = worker: self.video_expansion_workers.discard(task))
         worker.finished.connect(worker.deleteLater)
+        
         self.video_expansion_workers.add(worker)
+        
         worker.start()
 
     @pyqtSlot(int, int, list)
@@ -822,7 +866,9 @@ class BaseComposition(QObject):
             glyph_id,
             int(self.glyphs[glyph_id]["start"])
         )
+        
         self.glyphs.sync_item_logic(glyph_id, self.glyphs[glyph_id])
+        
         self.syncer.full_load(self.glyphs)
 
     def export(
@@ -953,12 +999,13 @@ class Composition(BaseComposition):
         self.syncer = RealTimeVisualizer.rt_visualizer
 
         path = Utils.get_resource_path("version")
+        
         with open(path, "r", encoding = "utf-8") as file_handle:
             self.version = file_handle.read()
 
         self.song_path      = audiofile_path
-        self.brightness     = Constants.DEFAULT_BRIGHTNESS
-        self.duration_ms    = Constants.DEFAULT_DURATION
+        self.brightness     = int(Constants.current_settings.get("default_glyph_brightness", Constants.DEFAULT_BRIGHTNESS))
+        self.duration_ms    = int(Constants.current_settings.get("default_glyph_duration_ms", Constants.DEFAULT_DURATION))
         self.track_number   = Constants.DEVICES[self.model].base_tracks
         self.track_names    = Constants.DEVICES[self.model].track_names
         self.save_version   = settings.get("version", self.version)
@@ -1137,6 +1184,7 @@ class Composition(BaseComposition):
     def flush_save_to_disk(self) -> None:
         save_path = Utils.get_user_path(f"{self.id}/Save.json", "Cassette/Songs")
         os.makedirs(Utils.get_user_path(str(self.id), "Cassette/Songs"), exist_ok = True)
+        
         persisted_glyphs = {
             glyph_id: copy.deepcopy(glyph)
             for glyph_id, glyph in self.glyphs.items()
@@ -1175,7 +1223,12 @@ class Composition(BaseComposition):
 
         try:
             with open(save_path, "w", encoding = "utf-8") as file_handle:
-                json.dump(data, file_handle, ensure_ascii = False, indent = 4)
+                json.dump(
+                    data,
+                    file_handle,
+                    ensure_ascii = False,
+                    indent       = 4
+                )
 
         except Exception as error:
             logger.error(f"Save file writing failed: {error}")
@@ -1240,7 +1293,6 @@ class Composition(BaseComposition):
 
             if absolute_start < start_ms or absolute_end > end_ms:
                 removed_keys.append(glyph_id)
-
                 continue
 
             new_glyph          = copy.deepcopy(glyph)

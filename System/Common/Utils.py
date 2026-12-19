@@ -8,6 +8,7 @@ import time
 import numpy
 import psutil
 import random
+import difflib
 import datetime
 import platform
 import subprocess
@@ -47,14 +48,10 @@ def get_fox_image() -> str | None:
     except Exception:
         return None
 
-def gaussian_filter1d_np(
-        data:  numpy.ndarray,
-        sigma: float
-    ) -> numpy.ndarray:
-
-    radius = int(3 * sigma)
-    grid   = numpy.arange(-radius, radius + 1)
-    kernel = numpy.exp(-(grid ** 2) / (2 * (sigma ** 2)))
+def gaussian_filter1d_np(data: numpy.ndarray, sigma: float) -> numpy.ndarray:
+    radius  = int(3 * sigma)
+    grid    = numpy.arange(-radius, radius + 1)
+    kernel  = numpy.exp(-(grid ** 2) / (2 * (sigma ** 2)))
 
     kernel /= kernel.sum()
 
@@ -67,11 +64,7 @@ def get_processes() -> list[str]:
     except (psutil.NoSuchProcess, psutil.AccessDenied):
         return []
 
-def is_text_in_list(
-        text:  str,
-        items: list[str] | None
-    ) -> bool:
-
+def is_text_in_list(text: str, items: list[str] | None) -> bool:
     if not items:
         return False
 
@@ -120,7 +113,8 @@ def get_time_string() -> str:
             [
                 "Sleep tight.",
                 "Sweet dreams.",
-                "Nighty night."
+                "Nighty night.",
+                "You look tired."
             ]
         )
 
@@ -129,7 +123,8 @@ def get_time_string() -> str:
             [
                 "Good morning.",
                 "Rise and shine.",
-                "You should get a coffee."
+                "You should get a coffee.",
+                "It's so bright outside."
             ]
         )
 
@@ -138,11 +133,12 @@ def get_time_string() -> str:
             [
                 "Good afternoon.",
                 "A great day.",
-                "Music time."
+                "Music time.",
+                "You opened me!"
             ]
         )
 
-    return "Hello."
+    return "Hello. What the fuck."
 
 def get_time_of_day() -> str:
     hour = datetime.datetime.now().hour
@@ -164,7 +160,13 @@ def get_ee_string() -> str:
             "Turn it up to eleven.",
             "Video killed the radio star.",
             "May the Music be with you.",
-            "Cat."
+            "Cat.",
+            "Dog.",
+            "Cus' i liek train s.,",
+            "***/Weakling~/***",
+            "KITTTTYYYYOH",
+            "Here I am. In the Quit dialog I treat you like shit. But here, I am so kind.",
+            "You opened me for {rickroll}th time."
         ]
     )
 
@@ -240,11 +242,7 @@ def open_file(path: str) -> None:
     else:
         subprocess.run(["xdg-open", path])
 
-def get_user_path(
-        relative_path: str,
-        folder:        str
-    ) -> str:
-
+def get_user_path(relative_path: str, folder: str) -> str:
     normalized_parts = os.path.normpath(relative_path).split(os.sep)
     full_path        = os.path.join(os.path.expanduser("~"), folder, *normalized_parts)
 
@@ -268,11 +266,7 @@ class StreamToLogger:
     def flush(self) -> None:
         pass
 
-def setup_exe_logging(
-        folder_name: str = "Logs",
-        file_name:   str = "app.log"
-    ) -> str:
-
+def setup_exe_logging(folder_name: str = "Logs", file_name: str = "app.log") -> str:
     if getattr(sys, "frozen", False):
         base_directory = os.path.dirname(sys.executable)
 
@@ -317,13 +311,10 @@ def setup_exe_logging(
 # Value Conversion
 
 def auto_cast(value: object) -> object:
-    if value is None:
-        return None
-
-    if isinstance(value, (bool, int, float)):
+    if not isinstance(value, str):
         return value
 
-    text_value = str(value).strip()
+    text_value = value.strip()
     low_value  = text_value.lower()
 
     if low_value in {"true", "yes"}:
@@ -334,13 +325,13 @@ def auto_cast(value: object) -> object:
 
     try:
         return int(text_value)
-
+    
     except ValueError:
         pass
 
     try:
         return float(text_value)
-
+    
     except ValueError:
         pass
 
@@ -361,8 +352,8 @@ class SettingsController(QObject):
 
         super().__init__(parent)
 
-        self.data:     dict[str, object] = {}
-        self.instance: QSettings         = QSettings(organization, application)
+        self.data     = {}
+        self.instance = QSettings(organization, application)
 
         self.load()
 
@@ -447,22 +438,26 @@ def parse_svg_path_data(path_string: str) -> QPainterPath:
             current_x = float(tokens[index])
             current_y = float(tokens[index + 1])
             path.moveTo(current_x, current_y)
+
             index += 2
 
         elif command == "L":
             current_x = float(tokens[index])
             current_y = float(tokens[index + 1])
             path.lineTo(current_x, current_y)
+
             index += 2
 
         elif command == "H":
             current_x = float(tokens[index])
             path.lineTo(current_x, current_y)
+
             index += 1
 
         elif command == "V":
             current_y = float(tokens[index])
             path.lineTo(current_x, current_y)
+
             index += 1
 
         elif command == "C":
@@ -472,7 +467,16 @@ def parse_svg_path_data(path_string: str) -> QPainterPath:
             control_two_y = float(tokens[index + 3])
             current_x     = float(tokens[index + 4])
             current_y     = float(tokens[index + 5])
-            path.cubicTo(control_one_x, control_one_y, control_two_x, control_two_y, current_x, current_y)
+
+            path.cubicTo(
+                control_one_x,
+                control_one_y,
+                control_two_x,
+                control_two_y,
+                current_x,
+                current_y
+            )
+
             index += 6
 
         elif command in {"Z", "z"}:
@@ -543,8 +547,8 @@ class UpdateChecker(QObject):
     resource_loaded = pyqtSignal(str, object)
     error_occurred  = pyqtSignal(str)
 
-    DEFAULT_RESOURCES: dict[str, tuple[str, bool]] = {
-        "release": ("https://api.github.com/repos/chips047/Cassette/releases", True),
+    DEFAULT_RESOURCES = {
+        "release": ("https://api.github.com/repos/chips047/Cassette/releases",                          True),
         "songs":   ("https://raw.githubusercontent.com/chips047/Cassette/main/System/Assets/Songs.txt", False),
         "about":   ("https://raw.githubusercontent.com/chips047/Cassette/main/System/Assets/About.txt", False)
     }
@@ -635,11 +639,7 @@ def check_dynamic_library(module: object) -> None:
     else:
         logger.error(f"{module.__name__} module doesn't use dynamic library and will be slow")
 
-def is_newer_version(
-        remote_version: str,
-        local_version:  str
-    ) -> bool:
-
+def is_newer_version(remote_version: str, local_version: str) -> bool:
     clean_remote = remote_version.strip().lstrip("vV")
     clean_local  = local_version.strip().lstrip("vV")
 
@@ -651,11 +651,7 @@ def is_newer_version(
 
     return clean_remote != clean_local
 
-def values_match(
-        first:  object,
-        second: object
-    ) -> bool:
-
+def values_match(first: object, second: object) -> bool:
     if first == second:
         return True
 
@@ -670,3 +666,50 @@ def values_match(
         pass
 
     return str(first).strip().lower() == str(second).strip().lower()
+
+# Search Calculation
+
+def normalize_text(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+def get_search_score(
+        search_query:       str,
+        project_identifier: str,
+        title:              str,
+        artist:             str,
+        model:              str
+    ) -> float:
+
+    normalized_query = normalize_text(search_query)
+
+    if not normalized_query:
+        return 1.0
+
+    normalized_title      = normalize_text(title)
+    normalized_artist     = normalize_text(artist)
+    normalized_model      = normalize_text(model)
+    normalized_identifier = normalize_text(project_identifier)
+
+    tokens = normalized_query.split()
+
+    if normalized_query in normalized_title:
+        return 1.0 + (len(normalized_query) / max(len(normalized_title), 1))
+
+    all_fields = f"{normalized_title} {normalized_artist} {normalized_model} {normalized_identifier}"
+
+    if all(token in all_fields for token in tokens):
+        title_hits = sum(1 for token in tokens if token in normalized_title)
+
+        return 0.8 + (0.2 * title_hits / len(tokens))
+
+    title_ratio = difflib.SequenceMatcher(None, normalized_query, normalized_title).ratio()
+
+    if title_ratio > 0.6:
+        return title_ratio
+
+    other_fields = f"{normalized_artist} {normalized_identifier} {normalized_model}"
+
+    if normalized_query in other_fields:
+        return 0.5
+
+    return 0.0

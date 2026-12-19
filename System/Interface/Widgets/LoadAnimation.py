@@ -28,9 +28,6 @@ from PyQt6.QtWidgets import (
     QSizePolicy
 )
 
-from System.Common import Constants
-
-from System.Interface import Timing
 from System.Interface.Animation import (
     Lifecycle,
     LoomEngine
@@ -71,28 +68,38 @@ class HeartbeatSynthesizer:
     @staticmethod
     def evaluate_normalized_sample(phase: float) -> float:
         p_wave = PulseShapeConfiguration.P_WAVE_AMPLITUDE * math.exp(
-            -((phase - PulseShapeConfiguration.P_WAVE_CENTER) ** 2) /
-             (2.0 * (PulseShapeConfiguration.P_WAVE_WIDTH ** 2))
+            -(
+                (phase - PulseShapeConfiguration.P_WAVE_CENTER) ** 2) /
+                (2.0 * (PulseShapeConfiguration.P_WAVE_WIDTH    ** 2)
+            )
         )
 
         q_wave = PulseShapeConfiguration.Q_WAVE_AMPLITUDE * math.exp(
-            -((phase - PulseShapeConfiguration.Q_WAVE_CENTER) ** 2) /
-             (2.0 * (PulseShapeConfiguration.Q_WAVE_WIDTH ** 2))
+            -(
+                (phase - PulseShapeConfiguration.Q_WAVE_CENTER) ** 2) /
+                (2.0 * (PulseShapeConfiguration.Q_WAVE_WIDTH    ** 2)
+            )
         )
 
         r_peak = PulseShapeConfiguration.R_PEAK_AMPLITUDE * math.exp(
-            -((phase - PulseShapeConfiguration.R_PEAK_CENTER) ** 2) /
-             (2.0 * (PulseShapeConfiguration.R_PEAK_WIDTH ** 2))
+            -(
+                (phase - PulseShapeConfiguration.R_PEAK_CENTER) ** 2) /
+                (2.0 * (PulseShapeConfiguration.R_PEAK_WIDTH    ** 2)
+            )
         )
 
         s_wave = PulseShapeConfiguration.S_WAVE_AMPLITUDE * math.exp(
-            -((phase - PulseShapeConfiguration.S_WAVE_CENTER) ** 2) /
-             (2.0 * (PulseShapeConfiguration.S_WAVE_WIDTH ** 2))
+            -(
+                (phase - PulseShapeConfiguration.S_WAVE_CENTER) ** 2) /
+                (2.0 * (PulseShapeConfiguration.S_WAVE_WIDTH    ** 2)
+            )
         )
 
         t_wave = PulseShapeConfiguration.T_WAVE_AMPLITUDE * math.exp(
-            -((phase - PulseShapeConfiguration.T_WAVE_CENTER) ** 2) /
-             (2.0 * (PulseShapeConfiguration.T_WAVE_WIDTH ** 2))
+            -(
+                (phase - PulseShapeConfiguration.T_WAVE_CENTER) ** 2) /
+                (2.0 * (PulseShapeConfiguration.T_WAVE_WIDTH    ** 2)
+            )
         )
 
         return p_wave + q_wave + r_peak + s_wave + t_wave
@@ -123,9 +130,9 @@ class WavePathAssembler:
             sine_phase:          float
         ) -> float:
 
-        sample_count = len(samples)
-        pulse_sample = samples[pixel_index] if pixel_index < sample_count else 0.0
-        pulse_offset = pulse_sample * flatten_ratio
+        sample_count  = len(samples)
+        pulse_sample  = samples[pixel_index] if pixel_index < sample_count else 0.0
+        pulse_offset  = pulse_sample * flatten_ratio
 
         spatial_angle = (pixel_index / wavelength_px) * 2.0 * math.pi - sine_phase
         sine_offset   = math.sin(spatial_angle) * effective_amplitude * flatten_ratio
@@ -194,10 +201,9 @@ class WavePathAssembler:
         if start_index > end_index:
             return
 
-        contour_size = len(contour_amplitudes)
-
-        top_points:    list[tuple[float, float]] = []
-        bottom_points: list[tuple[float, float]] = []
+        contour_size  = len(contour_amplitudes)
+        top_points    = []
+        bottom_points = []
 
         for pixel_index in range(start_index, end_index + 1):
             base_wave_offset = WavePathAssembler.calculate_blended_offset(
@@ -239,20 +245,20 @@ class PulseStatusWidget(Lifecycle.LoomAnimationMixin, QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
 
-        self.wave_mode                = WaveMode.PULSE
-        self.cardiac_arrest_active    = False
-        self.sweep_position           = 0.0
-        self.sweep_speed_px           = 220.0
-        self.erase_gap_px             = 30.0
-        self.wavelength_px            = 130.0
-        self.sine_phase               = 0.0
-        self.cardiac_phase            = 0.0
-        self.buffer_values            = []
-        self.line_thickness_px        = 2.0
-        self.last_update_time_sec     = time.perf_counter()
-        self.manual_beat_mode         = False
-        self.manual_beat_active       = False
-        self.simulation_connected     = False
+        self.wave_mode                  = WaveMode.PULSE
+        self.cardiac_arrest_active      = False
+        self.sweep_position             = 0.0
+        self.sweep_speed_px             = 220.0
+        self.erase_gap_px               = 30.0
+        self.wavelength_px              = 130.0
+        self.sine_phase                 = 0.0
+        self.cardiac_phase              = 0.0
+        self.buffer_values              = []
+        self.line_thickness_px          = 2.0
+        self.last_update_time_sec       = time.perf_counter()
+        self.manual_beat_mode           = False
+        self.manual_beat_active         = False
+        self.simulation_connected       = False
 
         self.target_contour             = numpy.empty(0, dtype = numpy.float32)
         self.cached_resampled_contour   = None
@@ -278,7 +284,12 @@ class PulseStatusWidget(Lifecycle.LoomAnimationMixin, QWidget):
         self.color_handle = LoomEngine.ui_engine.bind(
             owner      = self,
             name       = "line_color",
-            base_value = QColor(255, 255, 255, 255),
+            base_value = QColor(
+                255,
+                255,
+                255,
+                255
+            ),
             mix_mode   = LoomEngine.MixMode.REPLACE,
             on_change  = self.on_property_update
         )
@@ -834,7 +845,12 @@ class PulseStatusWidget(Lifecycle.LoomAnimationMixin, QWidget):
             easing_function: object = LoomEngine.Easing.smooth
         ) -> None:
 
-        target_color = QColor(255, 48, 48, 255)
+        target_color = QColor(
+            255,
+            48,
+            48,
+            255
+        )
 
         if duration_ms <= 0:
             self.color_handle.set_base(target_color)
@@ -854,7 +870,12 @@ class PulseStatusWidget(Lifecycle.LoomAnimationMixin, QWidget):
             easing_function: object = LoomEngine.Easing.smooth
         ) -> None:
 
-        target_color = QColor(255, 255, 255, 255)
+        target_color = QColor(
+            255,
+            255,
+            255,
+            255
+        )
 
         if duration_ms <= 0:
             self.color_handle.set_base(target_color)

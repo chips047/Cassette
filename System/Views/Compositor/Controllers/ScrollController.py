@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import time
 
-from PyQt6.QtGui import QWheelEvent
+from PyQt6.QtGui     import QWheelEvent
+from PyQt6.QtWidgets import QApplication
 
 from PyQt6.QtCore import (
     Qt,
@@ -16,8 +17,9 @@ from System.Services import (
     Haptics
 )
 
-from System.Common import Constants
 from System.Interface import Timing
+from System.Common    import Constants
+
 from System.Interface.Animation import LoomEngine
 
 # Scroll Controller
@@ -32,8 +34,9 @@ class ScrollController(QObject):
     horizontal_scroll_requested    = pyqtSignal(int)
     playhead_position_px_requested = pyqtSignal(float, bool)
 
-    vertical_sensitivity_ratio     = 0.35
-    relevant_settings              = {
+    vertical_sensitivity_ratio = 0.35
+
+    relevant_settings = {
         "zoom_step_percent",
         "scroll_acceleration_percent",
         "trackpad_scroll_mode",
@@ -53,46 +56,58 @@ class ScrollController(QObject):
         self.scroll_inertia               = True
         self.inertia_decay                = 0.9
 
-        self.horizontal_velocity        = 0.0
-        self.horizontal_target_velocity = 0.0
-        self.horizontal_remainder       = 0.0
-        self.vertical_velocity          = 0.0
-        self.vertical_target_velocity   = 0.0
-        self.vertical_remainder         = 0.0
+        self.horizontal_velocity          = 0.0
+        self.horizontal_target_velocity   = 0.0
+        self.horizontal_remainder         = 0.0
+        self.vertical_velocity            = 0.0
+        self.vertical_target_velocity     = 0.0
+        self.vertical_remainder           = 0.0
 
-        self.scroll_blocked         = False
-        self.scale_animation_active = False
+        self.scroll_blocked               = False
+        self.scale_animation_active       = False
 
-        self.drag_damping            = 0.90
-        self.drag_max_speed          = 30.0
-        self.drag_scroll_margin      = 100
-        self.drag_acceleration_curve = 2.0
-        self.drag_velocity           = 0.0
-        self.drag_position           = 0.0
-        self.drag_is_active          = False
-        self.is_scrub_drag           = False
-        self.rewind_sound            = None
+        self.drag_damping                 = 0.90
+        self.drag_max_speed               = 30.0
+        self.drag_scroll_margin           = 100
+        self.drag_acceleration_curve      = 2.0
+        self.drag_shift_max_multiplier    = 3.0
+        self.drag_shift_ramp_sec          = 1.0
+        self.drag_boost_progress          = 0.0
+        self.base_drag_velocity           = 0.0
+        self.drag_velocity                = 0.0
+        self.drag_position                = 0.0
+        self.drag_is_active               = False
+        self.is_scrub_drag                = False
+        self.rewind_sound                 = None
+        self.last_rewind_sound_speed      = 0.0
 
-        self.edge_hit_times          = []
-        self.last_limit_side         = 0
+        self.edge_hit_times               = []
+        self.last_edge_hit_time           = 0.0
+        self.last_limit_side              = 0
+        self.bang_mode_active             = False
+        self.drag_has_scrolled            = False
+        self.wheel_has_scrolled           = False
 
-        self.edge_bump_offset = 0.0
-        self.edge_bump_side   = 0
-        self.edge_bump_alpha  = 0.0
+        self.edge_bump_offset             = 0.0
+        self.edge_bump_side               = 0
+        self.edge_bump_alpha              = 0.0
 
-        self.is_auto_scroll_active  = False
-        self.is_flying              = False
-        self.is_scrubbing           = False
-        self.flight_start_scroll_px = 0.0
+        self.is_auto_scroll_active        = False
+        self.is_flying                    = False
+        self.is_scrubbing                 = False
+        self.flight_start_scroll_px       = 0.0
 
-        self.current_scroll_x_px   = 0
-        self.maximum_scroll_x_px   = 0
-        self.minimum_scroll_x_px   = 0
-        self.current_playhead_x    = 0.0
-        self.target_playhead_x     = 0.0
-        self.viewport_width_px     = 1000.0
-        self.is_playback_active    = False
-        self.is_playback_scrubbing = False
+        self.current_scroll_x_px          = 0
+        self.maximum_scroll_x_px          = 0
+        self.minimum_scroll_x_px          = 0
+        self.current_scroll_y_px          = 0
+        self.maximum_scroll_y_px          = 0
+        self.minimum_scroll_y_px          = 0
+        self.current_playhead_x           = 0.0
+        self.target_playhead_x            = 0.0
+        self.viewport_width_px            = 1000.0
+        self.is_playback_active           = False
+        self.is_playback_scrubbing        = False
 
         self.tick_elapsed_timer = QElapsedTimer()
         self.tick_elapsed_timer.start()
@@ -106,6 +121,13 @@ class ScrollController(QObject):
 
         self.scrub_timer = Timing.Timer(
             callback    = self.on_scrub_completed,
+            single_shot = True,
+            parent      = self
+        )
+
+        self.bang_mode_timer = Timing.Timer(
+            interval    = 4000,
+            callback    = self.deactivate_bang_mode,
             single_shot = True,
             parent      = self
         )
@@ -132,6 +154,14 @@ class ScrollController(QObject):
             base_value = 0.0,
             mix_mode   = LoomEngine.MixMode.REPLACE,
             on_change  = self.on_scrub_camera_updated
+        )
+
+        self.vertical_camera_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "vertical_camera",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_vertical_camera_updated
         )
 
         self.edge_bump_handle = LoomEngine.ui_engine.bind(
@@ -187,6 +217,17 @@ class ScrollController(QObject):
         self.maximum_scroll_x_px = maximum_x
         self.viewport_width_px   = max(1.0, viewport_width)
 
+    def update_vertical_metrics(
+            self,
+            current_y: int,
+            minimum_y: int,
+            maximum_y: int
+        ) -> None:
+
+        self.current_scroll_y_px = current_y
+        self.minimum_scroll_y_px = minimum_y
+        self.maximum_scroll_y_px = maximum_y
+
     def set_playhead_state(
             self,
             current_px:   float,
@@ -199,6 +240,17 @@ class ScrollController(QObject):
         self.target_playhead_x     = target_px
         self.is_playback_active    = is_playing
         self.is_playback_scrubbing = is_scrubbing
+
+    def set_playhead_target_px(
+            self,
+            target_px: float,
+            animate:   bool = False
+        ) -> None:
+
+        self.target_playhead_x = target_px
+
+        if not animate:
+            self.current_playhead_x = target_px
 
     def set_scale_animation_active(self, is_active: bool) -> None:
         self.scale_animation_active = is_active
@@ -221,13 +273,16 @@ class ScrollController(QObject):
             self.stop_scrubbing()
 
         self.scrub_camera_handle.stop_targeting()
+        self.vertical_camera_handle.stop_targeting()
+
         self.inactivity_timer.start(3000)
+        
         self.user_scrolled.emit()
 
     def reset_tick_clock(self) -> None:
         self.tick_elapsed_timer.restart()
 
-    # Wheel & Gesture Processing
+    # Wheel And Gesture Processing
 
     def process_wheel_event(self, event: QWheelEvent) -> None:
         if self.scroll_blocked:
@@ -270,6 +325,7 @@ class ScrollController(QObject):
             self.scale_requested.emit(scale_delta, anchor_viewport_x)
 
             event.accept()
+
             return
 
         if event.phase() == Qt.ScrollPhase.ScrollMomentum and not self.scroll_inertia:
@@ -290,8 +346,10 @@ class ScrollController(QObject):
                 self.vertical_target_velocity += -vertical_delta * self.vertical_scroll_acceleration
                 magnitude                      = abs(vertical_delta)
 
+            self.user_scrolled.emit()
             self.content_scrolled.emit(magnitude)
             event.accept()
+
             return
 
         self.notify_user_scroll()
@@ -316,13 +374,27 @@ class ScrollController(QObject):
     # Edge Bumps
 
     def reset_edge_hit_state(self) -> None:
-        self.last_limit_side = 0
+        self.last_limit_side    = 0
+        self.last_edge_hit_time = 0.0
+        self.edge_hit_times.clear()
+
+    def activate_bang_mode(self) -> None:
+        self.bang_mode_active = True
+        self.bang_mode_timer.start(4000)
+
+    def deactivate_bang_mode(self) -> None:
+        self.bang_mode_active = False
 
     def trigger_edge_bump(self, limit_side: int) -> None:
         self.edge_bump_side = limit_side
 
         Haptics.ui_haptics.step()
-        Player.ui_player.play_sound("Alerts/Deny", setting_key = "other_glyph_sounds")
+
+        if self.bang_mode_active:
+            Player.ui_player.play_sound(".vault/NOK/Bang")
+
+        else:
+            Player.ui_player.play_sound("Alerts/Deny", setting_key = "other_glyph_sounds")
 
         self.edge_bump_handle.stop_targeting()
         self.edge_bump_handle.set_base(1.0)
@@ -349,20 +421,64 @@ class ScrollController(QObject):
             self.edge_bump_changed.emit(0.0, 0, 0.0)
 
     def register_edge_hit(self, limit_side: int) -> None:
-        if not self.drag_is_active or limit_side == 0 or limit_side == self.last_limit_side:
+        if limit_side == 0 or limit_side == self.last_limit_side:
             return
 
-        self.last_limit_side = limit_side
-        now                  = time.monotonic()
-        self.edge_hit_times  = [hit_time for hit_time in self.edge_hit_times if now - hit_time <= 2.0]
+        if self.maximum_scroll_x_px <= self.minimum_scroll_x_px:
+            return
+
+        now = time.monotonic()
+
+        if (now - self.last_edge_hit_time) < 0.25:
+            return
+
+        self.last_edge_hit_time = now
+        self.last_limit_side    = limit_side
+
+        if self.bang_mode_active:
+            self.bang_mode_timer.start(4000)
+            self.trigger_edge_bump(limit_side)
+            return
+
+        self.edge_hit_times = [hit_time for hit_time in self.edge_hit_times if now - hit_time <= 2.5]
         self.edge_hit_times.append(now)
+
+        if len(self.edge_hit_times) >= 5:
+            self.edge_hit_times.clear()
+            self.activate_bang_mode()
 
         self.trigger_edge_bump(limit_side)
 
-        if len(self.edge_hit_times) > 3:
-            Player.ui_player.play_sound(".vault/NOK/Bang")
-
     # Drag Auto-Scroll
+
+    def is_shift_modifier_held(self) -> bool:
+        return bool(QApplication.queryKeyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
+
+    def current_drag_boost_multiplier(self) -> float:
+        return 1.0 + (self.drag_shift_max_multiplier - 1.0) * self.drag_boost_progress
+
+    def advance_drag_boost(self, elapsed_sec: float) -> float:
+        shift_held = self.is_shift_modifier_held() if self.drag_is_active else False
+        step       = elapsed_sec / self.drag_shift_ramp_sec
+
+        if shift_held:
+            self.drag_boost_progress = min(1.0, self.drag_boost_progress + step)
+
+        else:
+            self.drag_boost_progress = max(0.0, self.drag_boost_progress - step)
+
+        return self.current_drag_boost_multiplier()
+
+    def calculate_drag_sound_speed(
+            self,
+            base_velocity:    float,
+            boost_multiplier: float
+        ) -> float:
+
+        base_speed  = min(max(abs(base_velocity / 14.0), 0.5), 1.7)
+        boost_scale = 1.0 + max(0.0, boost_multiplier - 1.0) * 0.4
+
+        return min(2.8, base_speed * boost_scale)
 
     def process_drag_position(self, view_x: float) -> None:
         self.is_scrub_drag = False
@@ -381,58 +497,71 @@ class ScrollController(QObject):
         target_velocity = 0.0
 
         if view_x < self.drag_scroll_margin:
-            ratio           = max(0.0, min(1.0, (self.drag_scroll_margin - view_x) / self.drag_scroll_margin))
-            target_velocity = -self.drag_max_speed * (ratio ** self.drag_acceleration_curve)
+            ratio               = max(0.0, min(1.0, (self.drag_scroll_margin - view_x) / self.drag_scroll_margin))
+            target_velocity     = -self.drag_max_speed * (ratio ** self.drag_acceleration_curve)
 
         elif view_x > self.viewport_width_px - self.drag_scroll_margin:
             distance_from_right = view_x - (self.viewport_width_px - self.drag_scroll_margin)
             ratio               = max(0.0, min(1.0, distance_from_right / self.drag_scroll_margin))
             target_velocity     = self.drag_max_speed * (ratio ** self.drag_acceleration_curve)
 
-        at_left_limit  = target_velocity < -0.1 and self.current_scroll_x_px <= self.minimum_scroll_x_px
-        at_right_limit = target_velocity > 0.1  and self.current_scroll_x_px >= self.maximum_scroll_x_px
+        at_left_limit  = target_velocity < -0.02 and self.current_scroll_x_px <= self.minimum_scroll_x_px
+        at_right_limit = target_velocity > 0.02  and self.current_scroll_x_px >= self.maximum_scroll_x_px
         is_at_limit    = at_left_limit or at_right_limit
 
         if is_at_limit:
-            self.register_edge_hit(-1 if at_left_limit else 1)
+            if self.drag_has_scrolled:
+                self.register_edge_hit(-1 if at_left_limit else 1)
+                self.drag_has_scrolled = False
 
-        elif (
-            target_velocity == 0.0                                                               or
-            (self.last_limit_side == -1 and self.current_scroll_x_px > self.minimum_scroll_x_px) or
-            (self.last_limit_side == 1  and self.current_scroll_x_px < self.maximum_scroll_x_px) or
-            (self.last_limit_side == -1 and target_velocity > 0.1)                               or
-            (self.last_limit_side == 1  and target_velocity < -0.1)
+            else:
+                self.last_limit_side = -1 if at_left_limit else 1
+
+        elif self.edge_bump_alpha <= 0.001 and (
+            (self.last_limit_side == -1 and (self.current_scroll_x_px > self.minimum_scroll_x_px + 20 or target_velocity > 0.02)) or
+            (self.last_limit_side == 1  and (self.current_scroll_x_px < self.maximum_scroll_x_px - 20 or target_velocity < -0.02))
         ):
             self.last_limit_side = 0
 
-        self.drag_velocity = 0.0 if is_at_limit else target_velocity
-        self.drag_position = float(self.current_scroll_x_px)
+        self.base_drag_velocity = 0.0 if is_at_limit else target_velocity
 
-        if abs(self.drag_velocity) > 0.1 and not is_at_limit:
-            sound_speed = min(max(abs(self.drag_velocity / 14.0), 0.5), 1.7)
+        if abs(self.base_drag_velocity) > 0.02 and not is_at_limit:
+            was_active          = self.drag_is_active
+            self.drag_is_active = True
 
-            if not self.drag_is_active:
+            if not was_active or abs(self.drag_position - float(self.current_scroll_x_px)) > 2.0:
+                self.drag_position = float(self.current_scroll_x_px)
+
+            boost_multiplier   = self.current_drag_boost_multiplier()
+            self.drag_velocity = self.base_drag_velocity * boost_multiplier
+            sound_speed        = self.calculate_drag_sound_speed(self.base_drag_velocity, boost_multiplier)
+
+            if not was_active:
                 Player.ui_player.play_sound("Controls/Rewind/Start", setting_key = "rewind_sounds")
 
                 self.rewind_sound = Player.ui_player.play_sound(
-                    "Controls/Rewind/Loop",
-                    True,
-                    sound_speed,
+                    name        = "Controls/Rewind/Loop",
+                    loop        = True,
+                    speed       = sound_speed,
                     setting_key = "rewind_sounds"
                 )
 
-                self.drag_is_active = True
+                self.last_rewind_sound_speed = sound_speed
 
-            elif self.rewind_sound:
+            elif self.rewind_sound and abs(sound_speed - self.last_rewind_sound_speed) > 0.005:
                 self.rewind_sound.set_speed(sound_speed)
+                self.last_rewind_sound_speed = sound_speed
 
             self.notify_user_scroll()
 
-        elif self.drag_is_active:
-            self.stop_drag(
-                silent            = is_at_limit,
-                preserve_velocity = not stop_without_inertia
-            )
+        else:
+            self.drag_velocity = 0.0
+
+            if self.drag_is_active:
+                self.stop_drag(
+                    silent            = is_at_limit,
+                    preserve_velocity = not stop_without_inertia
+                )
 
     def stop_drag(
             self,
@@ -440,13 +569,14 @@ class ScrollController(QObject):
             preserve_velocity: bool = True
         ) -> None:
 
-        self.drag_is_active = False
+        self.drag_is_active          = False
+        self.drag_has_scrolled       = False
+        self.base_drag_velocity      = 0.0
+        self.drag_boost_progress     = 0.0
+        self.last_rewind_sound_speed = 0.0
 
         if silent or not preserve_velocity:
             self.drag_velocity = 0.0
-
-        else:
-            self.last_limit_side = 0
 
         if not self.rewind_sound:
             return
@@ -465,10 +595,11 @@ class ScrollController(QObject):
 
     def tick(self) -> bool:
         elapsed_ms  = float(self.tick_elapsed_timer.restart())
+        elapsed_sec = min(0.05, max(0.001, elapsed_ms / 1000.0))
         frame_ratio = min(3.0, max(0.06, elapsed_ms / 16.0))
 
-        wheel_idle = self.tick_wheel(frame_ratio)
-        drag_idle  = self.tick_drag(frame_ratio)
+        wheel_idle  = self.tick_wheel(frame_ratio)
+        drag_idle   = self.tick_drag(frame_ratio, elapsed_sec)
 
         return wheel_idle and drag_idle
 
@@ -490,15 +621,55 @@ class ScrollController(QObject):
         horizontal_pixels         = int(horizontal_step)
         self.horizontal_remainder = horizontal_step - horizontal_pixels
 
-        vertical_step           = (self.vertical_velocity * frame_ratio) + self.vertical_remainder
-        vertical_pixels         = int(vertical_step)
-        self.vertical_remainder = vertical_step - vertical_pixels
+        vertical_step             = (self.vertical_velocity * frame_ratio) + self.vertical_remainder
+        vertical_pixels           = int(vertical_step)
+        self.vertical_remainder   = vertical_step - vertical_pixels
 
         if horizontal_pixels != 0:
+            previous_scroll_x = self.current_scroll_x_px
             self.horizontal_scroll_requested.emit(horizontal_pixels)
+
+            if self.current_scroll_x_px != previous_scroll_x:
+                self.wheel_has_scrolled = True
 
         if vertical_pixels != 0:
             self.vertical_scroll_requested.emit(vertical_pixels)
+
+        at_left_edge  = self.current_scroll_x_px <= self.minimum_scroll_x_px and self.horizontal_target_velocity < -1.0
+        at_right_edge = self.current_scroll_x_px >= self.maximum_scroll_x_px and self.horizontal_target_velocity > 1.0
+
+        if at_left_edge:
+            if self.wheel_has_scrolled:
+                self.register_edge_hit(-1)
+                self.wheel_has_scrolled = False
+
+            else:
+                self.last_limit_side = -1
+
+            self.horizontal_velocity        = 0.0
+            self.horizontal_target_velocity = 0.0
+            self.horizontal_remainder       = 0.0
+
+        elif at_right_edge:
+            if self.wheel_has_scrolled:
+                self.register_edge_hit(1)
+                self.wheel_has_scrolled = False
+
+            else:
+                self.last_limit_side = 1
+
+            self.horizontal_velocity        = 0.0
+            self.horizontal_target_velocity = 0.0
+            self.horizontal_remainder       = 0.0
+
+        elif self.edge_bump_alpha <= 0.001 and (
+            (self.last_limit_side == -1 and self.current_scroll_x_px > self.minimum_scroll_x_px + 20) or
+            (self.last_limit_side == 1  and self.current_scroll_x_px < self.maximum_scroll_x_px - 20)
+        ):
+            self.last_limit_side = 0
+
+        if abs(self.horizontal_target_velocity) < 0.5:
+            self.wheel_has_scrolled = False
 
         if self.scroll_inertia:
             effective_decay                  = self.inertia_decay ** frame_ratio
@@ -522,12 +693,30 @@ class ScrollController(QObject):
 
         return False
 
-    def tick_drag(self, frame_ratio: float) -> bool:
+    def tick_drag(
+            self,
+            frame_ratio: float,
+            elapsed_sec: float
+        ) -> bool:
+
         if not self.drag_is_active and abs(self.drag_velocity) < 0.1:
-            self.drag_velocity = 0.0
+            self.drag_velocity       = 0.0
+            self.drag_boost_progress = 0.0
+
             return True
 
         self.notify_user_scroll()
+
+        if self.drag_is_active:
+            boost_multiplier   = self.advance_drag_boost(elapsed_sec)
+            self.drag_velocity = self.base_drag_velocity * boost_multiplier
+
+            if self.rewind_sound:
+                sound_speed = self.calculate_drag_sound_speed(self.base_drag_velocity, boost_multiplier)
+
+                if abs(sound_speed - self.last_rewind_sound_speed) > 0.005:
+                    self.rewind_sound.set_speed(sound_speed)
+                    self.last_rewind_sound_speed = sound_speed
 
         drag_frame_ratio    = min(frame_ratio, 1.0) if self.is_scrub_drag else frame_ratio
         self.drag_position += self.drag_velocity * drag_frame_ratio
@@ -537,14 +726,21 @@ class ScrollController(QObject):
         delta_step = new_scroll - self.current_scroll_x_px
 
         if delta_step != 0:
+            self.drag_has_scrolled = True
             self.horizontal_scroll_requested.emit(delta_step)
 
         if self.drag_is_active:
-            at_left_limit  = self.drag_velocity < -0.1 and self.current_scroll_x_px <= self.minimum_scroll_x_px
-            at_right_limit = self.drag_velocity > 0.1  and self.current_scroll_x_px >= self.maximum_scroll_x_px
+            at_left_limit  = self.drag_velocity < -0.02 and self.current_scroll_x_px <= self.minimum_scroll_x_px
+            at_right_limit = self.drag_velocity > 0.02  and self.current_scroll_x_px >= self.maximum_scroll_x_px
 
             if at_left_limit or at_right_limit:
-                self.register_edge_hit(-1 if at_left_limit else 1)
+                if self.drag_has_scrolled:
+                    self.register_edge_hit(-1 if at_left_limit else 1)
+                    self.drag_has_scrolled = False
+
+                else:
+                    self.last_limit_side = -1 if at_left_limit else 1
+
                 self.stop_drag(silent = True)
                 return True
 
@@ -563,6 +759,7 @@ class ScrollController(QObject):
             return False
 
         self.drag_velocity = 0.0
+
         return True
 
     # Camera Flight
@@ -574,12 +771,12 @@ class ScrollController(QObject):
         self.is_flying              = True
         self.flight_start_scroll_px = float(self.current_scroll_x_px)
 
-        offset_ratio         = float(Constants.current_settings["playhead_position"])
-        target_visual_offset = self.viewport_width_px * offset_ratio
-        target_scroll_px     = self.current_playhead_x - target_visual_offset
+        offset_ratio                = float(Constants.current_settings["playhead_position"])
+        target_visual_offset        = self.viewport_width_px * offset_ratio
+        target_scroll_px            = self.current_playhead_x - target_visual_offset
 
-        distance_px = abs(target_scroll_px - self.flight_start_scroll_px)
-        duration_ms = int(min(650, max(350, distance_px / 3.0)))
+        distance_px                 = abs(target_scroll_px - self.flight_start_scroll_px)
+        duration_ms                 = int(min(650, max(350, distance_px / 3.0)))
 
         self.flight_progress_handle.set_base(0.0)
         self.flight_progress_handle.set_target(
@@ -613,14 +810,14 @@ class ScrollController(QObject):
         target_visual_offset = self.viewport_width_px * offset_ratio
         target_scroll_px     = self.current_playhead_x - target_visual_offset
 
-        min_scroll_px    = float(self.minimum_scroll_x_px)
-        max_scroll_px    = float(self.maximum_scroll_x_px)
-        target_scroll_px = max(min_scroll_px, min(max_scroll_px, target_scroll_px))
+        min_scroll_px        = float(self.minimum_scroll_x_px)
+        max_scroll_px        = float(self.maximum_scroll_x_px)
+        target_scroll_px     = max(min_scroll_px, min(max_scroll_px, target_scroll_px))
 
-        next_scroll_px = self.flight_start_scroll_px + (target_scroll_px - self.flight_start_scroll_px) * progress
-        next_scroll_px = max(min_scroll_px, min(max_scroll_px, next_scroll_px))
+        next_scroll_px       = self.flight_start_scroll_px + (target_scroll_px - self.flight_start_scroll_px) * progress
+        next_scroll_px       = max(min_scroll_px, min(max_scroll_px, next_scroll_px))
 
-        delta = int(round(next_scroll_px)) - self.current_scroll_x_px
+        delta                = int(round(next_scroll_px)) - self.current_scroll_x_px
 
         if delta != 0:
             self.horizontal_scroll_requested.emit(delta)
@@ -681,11 +878,11 @@ class ScrollController(QObject):
         target_visual_offset = self.viewport_width_px * offset_ratio
         target_scroll_px     = self.current_playhead_x - target_visual_offset
 
-        min_scroll_px    = float(self.minimum_scroll_x_px)
-        max_scroll_px    = float(self.maximum_scroll_x_px)
-        target_scroll_px = max(min_scroll_px, min(max_scroll_px, target_scroll_px))
+        min_scroll_px        = float(self.minimum_scroll_x_px)
+        max_scroll_px        = float(self.maximum_scroll_x_px)
+        target_scroll_px     = max(min_scroll_px, min(max_scroll_px, target_scroll_px))
 
-        distance_px = abs(target_scroll_px - float(self.current_scroll_x_px))
+        distance_px          = abs(target_scroll_px - float(self.current_scroll_x_px))
 
         if distance_px > 10.0:
             self.start_camera_flight()
@@ -710,13 +907,16 @@ class ScrollController(QObject):
         if self.is_playback_active:
             return
 
+        self.stop_smooth_scroll()
+        self.stop_drag(silent = True, preserve_velocity = False)
+
         offset_ratio         = float(Constants.current_settings["playhead_position"])
         target_visual_offset = self.viewport_width_px * offset_ratio
         target_scroll        = float(self.target_playhead_x - target_visual_offset)
 
-        min_scroll     = float(self.minimum_scroll_x_px)
-        max_scroll     = float(self.maximum_scroll_x_px)
-        clamped_target = max(min_scroll, min(max_scroll, target_scroll))
+        min_scroll           = float(self.minimum_scroll_x_px)
+        max_scroll           = float(self.maximum_scroll_x_px)
+        clamped_target       = max(min_scroll, min(max_scroll, target_scroll))
 
         if animate and Constants.current_settings.get("playhead_animations", True):
             distance_px = abs(clamped_target - float(self.current_scroll_x_px))
@@ -727,10 +927,13 @@ class ScrollController(QObject):
                 if delta != 0:
                     self.horizontal_scroll_requested.emit(delta)
 
+                self.current_playhead_x = self.target_playhead_x
+                
                 return
 
-            playhead_distance = abs(self.target_playhead_x - self.current_playhead_x)
-            duration_ms       = int(min(420, max(120, 120 + max(distance_px, playhead_distance) * 0.12)))
+            playhead_distance       = abs(self.target_playhead_x - self.current_playhead_x)
+            duration_ms             = int(min(420, max(120, 120 + max(distance_px, playhead_distance) * 0.12)))
+            self.current_playhead_x = self.target_playhead_x
 
             self.scrub_camera_handle.stop_targeting()
             self.scrub_camera_handle.set_base(float(self.current_scroll_x_px))
@@ -739,8 +942,10 @@ class ScrollController(QObject):
                 duration_ms     = duration_ms,
                 easing_function = LoomEngine.Easing.ease_out_expo
             )
+            
             return
 
+        self.current_playhead_x = self.target_playhead_x
         self.scrub_camera_handle.stop_targeting()
         delta = int(round(clamped_target)) - self.current_scroll_x_px
 
@@ -767,13 +972,20 @@ class ScrollController(QObject):
         self.is_scrubbing = True
         self.scrub_timer.start(camera_duration_ms)
 
-        self.scrub_playhead_handle.set_base(self.current_playhead_x)
-        self.scrub_playhead_handle.set_target(
-            value                      = target_playhead_px,
-            duration_ms                = playhead_duration_ms,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
-            multiply_duration_by_speed = False
-        )
+        if distance_px > self.viewport_width_px:
+            self.current_playhead_x = target_playhead_px
+            self.target_playhead_x  = target_playhead_px
+            self.scrub_playhead_handle.stop_targeting()
+            self.playhead_position_px_requested.emit(target_playhead_px, True)
+
+        else:
+            self.scrub_playhead_handle.set_base(self.current_playhead_x)
+            self.scrub_playhead_handle.set_target(
+                value                      = target_playhead_px,
+                duration_ms                = playhead_duration_ms,
+                easing_function            = LoomEngine.Easing.ease_out_cubic,
+                multiply_duration_by_speed = False
+            )
 
         self.scrub_camera_handle.set_base(float(self.current_scroll_x_px))
         self.scrub_camera_handle.set_target(
@@ -803,6 +1015,45 @@ class ScrollController(QObject):
         if delta != 0:
             self.horizontal_scroll_requested.emit(delta)
 
+    def on_vertical_camera_updated(self, target_scroll_px: float) -> None:
+        clamped = max(self.minimum_scroll_y_px, min(self.maximum_scroll_y_px, int(round(target_scroll_px))))
+        delta   = clamped - self.current_scroll_y_px
+
+        if delta != 0:
+            self.vertical_scroll_requested.emit(delta)
+
+    def smooth_scroll_horizontal_to(self, target_scroll_px: float) -> None:
+        clamped_target = max(float(self.minimum_scroll_x_px), min(float(self.maximum_scroll_x_px), target_scroll_px))
+
+        if abs(clamped_target - float(self.current_scroll_x_px)) < 2.0:
+            return
+
+        self.notify_user_scroll()
+        self.scrub_camera_handle.stop_targeting()
+        self.scrub_camera_handle.set_base(float(self.current_scroll_x_px))
+        self.scrub_camera_handle.set_target(
+            value                      = clamped_target,
+            duration_ms                = 340,
+            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            multiply_duration_by_speed = False
+        )
+
+    def smooth_scroll_vertical_to(self, target_scroll_px: float) -> None:
+        clamped_target = max(float(self.minimum_scroll_y_px), min(float(self.maximum_scroll_y_px), target_scroll_px))
+
+        if abs(clamped_target - float(self.current_scroll_y_px)) < 2.0:
+            return
+
+        self.notify_user_scroll()
+        self.vertical_camera_handle.stop_targeting()
+        self.vertical_camera_handle.set_base(float(self.current_scroll_y_px))
+        self.vertical_camera_handle.set_target(
+            value                      = clamped_target,
+            duration_ms                = 340,
+            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            multiply_duration_by_speed = False
+        )
+
     def on_scrub_completed(self) -> None:
         self.is_scrubbing = False
 
@@ -819,9 +1070,19 @@ class ScrollController(QObject):
         self.flight_progress_handle.stop_targeting()
         self.scrub_playhead_handle.stop_targeting()
         self.scrub_camera_handle.stop_targeting()
+        self.vertical_camera_handle.stop_targeting()
         self.edge_bump_changed.emit(0.0, 0, 0.0)
+
+        if self.bang_mode_timer.isActive():
+            self.bang_mode_timer.stop()
+
+        self.bang_mode_active        = False
+        self.drag_has_scrolled       = False
+        self.wheel_has_scrolled      = False
+        self.drag_boost_progress     = 0.0
+        self.base_drag_velocity      = 0.0
+        self.last_rewind_sound_speed = 0.0
 
         self.stop_smooth_scroll()
         self.stop_drag(silent = True)
         self.reset_edge_hit_state()
-        self.edge_hit_times.clear()

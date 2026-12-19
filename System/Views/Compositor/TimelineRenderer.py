@@ -1,17 +1,18 @@
 from __future__ import annotations
 
+import math
 import bisect
 
 from PyQt6.QtCore import (
     Qt,
     QLine,
     QRectF,
-    QObject
+    QObject,
+    pyqtSignal
 )
 
 from PyQt6.QtGui import (
     QPen,
-    QFont,
     QBrush,
     QColor,
     QImage,
@@ -37,6 +38,8 @@ PRECALCULATED_SECOND_STRINGS = tuple(str(second_index) for second_index in range
 # Timeline Renderer
 
 class TimelineRenderer(QObject):
+    viewport_update_requested = pyqtSignal()
+
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
 
@@ -76,10 +79,52 @@ class TimelineRenderer(QObject):
             QPen(QColor(channel_value, channel_value, channel_value))
             for channel_value in range(256)
         )
+
         self.dimmed_pen_lookup_table = tuple(
             QPen(QColor(channel_value, channel_value, channel_value))
             for channel_value in range(106)
         )
+
+        self.cached_accent_color         = QColor(Styles.Colors.NothingAccent)
+        self.offscreen_indicator_handles = {}
+        self.offscreen_indicator_values  = {}
+        self.offscreen_indicator_active  = set()
+        self.offscreen_last_targets      = {}
+        self.updating_offscreen_targets  = False
+
+        for edge in ("left", "right", "top", "bottom"):
+            pos_handle = LoomEngine.ui_engine.bind(
+                owner             = self,
+                name              = f"offscreen_{edge}_pos",
+                base_value        = 0.0,
+                mix_mode          = LoomEngine.MixMode.REPLACE,
+                on_change         = lambda value, edge_name = edge: self.on_offscreen_indicator_changed(edge_name, "pos", value),
+                smoothing_enabled = True,
+                smoothing_factor  = 0.14
+            )
+
+            len_handle = LoomEngine.ui_engine.bind(
+                owner             = self,
+                name              = f"offscreen_{edge}_len",
+                base_value        = 4.0,
+                mix_mode          = LoomEngine.MixMode.REPLACE,
+                on_change         = lambda value, edge_name = edge: self.on_offscreen_indicator_changed(edge_name, "len", value),
+                smoothing_enabled = True,
+                smoothing_factor  = 0.085
+            )
+
+            alpha_handle = LoomEngine.ui_engine.bind(
+                owner             = self,
+                name              = f"offscreen_{edge}_alpha",
+                base_value        = 0.0,
+                mix_mode          = LoomEngine.MixMode.REPLACE,
+                on_change         = lambda value, edge_name = edge: self.on_offscreen_indicator_changed(edge_name, "alpha", value),
+                smoothing_enabled = True,
+                smoothing_factor  = 0.18
+            )
+
+            self.offscreen_indicator_handles[edge] = (pos_handle, len_handle, alpha_handle)
+            self.offscreen_indicator_values[edge]  = {"pos": 0.0, "len": 4.0, "alpha": 0.0}
 
     # Cache Management
 
@@ -100,11 +145,23 @@ class TimelineRenderer(QObject):
             mask_painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         full_square = QPainterPath()
-        full_square.addRect(QRectF(0.0, 0.0, float(radius), float(radius)))
+        full_square.addRect(
+            QRectF(
+                0.0,
+                0.0,
+                float(radius),
+                float(radius)
+            )
+        )
 
         rounded_corner = QPainterPath()
         rounded_corner.addRoundedRect(
-            QRectF(0.0, 0.0, float(radius * 2), float(radius * 2)),
+            QRectF(
+                0.0,
+                0.0,
+                float(radius * 2),
+                float(radius * 2)
+            ),
             radius,
             radius
         )
@@ -157,7 +214,13 @@ class TimelineRenderer(QObject):
             tile_request_fn
         )
         
-        self.draw_beat_lines(painter, rectangle, beats, px_per_sec)
+        self.draw_beat_lines(
+            painter,
+            rectangle,
+            beats,
+            px_per_sec
+        )
+
         self.draw_ruler(painter, rectangle, px_per_sec)
 
     def draw_waveform(
@@ -201,6 +264,7 @@ class TimelineRenderer(QObject):
                 painter.drawPixmap(draw_horizontal_px, waveform_y_coordinate, tile_pixmap)
 
             painter.setOpacity(1.0)
+
             return
 
         start_tile_index     = int(rectangle.left() // tile_width)
@@ -234,6 +298,7 @@ class TimelineRenderer(QObject):
                     has_modified_opacity = False
 
                 painter.drawPixmap(draw_horizontal_px, waveform_y_coordinate, tile_pixmap)
+                
                 continue
 
             painter.setOpacity(alpha_opacity)
@@ -250,25 +315,59 @@ class TimelineRenderer(QObject):
             px_per_sec: float
         ) -> None:
 
+        if px_per_sec <= 0.0:
+            return
+
         painter.setFont(self.ruler_font)
         painter.setPen(self.cached_ruler_pen)
 
         start_second              = max(0, int(rectangle.left() / px_per_sec))
-        end_second                = int(rectangle.right() / px_per_sec)
+        end_second                = max(start_second, int(rectangle.right() / px_per_sec))
         text_vertical_position_px = Styles.Metrics.Tracks.RulerHeight - 10
         total_cached_seconds      = len(PRECALCULATED_SECOND_STRINGS)
-        ruler_lines: list[QLine]  = []
+        ruler_lines               = []
+
+        max_label_text = (
+            PRECALCULATED_SECOND_STRINGS[end_second]
+            if end_second < total_cached_seconds
+            else str(end_second)
+        )
+
+        min_label_spacing_px = float(painter.fontMetrics().horizontalAdvance(max_label_text)) + 16.0
+        label_step           = max(1, math.ceil(min_label_spacing_px / px_per_sec))
+        draw_minor_ticks     = px_per_sec >= 8.0
 
         for second in range(start_second, end_second + 1):
+            is_major_tick   = (second % label_step) == 0
             horizontal_x_px = int(round(second * px_per_sec))
-            ruler_lines.append(QLine(horizontal_x_px, 0, horizontal_x_px, 8))
 
-            second_text = (
-                PRECALCULATED_SECOND_STRINGS[second]
-                if second < total_cached_seconds
-                else str(second)
-            )
-            painter.drawText(horizontal_x_px + 5, text_vertical_position_px, second_text)
+            if is_major_tick:
+                ruler_lines.append(
+                    QLine(
+                        horizontal_x_px,
+                        0,
+                        horizontal_x_px,
+                        8
+                    )
+                )
+
+                second_text = (
+                    PRECALCULATED_SECOND_STRINGS[second]
+                    if second < total_cached_seconds
+                    else str(second)
+                )
+
+                painter.drawText(horizontal_x_px + 5, text_vertical_position_px, second_text)
+
+            elif draw_minor_ticks:
+                ruler_lines.append(
+                    QLine(
+                        horizontal_x_px,
+                        0,
+                        horizontal_x_px,
+                        4
+                    )
+                )
 
         if ruler_lines:
             painter.drawLines(ruler_lines)
@@ -295,9 +394,14 @@ class TimelineRenderer(QObject):
 
         painter.setPen(self.cached_beat_pen)
 
-        total_line_height       = Styles.Metrics.Waveform.Height + Styles.Metrics.Tracks.RulerHeight
-        beat_lines: list[QLine] = [
-            QLine(int(round(beats[beat_index] * px_per_sec)), 0, int(round(beats[beat_index] * px_per_sec)), total_line_height)
+        total_line_height = Styles.Metrics.Waveform.Height + Styles.Metrics.Tracks.RulerHeight
+        beat_lines        = [
+            QLine(
+                int(round(beats[beat_index] * px_per_sec)),
+                0,
+                int(round(beats[beat_index] * px_per_sec)),
+                total_line_height
+            )
             for beat_index in range(start_index, end_index)
         ]
 
@@ -325,7 +429,8 @@ class TimelineRenderer(QObject):
             is_over_glyph_fn:     object,
             is_dimmed_fn:         object,
             key_hint_fn:          object,
-            on_ratio_changed_fn:  object
+            on_ratio_changed_fn:  object,
+            offscreen_targets:    dict[str, tuple[bool, float, float]] | None = None
         ) -> None:
 
         painter.resetTransform()
@@ -348,7 +453,17 @@ class TimelineRenderer(QObject):
             on_ratio_changed_fn
         )
 
-        self.draw_edge_bump_indicator(painter, viewport_rect, edge_bump_offset, edge_bump_side, edge_bump_alpha)
+        self.draw_edge_bump_indicator(
+            painter,
+            viewport_rect,
+            edge_bump_offset,
+            edge_bump_side,
+            edge_bump_alpha
+        )
+
+        if offscreen_targets is not None:
+            self.draw_offscreen_indicators(painter, viewport_rect, offscreen_targets)
+
         self.draw_foreground_mask(painter, viewport_rect)
 
     def synchronize_fonts_cache(self, dynamic_font_size: int) -> None:
@@ -466,12 +581,18 @@ class TimelineRenderer(QObject):
             if viewport_top_y + box_height < 0.0 or viewport_top_y > float(viewport_height):
                 continue
 
-            label_viewport_rectangle = QRectF(box_spacing, viewport_top_y, label_available_width, box_height)
+            label_viewport_rectangle = QRectF(
+                box_spacing,
+                viewport_top_y,
+                label_available_width,
+                box_height
+            )
 
             is_dimmed = is_dimmed_fn(track_name) if callable(is_dimmed_fn) else False
             key_hint  = key_hint_fn(track_name)  if callable(key_hint_fn)  else None
 
             painter.setFont(name_font)
+
             name_width = self.get_track_text_width(track_name, painter)
             text_span  = name_width
             hint_width = 0.0
@@ -488,10 +609,22 @@ class TimelineRenderer(QObject):
                 is_over = self.cached_track_over_glyph[track_name]
 
             else:
-                is_over = is_over_glyph_fn(track_name, hitbox_scene_x, hitbox_width, top_y, box_height) if callable(is_over_glyph_fn) else False
+                is_over = is_over_glyph_fn(
+                    track_name,
+                    hitbox_scene_x,
+                    hitbox_width,
+                    top_y,
+                    box_height
+                ) if callable(is_over_glyph_fn) else False
+
                 self.cached_track_over_glyph[track_name] = is_over
 
-            text_pen = self.resolve_track_label_pen(index, is_over, is_dimmed, on_ratio_changed_fn)
+            text_pen = self.resolve_track_label_pen(
+                index,
+                is_over,
+                is_dimmed,
+                on_ratio_changed_fn
+            )
 
             if key_hint is not None:
                 painter.setFont(name_font)
@@ -502,8 +635,19 @@ class TimelineRenderer(QObject):
                 rectangle_top    = label_viewport_rectangle.top()
                 rectangle_height = label_viewport_rectangle.height()
 
-                name_rectangle = QRectF(start_x, rectangle_top, name_width, rectangle_height)
-                hint_rectangle = QRectF(start_x + name_width + spacing, rectangle_top + 1.0, hint_width, rectangle_height)
+                name_rectangle = QRectF(
+                    start_x,
+                    rectangle_top,
+                    name_width,
+                    rectangle_height
+                )
+
+                hint_rectangle = QRectF(
+                    start_x + name_width + spacing,
+                    rectangle_top + 1.0,
+                    hint_width,
+                    rectangle_height
+                )
 
                 painter.setPen(text_pen)
                 painter.drawText(name_rectangle, Qt.AlignmentFlag.AlignCenter, track_name)
@@ -537,6 +681,7 @@ class TimelineRenderer(QObject):
                 mix_mode   = LoomEngine.MixMode.REPLACE,
                 on_change  = lambda value, index = track_index: self.on_track_label_color_changed(index, value, on_ratio_changed_fn)
             )
+
             self.track_label_color_handles[track_index] = handle
             self.track_label_targets[track_index]       = target_ratio
             self.track_label_black_ratios[track_index]  = target_ratio
@@ -563,6 +708,7 @@ class TimelineRenderer(QObject):
             return self.dimmed_pen_lookup_table[channel_index]
 
         channel_index = max(0, min(255, int(round(255.0 * (1.0 - black_ratio)))))
+        
         return self.pen_lookup_table[channel_index]
 
     def on_track_label_color_changed(
@@ -597,25 +743,223 @@ class TimelineRenderer(QObject):
         painter.save()
 
         if edge_bump_side == -1:
-            gradient = QLinearGradient(0.0, 0.0, glow_width, 0.0)
-            gradient.setColorAt(0.0, QColor(215, 25, 33, alpha_byte))
-            gradient.setColorAt(1.0, QColor(215, 25, 33, 0))
+            gradient = QLinearGradient(
+                0.0,
+                0.0,
+                glow_width,
+                0.0
+            )
 
-            glow_rectangle = QRectF(0.0, 0.0, glow_width, view_height)
-            line_rectangle = QRectF(0.0, 0.0, 3.0, view_height)
+            gradient.setColorAt(
+                0.0,
+                QColor(
+                    215,
+                    25,
+                    33,
+                    alpha_byte
+                )
+            )
+            
+            gradient.setColorAt(
+                1.0,
+                QColor(
+                    215,
+                    25,
+                    33,
+                    0
+                )
+            )
+
+            glow_rectangle = QRectF(
+                0.0,
+                0.0,
+                glow_width,
+                view_height
+            )
+
+            line_rectangle = QRectF(
+                0.0,
+                0.0,
+                3.0,
+                view_height
+            )
 
         else:
-            gradient = QLinearGradient(view_width, 0.0, view_width - glow_width, 0.0)
-            gradient.setColorAt(0.0, QColor(215, 25, 33, alpha_byte))
-            gradient.setColorAt(1.0, QColor(215, 25, 33, 0))
+            gradient = QLinearGradient(
+                view_width,
+                0.0,
+                view_width - glow_width,
+                0.0
+            )
 
-            glow_rectangle = QRectF(view_width - glow_width, 0.0, glow_width, view_height)
-            line_rectangle = QRectF(view_width - 3.0, 0.0, 3.0, view_height)
+            gradient.setColorAt(
+                0.0,
+                QColor(
+                    215,
+                    25,
+                    33,
+                    alpha_byte
+                )
+            )
+
+            gradient.setColorAt(
+                1.0,
+                QColor(
+                    215,
+                    25,
+                    33,
+                    0
+                )
+            )
+
+            glow_rectangle = QRectF(
+                view_width - glow_width,
+                0.0,
+                glow_width,
+                view_height
+            )
+
+            line_rectangle = QRectF(
+                view_width - 3.0,
+                0.0,
+                3.0,
+                view_height
+            )
 
         painter.fillRect(glow_rectangle, QBrush(gradient))
 
         line_alpha = int(max(0, min(255, round(edge_bump_alpha * 240.0))))
-        painter.fillRect(line_rectangle, QColor(215, 25, 33, line_alpha))
+        
+        painter.fillRect(
+            line_rectangle,
+            QColor(
+                215,
+                25,
+                33,
+                line_alpha
+            )
+        )
+
+        painter.restore()
+
+    def on_offscreen_indicator_changed(
+            self,
+            edge_name:  str,
+            field_name: str,
+            value:      float
+        ) -> None:
+
+        self.offscreen_indicator_values[edge_name][field_name] = float(value)
+
+        if not self.updating_offscreen_targets:
+            self.viewport_update_requested.emit()
+
+    def update_offscreen_targets(self, offscreen_targets: dict[str, tuple[bool, float, float]]) -> None:
+        self.updating_offscreen_targets = True
+
+        try:
+            self.apply_offscreen_target_updates(offscreen_targets)
+
+        finally:
+            self.updating_offscreen_targets = False
+
+    def apply_offscreen_target_updates(self, offscreen_targets: dict[str, tuple[bool, float, float]]) -> None:
+        for edge, (is_active, target_pos, target_len) in offscreen_targets.items():
+            pos_handle, len_handle, alpha_handle = self.offscreen_indicator_handles[edge]
+            signature                            = (is_active, round(target_pos, 1), round(target_len, 1))
+
+            if self.offscreen_last_targets.get(edge) == signature:
+                continue
+
+            self.offscreen_last_targets[edge] = signature
+
+            if is_active:
+                if edge not in self.offscreen_indicator_active:
+                    self.offscreen_indicator_active.add(edge)
+                    pos_handle.set_base(target_pos)
+                    len_handle.set_base(target_len)
+                    self.offscreen_indicator_values[edge]["pos"] = target_pos
+                    self.offscreen_indicator_values[edge]["len"] = target_len
+
+                else:
+                    pos_handle.set_target(target_pos, duration_ms = 0, multiply_duration_by_speed = False)
+                    len_handle.set_target(target_len, duration_ms = 0, multiply_duration_by_speed = False)
+
+                alpha_handle.set_target(1.0, duration_ms = 0, multiply_duration_by_speed = False)
+                continue
+
+            self.offscreen_indicator_active.discard(edge)
+            alpha_handle.set_target(0.0, duration_ms = 0, multiply_duration_by_speed = False)
+
+    def draw_offscreen_indicators(
+            self,
+            painter:           QPainter,
+            viewport_rect:     QRectF,
+            offscreen_targets: dict[str, tuple[bool, float, float]]
+        ) -> None:
+
+        self.update_offscreen_targets(offscreen_targets)
+
+        view_width   = float(viewport_rect.width())
+        view_height  = float(viewport_rect.height())
+        margin_px    = 6.0
+        thickness_px = 4.0
+        radius_px    = thickness_px * 0.5
+
+        painter.save()
+
+        if Constants.current_settings["antialiasing"]:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+
+        for edge in ("left", "right", "top", "bottom"):
+            values = self.offscreen_indicator_values[edge]
+            alpha  = max(0.0, min(1.0, float(values["alpha"])))
+
+            if alpha <= 0.01:
+                continue
+
+            current_pos = float(values["pos"])
+            current_len = max(thickness_px, float(values["len"]))
+            color       = QColor(self.cached_accent_color)
+            color.setAlpha(max(0, min(255, int(round(235.0 * alpha)))))
+            
+            painter.setBrush(color)
+
+            if edge == "left":
+                rectangle = QRectF(
+                    margin_px,
+                    current_pos - current_len * 0.5,
+                    thickness_px,
+                    current_len
+                )
+
+            elif edge == "right":
+                rectangle = QRectF(
+                    view_width - margin_px - thickness_px,
+                    current_pos - current_len * 0.5,
+                    thickness_px,
+                    current_len
+                )
+
+            elif edge == "top":
+                rectangle = QRectF(
+                    current_pos - current_len * 0.5,
+                    margin_px,
+                    current_len,
+                    thickness_px
+                )
+
+            else:
+                rectangle = QRectF(
+                    current_pos - current_len * 0.5,
+                    view_height - margin_px - thickness_px,
+                    current_len,
+                    thickness_px
+                )
+
+            painter.drawRoundedRect(rectangle, radius_px, radius_px)
 
         painter.restore()
 
@@ -646,6 +990,13 @@ class TimelineRenderer(QObject):
             handle.stop_targeting()
             handle.release()
 
+        for pos_handle, len_handle, alpha_handle in self.offscreen_indicator_handles.values():
+            for handle in (pos_handle, len_handle, alpha_handle):
+                handle.stop_targeting()
+                handle.set_base(0.0)
+
+        self.offscreen_indicator_active.clear()
+        self.offscreen_last_targets.clear()
         self.track_label_color_handles.clear()
         self.track_label_black_ratios.clear()
         self.track_label_targets.clear()

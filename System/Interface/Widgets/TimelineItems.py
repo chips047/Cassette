@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import math
-import bisect
+import time
+import random
 
 from PyQt6.QtCore import (
     Qt,
     QLineF,
     QPoint,
     QRectF,
+    QTimer,
     QPointF,
+    QObject,
     pyqtSignal
 )
 
@@ -18,7 +21,9 @@ from PyQt6.QtGui import (
     QColor,
     QPainter,
     QTransform,
-    QPainterPath
+    QPainterPath,
+    QFontMetrics,
+    QLinearGradient
 )
 
 from PyQt6.QtWidgets import (
@@ -32,7 +37,6 @@ from PyQt6.QtWidgets import (
 )
 
 from System.Common import (
-    Dev,
     Utils,
     Styles,
     Constants
@@ -43,6 +47,8 @@ from System.Services import (
     Haptics
 )
 
+from System.Interface import Timing
+
 from System.Interface.Animation import (
     Lifecycle,
     LoomEngine
@@ -52,11 +58,7 @@ from .CursorOverlay import AnimatedCursorOverlay
 
 # Keyframe Mathematical Interpolation
 
-def sample_keyframe_value(
-        keyframes:     list[tuple[float, float | int]],
-        time_fraction: float
-    ) -> float:
-
+def sample_keyframe_value(keyframes: list[tuple[float, float | int]], time_fraction: float) -> float:
     if not keyframes:
         return 100.0
 
@@ -70,15 +72,17 @@ def sample_keyframe_value(
         time_start, value_start = keyframes[index]
         time_end, value_end     = keyframes[index + 1]
 
-        if time_start <= time_fraction <= time_end:
-            duration = time_end - time_start
+        if not (time_start <= time_fraction <= time_end):
+            continue
 
-            if duration <= 0.0:
-                return float(value_end)
+        duration = time_end - time_start
 
-            progress = (time_fraction - time_start) / duration
+        if duration <= 0.0:
+            return float(value_end)
 
-            return float(value_start + (value_end - value_start) * progress)
+        progress = (time_fraction - time_start) / duration
+
+        return float(value_start + (value_end - value_start) * progress)
 
     return float(keyframes[-1][1])
 
@@ -122,7 +126,6 @@ def interpolate_keyframe_lists(
 
 # Playhead Graphics Object
 
-@Dev.track_ram
 class PlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
     playhead_pressed = pyqtSignal()
 
@@ -139,6 +142,7 @@ class PlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.height_px               = custom_height_px
         self.target_horizontal_px    = 0.0
         self.last_emitted_normalized = None
+        self.jump_animation_token    = 0
 
         self.cached_pen = QPen(QColor(255, 0, 0), 2.0)
         self.cached_pen.setCosmetic(True)
@@ -150,16 +154,54 @@ class PlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             on_change  = self.update_actual_position
         )
 
+        self.opacity_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "playhead_opacity",
+            base_value = 1.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_visual_property_changed
+        )
+
+        self.tilt_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "playhead_tilt",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_visual_property_changed
+        )
+
+        self.scale_y_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "playhead_scale_y",
+            base_value = 1.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_visual_property_changed
+        )
+
+    # Helpers
+
+    @staticmethod
+    def playhead_animation_dosage() -> int:
+        return Constants.current_settings.get("playhead_animations", 10)
+
+    def on_visual_property_changed(self, value: float) -> None:
+        self.prepareGeometryChange()
+        self.update()
+
     # Geometry
 
     def boundingRect(self) -> QRectF:
-        height_px = self.height_px if self.height_px is not None else float(self.conductor.height())
+        height_px   = self.height_px if self.height_px is not None else float(self.conductor.height())
+        tilt_angle  = abs(float(self.tilt_handle.value))
+        tilt_margin = math.sin(math.radians(tilt_angle)) * (height_px * 0.5) + 2.0 if tilt_angle > 0.01 else 0.0
+        scale_extra = max(0.0, float(self.scale_y_handle.value) - 1.0) * (height_px * 0.5)
+        half_width  = self.width_px / 2.0 + tilt_margin
 
         return QRectF(
-            -self.width_px / 2.0,
-            0.0,
-            self.width_px,
-            height_px
+            -half_width,
+            -scale_extra,
+            half_width * 2.0,
+            height_px + scale_extra * 2.0
         )
 
     # Painting
@@ -171,12 +213,45 @@ class PlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             widget:  QWidget | None = None
         ) -> None:
 
-        height_px = int(self.height_px if self.height_px is not None else self.conductor.height())
+        height_px = float(self.height_px if self.height_px is not None else self.conductor.height())
+        opacity   = max(0.0, min(1.0, float(self.opacity_handle.value)))
+        tilt      = float(self.tilt_handle.value)
+        scale_y   = float(self.scale_y_handle.value)
+
+        if opacity <= 0.001 or scale_y <= 0.001:
+            return
+
+        has_transform = abs(tilt) > 0.01 or abs(scale_y - 1.0) > 0.001
+
+        if opacity < 0.999 or has_transform:
+            painter.save()
+
+        if opacity < 0.999:
+            painter.setOpacity(painter.opacity() * opacity)
+
+        if has_transform:
+            visible_rect   = self.conductor.mapToScene(self.conductor.viewport().rect()).boundingRect()
+            visible_top    = max(0.0, float(visible_rect.top()))
+            visible_bottom = min(height_px, float(visible_rect.bottom()))
+            center_y       = (visible_top + visible_bottom) * 0.5 if visible_bottom > visible_top else height_px * 0.5
+
+            painter.translate(0.0, center_y)
+            painter.rotate(tilt)
+            painter.scale(1.0, scale_y)
+            painter.translate(0.0, -center_y)
 
         painter.setPen(self.cached_pen)
-        painter.drawLine(0, 0, 0, height_px)
+        painter.drawLine(QLineF(
+            0.0,
+            0.0,
+            0.0,
+            height_px
+        ))
 
-    # Api
+        if opacity < 0.999 or has_transform:
+            painter.restore()
+
+    # API
 
     def set_height(self, height_px: float | None) -> None:
         if self.height_px == height_px:
@@ -192,22 +267,141 @@ class PlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             animate:     bool = False
         ) -> None:
 
-        self.target_horizontal_px = target_x_px
+        self.target_horizontal_px  = target_x_px
+        self.jump_animation_token += 1
+        token                      = self.jump_animation_token
+
         self.playhead_pressed.emit()
 
-        if animate and Constants.current_settings.get("playhead_animations", True):
-            distance_px = abs(target_x_px - self.horizontal_animation.value)
-            duration_ms = int(min(420, max(120, 120 + distance_px * 0.12)))
+        dosage = self.playhead_animation_dosage()
 
+        if not animate or dosage <= 0:
+            self.horizontal_animation.stop_targeting()
+            self.horizontal_animation.set_base(target_x_px)
+            self.opacity_handle.stop()
+            self.opacity_handle.set_base(1.0)
+            self.tilt_handle.stop()
+            self.tilt_handle.set_base(0.0)
+            self.scale_y_handle.stop()
+            self.scale_y_handle.set_base(1.0)
+
+            return
+
+        if dosage <= 5:
+            self.horizontal_animation.stop_targeting()
+            self.horizontal_animation.set_base(target_x_px)
+            self.tilt_handle.set_base(0.0)
+            self.scale_y_handle.stop_targeting()
+            self.scale_y_handle.set_base(1.0)
+            self.opacity_handle.play_curve(
+                keyframes       = [(0.0, 0.25), (1.0, 1.0)],
+                duration_ms     = 180,
+                easing_function = LoomEngine.Easing.ease_out_cubic
+            )
+
+            return
+
+        current_x_px   = float(self.horizontal_animation.value)
+        delta_x_px     = target_x_px - current_x_px
+        distance_px    = abs(delta_x_px)
+        viewport_width = float(self.conductor.viewport().width())
+        is_long_jump   = viewport_width > 0.0 and distance_px > viewport_width
+
+        if is_long_jump:
+            self.horizontal_animation.stop_targeting()
+            self.tilt_handle.stop()
+            self.scale_y_handle.stop_targeting()
+
+            visible_scene  = self.conductor.mapToScene(self.conductor.viewport().rect()).boundingRect()
+            is_old_visible = visible_scene.left() <= current_x_px <= visible_scene.right()
+
+            if not is_old_visible or float(self.opacity_handle.value) <= 0.05:
+                self.begin_height_unfold(token, target_x_px, dosage)
+                return
+
+            self.opacity_handle.play_curve(
+                keyframes       = [(0.0, float(self.opacity_handle.value)), (1.0, 0.0)],
+                duration_ms     = 90,
+                easing_function = LoomEngine.Easing.ease_out_quad,
+                finished        = lambda: self.begin_height_unfold(token, target_x_px, dosage)
+            )
+            return
+
+        if dosage >= 15:
+            duration_ms = int(min(320, max(140, 140 + distance_px * 0.18)))
+
+            self.opacity_handle.set_base(1.0)
             self.horizontal_animation.set_target(
                 value           = target_x_px,
                 duration_ms     = duration_ms,
-                easing_function = LoomEngine.Easing.ease_out_expo
+                easing_function = LoomEngine.Easing.ease_out_cubic
             )
 
-        else:
-            self.horizontal_animation.stop_targeting()
-            self.horizontal_animation.set_base(target_x_px)
+            if distance_px >= 35.0:
+                direction  = 1.0 if delta_x_px >= 0.0 else -1.0
+                lean_angle = min(7.0, max(2.0, distance_px * 0.03)) * direction
+
+                self.tilt_handle.play_curve(
+                    keyframes       = [(0.0, float(self.tilt_handle.value)), (0.35, lean_angle), (1.0, 0.0)],
+                    duration_ms     = duration_ms + 60,
+                    easing_function = LoomEngine.Easing.ease_out_elastic
+                )
+                
+                self.scale_y_handle.play_curve(
+                    keyframes       = [(0.0, 1.0), (0.3, 0.93), (1.0, 1.0)],
+                    duration_ms     = 280,
+                    easing_function = LoomEngine.Easing.ease_out_elastic
+                )
+
+            else:
+                self.tilt_handle.stop()
+                self.tilt_handle.set_base(0.0)
+                self.scale_y_handle.stop()
+                self.scale_y_handle.set_base(1.0)
+
+            return
+
+        duration_ms = int(min(280, max(120, 120 + distance_px * 0.14)))
+
+        self.opacity_handle.set_base(1.0)
+        self.tilt_handle.set_base(0.0)
+        self.scale_y_handle.set_base(1.0)
+        self.horizontal_animation.set_target(
+            value           = target_x_px,
+            duration_ms     = duration_ms,
+            easing_function = LoomEngine.Easing.ease_out_expo
+        )
+
+    def begin_height_unfold(
+            self,
+            token:       int,
+            target_x_px: float,
+            dosage:      int
+        ) -> None:
+
+        if token != self.jump_animation_token:
+            return
+
+        self.horizontal_animation.stop_targeting()
+        self.horizontal_animation.set_base(target_x_px)
+        self.tilt_handle.set_base(0.0)
+        self.scale_y_handle.set_base(0.0)
+        self.opacity_handle.set_base(0.0)
+
+        growth_easing   = LoomEngine.Easing.ease_out_back if dosage >= 15 else LoomEngine.Easing.ease_out_cubic
+        growth_duration = 340 if dosage >= 15 else 300
+
+        self.scale_y_handle.set_target(
+            value           = 1.0,
+            duration_ms     = growth_duration,
+            easing_function = growth_easing
+        )
+
+        self.opacity_handle.set_target(
+            value           = 1.0,
+            duration_ms     = 80,
+            easing_function = LoomEngine.Easing.ease_out_quad
+        )
 
     def update_actual_position(self, horizontal_px: float) -> None:
         self.setPos(horizontal_px, 0.0)
@@ -235,7 +429,6 @@ class PlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
 # Hover Playhead Graphics Object
 
-@Dev.track_ram
 class HoverPlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
     def __init__(
             self,
@@ -252,8 +445,8 @@ class HoverPlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.is_appearing         = False
         self.target_horizontal_px = 0.0
 
-        self.cached_pen   = QPen(QColor(255, 0, 0), 2.0)
-        self.cached_brush = QBrush(QColor(255, 0, 0))
+        self.cached_pen           = QPen(QColor(255, 0, 0), 2.0)
+        self.cached_brush         = QBrush(QColor(255, 0, 0))
 
         self.cached_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         self.cached_pen.setCosmetic(True)
@@ -289,11 +482,25 @@ class HoverPlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             on_change  = self.on_visual_property_changed
         )
 
+        self.tilt_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "hover_tilt_angle",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_visual_property_changed
+        )
+
+    @staticmethod
+    def playhead_animation_dosage() -> int:
+        return Constants.current_settings.get("playhead_animations", 10)
+
     # Geometry
 
     def boundingRect(self) -> QRectF:
         total_height_px = float(self.height_px or self.conductor.height())
-        margin_px       = 6.0
+        tilt_angle      = abs(float(self.tilt_handle.value))
+        tilt_margin     = math.sin(math.radians(tilt_angle)) * (total_height_px * 0.5) if tilt_angle > 0.01 else 0.0
+        margin_px       = 6.0 + tilt_margin
 
         return QRectF(
             -margin_px,
@@ -322,7 +529,12 @@ class HoverPlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         half_height_px  = (total_height_px / 2.0) * growth_value
         alpha_channel   = max(0, min(255, int(255.0 * opacity_value)))
 
-        line_color = QColor(255, 0, 0, alpha_channel)
+        line_color = QColor(
+            255,
+            0,
+            0,
+            alpha_channel
+        )
 
         self.cached_pen.setColor(line_color)
         self.cached_brush.setColor(line_color)
@@ -332,8 +544,23 @@ class HoverPlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         top_y_px    = center_y_px - half_height_px
         bottom_y_px = center_y_px + half_height_px
+        tilt_angle  = float(self.tilt_handle.value)
 
-        painter.drawLine(QLineF(0.0, top_y_px, 0.0, bottom_y_px))
+        if abs(tilt_angle) > 0.01:
+            painter.save()
+            painter.translate(0.0, center_y_px)
+            painter.rotate(tilt_angle)
+            painter.translate(0.0, -center_y_px)
+
+        painter.drawLine(QLineF(
+            0.0,
+            top_y_px,
+            0.0,
+            bottom_y_px
+        ))
+
+        if abs(tilt_angle) > 0.01:
+            painter.restore()
 
         if growth_value < 0.6:
             dot_factor    = 1.0 - (growth_value / 0.6)
@@ -353,7 +580,7 @@ class HoverPlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
     def on_visual_property_changed(self, value: float) -> None:
         self.update()
 
-    # Api
+    # API
 
     def show_at(
             self,
@@ -362,6 +589,24 @@ class HoverPlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         ) -> None:
 
         self.target_horizontal_px = target_horizontal_px
+        dosage                    = self.playhead_animation_dosage()
+
+        if dosage <= 0:
+            self.is_active    = True
+            self.is_appearing = False
+
+            self.horizontal_handle.stop_targeting()
+            self.horizontal_handle.set_base(target_horizontal_px)
+            self.setPos(target_horizontal_px, 0.0)
+            self.growth_handle.stop_targeting()
+            self.growth_handle.set_base(1.0)
+            self.opacity_handle.stop()
+            self.opacity_handle.set_base(1.0)
+            self.tilt_handle.stop()
+            self.tilt_handle.set_base(0.0)
+            self.show()
+
+            return
 
         if not self.is_active:
             self.is_active    = True
@@ -370,20 +615,37 @@ class HoverPlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             self.horizontal_handle.stop_targeting()
             self.horizontal_handle.set_base(target_horizontal_px)
             self.setPos(target_horizontal_px, 0.0)
-
-            self.growth_handle.stop_targeting()
-            self.growth_handle.set_base(0.0)
+            self.tilt_handle.stop()
+            self.tilt_handle.set_base(0.0)
 
             self.opacity_handle.stop()
             self.opacity_handle.stop_targeting()
             self.opacity_handle.set_base(0.0)
 
+            if dosage <= 5:
+                self.growth_handle.stop_targeting()
+                self.growth_handle.set_base(1.0)
+                self.show()
+                self.opacity_handle.set_target(
+                    value                      = 1.0,
+                    duration_ms                = 160,
+                    easing_function            = LoomEngine.Easing.ease_out_cubic,
+                    multiply_duration_by_speed = False
+                )
+
+                return
+
+            self.growth_handle.stop_targeting()
+            self.growth_handle.set_base(0.0)
             self.show()
+
+            growth_easing   = LoomEngine.Easing.ease_out_back if dosage >= 15 else LoomEngine.Easing.ease_out_quart
+            growth_duration = 300 if dosage >= 15 else 240
 
             self.growth_handle.set_target(
                 value                      = 1.0,
-                duration_ms                = 240,
-                easing_function            = LoomEngine.Easing.ease_out_quart,
+                duration_ms                = growth_duration,
+                easing_function            = growth_easing,
                 multiply_duration_by_speed = False
             )
 
@@ -396,10 +658,18 @@ class HoverPlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
             return
 
-        if immediate:
+        if immediate or dosage <= 5:
             self.horizontal_handle.stop_targeting()
             self.horizontal_handle.set_base(target_horizontal_px)
             self.setPos(target_horizontal_px, 0.0)
+
+            if not self.is_appearing and float(self.opacity_handle.value) < 1.0:
+                self.opacity_handle.set_target(
+                    value                      = 1.0,
+                    duration_ms                = 150,
+                    easing_function            = LoomEngine.Easing.ease_out_quad,
+                    multiply_duration_by_speed = False
+                )
 
             return
 
@@ -410,6 +680,27 @@ class HoverPlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
                 easing_function            = LoomEngine.Easing.ease_out_quad,
                 multiply_duration_by_speed = False
             )
+
+        if dosage >= 15:
+            delta_x_px = target_horizontal_px - float(self.horizontal_handle.value)
+            lean_angle = max(-7.0, min(7.0, delta_x_px * 0.12))
+
+            self.horizontal_handle.set_target(
+                value                      = target_horizontal_px,
+                duration_ms                = 240,
+                easing_function            = LoomEngine.Easing.ease_out_back,
+                multiply_duration_by_speed = False
+            )
+
+            if abs(delta_x_px) > 1.0:
+                self.tilt_handle.play_curve(
+                    keyframes                  = [(0.0, float(self.tilt_handle.value)), (0.3, lean_angle), (1.0, 0.0)],
+                    duration_ms                = 340,
+                    easing_function            = LoomEngine.Easing.ease_out_elastic,
+                    multiply_duration_by_speed = False
+                )
+
+            return
 
         self.horizontal_handle.set_target(
             value                      = target_horizontal_px,
@@ -424,6 +715,19 @@ class HoverPlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         self.is_active    = False
         self.is_appearing = False
+        dosage            = self.playhead_animation_dosage()
+
+        if dosage <= 0:
+            self.finish_hide()
+            return
+
+        if dosage >= 15:
+            self.growth_handle.set_target(
+                value                      = 0.0,
+                duration_ms                = 180,
+                easing_function            = LoomEngine.Easing.ease_out_cubic,
+                multiply_duration_by_speed = False
+            )
 
         self.opacity_handle.play_curve(
             keyframes                  = [(0.0, float(self.opacity_handle.value)), (1.0, 0.0)],
@@ -450,15 +754,147 @@ class HoverPlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
     def destroy(self) -> None:
         LoomEngine.ui_engine.unbind_owner(self)
 
+# Marquee Tick Controller
+
+class MarqueeTickController(QObject):
+    def __init__(
+            self,
+            is_active_callback: object,
+            player:             Player.PlaybackManager | None = None,
+            parent:             QObject | None                = None
+        ) -> None:
+
+        super().__init__(parent)
+
+        self.is_active_callback = is_active_callback
+        self.player             = player
+        self.last_point         = QPointF()
+        self.last_move_sec      = 0.0
+        self.last_play_sec      = 0.0
+        self.speed_px_sec       = 0.0
+        self.bpm_tick_step      = 0
+
+        self.timer = Timing.Timer(
+            interval    = 120,
+            callback    = self.on_timeout,
+            single_shot = True,
+            parent      = self
+        )
+
+        Player.bpm_informer.beat_16.connect(self.on_bpm_tick)
+
+    def on_bpm_tick(self) -> None:
+        if not self.is_active_callback():
+            return
+
+        if not self.player or not self.player.is_playing:
+            return
+
+        speed_factor       = self.player.speed
+        pitch_modulation   = 1.2 if self.bpm_tick_step % 2 == 0 else 0.94
+        tone_speed         = pitch_modulation * (0.8 + 0.2 * speed_factor)
+        self.bpm_tick_step = (self.bpm_tick_step + 1) % 16
+
+        self.play_sound(tone_speed)
+
+    def start(self, start_point: QPointF) -> None:
+        self.last_point    = QPointF(start_point)
+        self.last_move_sec = time.perf_counter()
+        self.speed_px_sec  = 0.0
+        self.bpm_tick_step = 0
+
+    def compute_parameters(self) -> tuple[int, float]:
+        speed_ratio = max(0.0, min(1.0, self.speed_px_sec / 1100.0))
+        curved      = speed_ratio ** 0.65
+        interval_ms = max(28, int(round(145.0 - 117.0 * curved)))
+        tone_speed  = 0.82 + curved * 0.63
+
+        return interval_ms, tone_speed
+
+    def play_sound(self, tone_speed: float) -> None:
+        self.last_play_sec = time.perf_counter()
+
+        Player.ui_player.play_sound(
+            name                   = "Controls/Crop/AreaTick",
+            speed                  = tone_speed,
+            volume                 = 0.65,
+            enable_tone_randomizer = False
+        )
+
+        Haptics.ui_haptics.step()
+
+    def process_drag(self, point: QPointF) -> None:
+        if self.player and self.player.is_playing:
+            return
+
+        delta_px = math.hypot(
+            point.x() - self.last_point.x(),
+            point.y() - self.last_point.y()
+        )
+
+        if delta_px < 0.35:
+            return
+
+        self.last_point    = QPointF(point)
+        current_time_sec   = time.perf_counter()
+        delta_sec          = max(0.004, current_time_sec - self.last_move_sec)
+        self.last_move_sec = current_time_sec
+
+        instant_speed_px_sec = delta_px / delta_sec
+        self.speed_px_sec    = self.speed_px_sec * 0.55 + instant_speed_px_sec * 0.45
+
+        interval_ms, tone_speed   = self.compute_parameters()
+        elapsed_since_play_ms     = (current_time_sec - self.last_play_sec) * 1000.0
+        should_play_initial_sound = not self.timer.isActive() and elapsed_since_play_ms >= interval_ms * 0.7
+        should_play_repeat_sound  = self.timer.isActive() and elapsed_since_play_ms >= interval_ms
+
+        if should_play_initial_sound or should_play_repeat_sound:
+            self.play_sound(tone_speed)
+
+        self.timer.start(interval_ms)
+
+    def on_timeout(self) -> None:
+        if not self.is_active_callback():
+            self.speed_px_sec = 0.0
+            return
+
+        if self.player and self.player.is_playing:
+            self.speed_px_sec = 0.0
+            return
+
+        current_time_sec = time.perf_counter()
+
+        if (current_time_sec - self.last_move_sec) > 0.085:
+            self.speed_px_sec = 0.0
+            return
+
+        self.speed_px_sec       *= 0.85
+        interval_ms, tone_speed  = self.compute_parameters()
+
+        self.play_sound(tone_speed)
+        self.timer.start(interval_ms)
+
+    def stop(self) -> None:
+        if self.timer.isActive():
+            self.timer.stop()
+
+        self.speed_px_sec  = 0.0
+        self.bpm_tick_step = 0
+
 # Marquee Graphics Object
 
-@Dev.track_ram
 class MarqueeItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
     def __init__(self, player: Player.PlaybackManager) -> None:
         super().__init__()
 
         self.player             = player
         self.start_position     = QPointF()
+        self.is_selecting       = False
+        self.area_tick          = MarqueeTickController(
+            is_active_callback = lambda: self.is_selecting,
+            player             = self.player,
+            parent             = self
+        )
         self.cached_brush_color = QColor(255, 0, 0)
         self.cached_brush       = QBrush(self.cached_brush_color)
         self.cached_pen         = QPen(QColor(215, 20, 31), 1, Qt.PenStyle.DashLine)
@@ -468,7 +904,7 @@ class MarqueeItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
         self.hide()
 
-    # Animation Setup
+    # Setup
 
     def setup_animations(self) -> None:
         Player.bpm_informer.beat_4.connect(self.bpm_tick)
@@ -513,13 +949,47 @@ class MarqueeItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             on_change  = self.on_animation_updated
         )
 
+        self.scale_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "marquee_scale",
+            base_value = 1.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_animation_updated
+        )
+
+        self.rotation_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "marquee_rotation",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_animation_updated
+        )
+
+    @staticmethod
+    def marquee_animation_dosage() -> int:
+        return Constants.current_settings.get("marquee_hide_animation", 10)
+
     # Geometry
 
     def boundingRect(self) -> QRectF:
-        return QRectF(
+        rectangle = QRectF(
             self.start_position_handle.value,
             self.mouse_point_handle.value
         ).normalized()
+
+        scale    = float(self.scale_handle.value)
+        rotation = abs(float(self.rotation_handle.value))
+
+        if scale != 1.0 or rotation > 0.01:
+            margin_px = max(12.0, max(rectangle.width(), rectangle.height()) * 0.15)
+            rectangle = rectangle.adjusted(
+                -margin_px,
+                -margin_px,
+                margin_px,
+                margin_px
+            )
+
+        return rectangle
 
     # Painting
 
@@ -547,7 +1017,7 @@ class MarqueeItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         rectangle = QRectF(start_point, mouse_point).normalized()
         min_side  = min(rectangle.width(), rectangle.height())
-        radius_px = min(min_side / 4.0, 10.0)
+        radius_px = min(min_side / 4.0, 16.0)
 
         self.cached_brush_color.setAlpha(self.apply_bpm_to_alpha(50, brush_alpha))
         self.cached_brush = QBrush(self.cached_brush_color)
@@ -555,33 +1025,122 @@ class MarqueeItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.cached_pen_color.setAlpha(int(200 * pen_alpha))
         self.cached_pen.setColor(self.cached_pen_color)
 
+        scale     = float(self.scale_handle.value)
+        rotation  = float(self.rotation_handle.value)
+        has_xform = scale != 1.0 or abs(rotation) > 0.01
+
+        if has_xform:
+            center = rectangle.center()
+            painter.save()
+            painter.translate(center)
+            painter.rotate(rotation)
+            painter.scale(scale, scale)
+            painter.translate(-center)
+
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(self.cached_pen)
         painter.setBrush(self.cached_brush)
         painter.drawRoundedRect(rectangle, radius_px, radius_px)
 
+        if has_xform:
+            painter.restore()
+
     # Animations
 
     def fade_in(self) -> None:
+        dosage = self.marquee_animation_dosage()
+
+        if dosage <= 0:
+            self.brush_opacity_handle.stop()
+            self.brush_opacity_handle.set_base(1.0)
+            self.pen_opacity_handle.stop()
+            self.pen_opacity_handle.set_base(1.0)
+            self.scale_handle.stop()
+            self.scale_handle.set_base(1.0)
+            self.rotation_handle.stop()
+            self.rotation_handle.set_base(0.0)
+
+            return
+
+        duration_ms = 200 if dosage <= 5 else 300
+
         self.brush_opacity_handle.play_curve(
             keyframes       = [(0.0, self.brush_opacity_handle.value), (1.0, 1.0)],
-            duration_ms     = 300,
+            duration_ms     = duration_ms,
             easing_function = LoomEngine.Easing.ease_out_cubic
         )
 
         self.pen_opacity_handle.play_curve(
             keyframes       = [(0.0, self.pen_opacity_handle.value), (1.0, 1.0)],
-            duration_ms     = 300,
+            duration_ms     = duration_ms,
             easing_function = LoomEngine.Easing.ease_out_cubic
         )
 
+        if dosage >= 15:
+            self.rotation_handle.stop()
+            self.rotation_handle.set_base(0.0)
+            self.scale_handle.play_curve(
+                keyframes       = [(0.0, 0.88), (1.0, 1.0)],
+                duration_ms     = 260,
+                easing_function = LoomEngine.Easing.ease_out_back
+            )
+
+        else:
+            self.scale_handle.stop()
+            self.scale_handle.set_base(1.0)
+            self.rotation_handle.stop()
+            self.rotation_handle.set_base(0.0)
+
+    def size_animation_factor(self) -> float:
+        rectangle   = QRectF(self.start_position_handle.value, self.mouse_point_handle.value).normalized()
+        diagonal_px = max(1.0, math.hypot(rectangle.width(), rectangle.height()))
+        reference   = 180.0
+
+        return max(0.2, min(1.0, reference / diagonal_px))
+
     def fade_out(self) -> None:
-        if not Constants.current_settings["marquee_hide_animation"]:
+        dosage = self.marquee_animation_dosage()
+
+        if dosage <= 0:
             self.brush_opacity_handle.set_base(0.0)
             self.pen_opacity_handle.set_base(0.0)
+            self.scale_handle.set_base(1.0)
+            self.rotation_handle.set_base(0.0)
             self.finish_and_hide()
 
             return
+
+        if dosage <= 5:
+            self.brush_opacity_handle.play_curve(
+                keyframes       = [(0.0, self.brush_opacity_handle.value), (1.0, 0.0)],
+                duration_ms     = 200,
+                easing_function = LoomEngine.Easing.ease_out_cubic
+            )
+
+            self.pen_opacity_handle.play_curve(
+                keyframes       = [(0.0, self.pen_opacity_handle.value), (1.0, 0.0)],
+                duration_ms     = 200,
+                easing_function = LoomEngine.Easing.ease_out_cubic,
+                finished        = self.finish_and_hide
+            )
+            
+            return
+
+        if dosage >= 15:
+            factor         = self.size_animation_factor()
+            rotation_angle = random.choice((-3.5, 3.5)) * factor
+
+            self.scale_handle.play_curve(
+                keyframes       = [(0.0, float(self.scale_handle.value)), (1.0, 0.82)],
+                duration_ms     = 280,
+                easing_function = LoomEngine.Easing.ease_in_out_cubic
+            )
+            
+            self.rotation_handle.play_curve(
+                keyframes       = [(0.0, float(self.rotation_handle.value)), (1.0, rotation_angle)],
+                duration_ms     = 280,
+                easing_function = LoomEngine.Easing.ease_out_cubic
+            )
 
         self.brush_opacity_handle.play_curve(
             keyframes       = [(0.0, self.brush_opacity_handle.value), (1.0, 0.0)],
@@ -598,18 +1157,25 @@ class MarqueeItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         )
 
     def finish_and_hide(self) -> None:
+        self.scale_handle.set_base(1.0)
+        self.rotation_handle.set_base(0.0)
         self.hide()
 
-    # Api
+    # API
 
     def start_marquee(self, start_point: QPointF) -> None:
-        if self.isVisible():
+        self.is_selecting = True
+        self.area_tick.start(start_point)
+        dosage            = self.marquee_animation_dosage()
+
+        if self.isVisible() and dosage >= 10:
             current_start = self.start_position_handle.value
+            easing        = LoomEngine.Easing.ease_out_back if dosage >= 15 else LoomEngine.Easing.ease_out_cubic
 
             self.start_position_handle.play_curve(
                 keyframes       = [(0.0, current_start), (1.0, start_point)],
-                duration_ms     = 150,
-                easing_function = LoomEngine.Easing.ease_out_cubic
+                duration_ms     = 200 if dosage >= 15 else 150,
+                easing_function = easing
             )
 
         else:
@@ -620,6 +1186,8 @@ class MarqueeItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.show()
 
     def end_marquee(self) -> None:
+        self.is_selecting = False
+        self.area_tick.stop()
         self.fade_out()
 
     def update_end_point(
@@ -628,12 +1196,31 @@ class MarqueeItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             animate: bool = False
         ) -> None:
 
-        if animate:
+        if self.is_selecting:
+            self.area_tick.process_drag(point)
+
+        dosage = self.marquee_animation_dosage()
+
+        if animate and dosage >= 10:
+            easing      = LoomEngine.Easing.ease_out_back if dosage >= 15 else LoomEngine.Easing.ease_out_cubic
+            duration_ms = 190 if dosage >= 15 else 150
+
             self.mouse_point_handle.set_target(
                 value           = point,
-                duration_ms     = 150,
-                easing_function = LoomEngine.Easing.ease_out_cubic
+                duration_ms     = duration_ms,
+                easing_function = easing
             )
+
+            if dosage >= 15:
+                delta_x    = point.x() - float(self.mouse_point_handle.value.x())
+                tilt_angle = max(-2.5, min(2.5, delta_x * 0.04))
+
+                if abs(tilt_angle) > 0.2:
+                    self.rotation_handle.play_curve(
+                        keyframes       = [(0.0, float(self.rotation_handle.value)), (0.35, tilt_angle), (1.0, 0.0)],
+                        duration_ms     = 260,
+                        easing_function = LoomEngine.Easing.ease_out_elastic
+                    )
 
         else:
             self.mouse_point_handle.set_base(point)
@@ -673,22 +1260,37 @@ class MarqueeItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         if self.player.get_current_audio_level() < 0.08:
             return
 
+        dosage = self.marquee_animation_dosage()
+
+        if dosage <= 5:
+            return
+
         interval_ms = Player.bpm_informer.get_interval(4)
+        peak_alpha  = 0.85 if dosage >= 15 else 0.5
 
         self.bpm_pulse_handle.play_curve(
-            keyframes                  = [(0.0, 0.5), (1.0, 0.0)],
+            keyframes                  = [(0.0, peak_alpha), (1.0, 0.0)],
             duration_ms                = interval_ms,
             easing_function            = LoomEngine.Easing.ease_out_cubic,
             multiply_duration_by_speed = False
         )
 
+        if dosage >= 15:
+            factor      = self.size_animation_factor()
+            bounce_peak = 1.0 + 0.035 * factor
+
+            self.scale_handle.play_curve(
+                keyframes                  = [(0.0, 1.0), (0.25, bounce_peak), (1.0, 1.0)],
+                duration_ms                = interval_ms,
+                easing_function            = LoomEngine.Easing.ease_out_elastic,
+                multiply_duration_by_speed = False
+            )
+
 # Glyph Graphics Object
 
-@Dev.track_ram
 class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
-    STACK_LABEL_FONT  = Utils.NType(9)
-    STACK_LABEL_COLOR = QColor(0, 0, 0)
-    SIZE_ANIMATION_REFERENCE_PX = 180.0
+    STACK_LABEL_FONT            = Utils.NType(9)
+    STACK_LABEL_COLOR           = QColor(0, 0, 0)
 
     stack_toggle_requested      = pyqtSignal(int)
     stack_outside_click_pressed = pyqtSignal(int)
@@ -705,48 +1307,52 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         self.hide()
 
-        self.glyph_id               = glyph_id
-        self.conductor              = conductor
+        self.glyph_id                   = glyph_id
+        self.conductor                  = conductor
 
-        self.caching_enabled        = True
-        self.was_clicked            = False
-        self.border_width_px        = 2
-        self.keyframe_line_padding  = 12
-        self.keyframe_line_width_px = 4
-        self.resize_margin_px       = 10
-        self.is_despawning          = False
-        self.is_moving_horizontally = False
-        self.is_moving_vertically   = False
-        self.is_bumping_vertically  = False
-        self.is_resizing_width      = False
-        self.is_fading_out_border   = False
-        self.is_occluded            = False
-        self.interaction_mode       = None
-        self.current_width_px       = 0.0
-        self.drag_start_position    = QPointF()
-        self.has_pending_spawn      = False
-        self.pending_spawn_delay_ms = 0
-        self.last_hover_local_pos   = None
+        self.caching_enabled            = True
+        self.was_clicked                = False
+        self.border_width_px            = 2
+        self.keyframe_line_padding      = 12
+        self.keyframe_line_width_px     = 4
+        self.resize_margin_px           = 10
+        self.is_despawning              = False
+        self.is_moving_horizontally     = False
+        self.is_moving_vertically       = False
+        self.is_bumping_vertically      = False
+        self.is_resizing_width          = False
+        self.is_fading_out_border       = False
+        self.is_occluded                = False
+        self.interaction_mode           = None
+        self.current_width_px           = 0.0
+        self.drag_start_position        = QPointF()
+        self.has_pending_spawn          = False
+        self.pending_spawn_delay_ms     = 0
+        self.last_hover_local_pos       = None
+        self.last_drag_scene_x          = 0.0
+        self.drag_smoothed_velocity     = 0.0
+        self.resize_smoothed_delta      = 0.0
+        self.cached_clip_key            = None
+        self.cached_clip_path           = None
+        self.cached_effect_envelope_key = None
+        self.cached_effect_envelope     = None
+        self.active_icon_rect           = None
+        self.active_badge_kind          = None
+        self.active_badge_params        = None
 
-        self.cached_width_px         = -1.0
-        self.cached_radius_px        = 0.0
-        self.cached_border_pen       = QPen()
-        self.cached_stack_label      = ""
-        self.cached_stack_colors     = []
+        self.cached_width_px            = -1.0
+        self.cached_radius_px           = 0.0
+        self.cached_border_pen          = QPen()
+        self.cached_stack_label         = ""
+        self.cached_stack_label_width   = 0.0
+        self.cached_stack_colors        = []
 
-        self.cached_fade_pen         = QPen()
-        self.cached_fade_brush       = QBrush()
-        self.cached_border_color     = QColor(255, 0, 0, 255)
-        self.cached_stack_color_pool = [QColor(220, 220, 220), QColor(220, 220, 220), QColor(220, 220, 220)]
+        self.cached_fade_pen            = QPen()
+        self.cached_fade_brush          = QBrush()
+        self.cached_border_color        = QColor(255, 0, 0, 255)
+        self.cached_stack_color_pool    = [QColor(220, 220, 220), QColor(220, 220, 220), QColor(220, 220, 220)]
 
-        self.cached_border_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        self.cached_border_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        self.cached_border_pen.setWidthF(self.border_width_px)
-
-        self.cached_fade_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        self.cached_fade_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        self.cached_fade_pen.setWidthF(self.keyframe_line_width_px)
-
+        self.setup_appearance_resources()
         self.setup_animations()
         self.setup_flags()
         self.setup_keyframes()
@@ -817,19 +1423,28 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
             if "keyframes" in effect_settings and effect_settings["keyframes"] is not None:
                 return [
-                    (round(float(time_fraction), 2), int(round(float(brightness_value))))
+                    (round(float(time_fraction), 6), int(round(float(brightness_value))))
                     for time_fraction, brightness_value in effect_settings["keyframes"]
                 ]
 
         if "keyframes" in data and data["keyframes"] is not None:
             return [
-                (round(float(time_fraction), 2), int(round(float(brightness_value))))
+                (round(float(time_fraction), 6), int(round(float(brightness_value))))
                 for time_fraction, brightness_value in data["keyframes"]
             ]
 
         return None
 
     # Setup
+
+    def setup_appearance_resources(self) -> None:
+        self.cached_border_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        self.cached_border_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        self.cached_border_pen.setWidthF(self.border_width_px)
+
+        self.cached_fade_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        self.cached_fade_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        self.cached_fade_pen.setWidthF(self.keyframe_line_width_px)
 
     def setup_flags(self) -> None:
         self.setFlags(
@@ -841,19 +1456,33 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.sync_cache_mode()
 
     def setup_keyframes(self) -> None:
-        extracted_keyframes         = self.keyframes
-        self.pending_fade_keyframes = list(extracted_keyframes) if extracted_keyframes else []
-        self.fade_initial_keyframes = list(self.pending_fade_keyframes)
-        self.fade_is_dragging       = False
-        self.fade_dragged_index     = None
+        extracted_keyframes          = self.keyframes
+        self.pending_fade_keyframes  = list(extracted_keyframes) if extracted_keyframes else []
+        self.pending_fade_dot_scales = [1.0] * len(self.pending_fade_keyframes)
+        self.fade_initial_keyframes  = list(self.pending_fade_keyframes)
+        self.fade_is_dragging        = False
+        self.fade_is_inserting       = False
+        self.fade_dragged_index      = None
 
     def setup_animations(self) -> None:
-        self.animation_margin_px       = 0.0
-        self.is_animating              = False
-        self.stack_depth               = 0
-        self.is_animating_keyframes    = False
-        self.keyframe_animation_start  = []
-        self.keyframe_animation_target = []
+        self.animation_margin_px             = 0.0
+        self.is_animating                    = False
+        self.stack_depth                     = 0
+        self.is_animating_keyframes          = False
+        self.keyframe_animation_start        = []
+        self.keyframe_animation_target       = []
+        self.keyframe_animation_start_scales = []
+        self.keyframe_dying_points           = []
+        self.keyframe_animation_token        = 0
+        self.is_animating_effect             = False
+        self.pending_effect_morph            = False
+        self.cached_effect_shape_key         = None
+        self.effect_morph_samples            = []
+        self.effect_morph_target             = []
+
+        self.effect_morph_timer = QTimer(self)
+        self.effect_morph_timer.setSingleShot(True)
+        self.effect_morph_timer.timeout.connect(self.start_pending_effect_morph)
 
         self.despawn_duration_ms = None
         self.despawn_start_ms    = None
@@ -864,6 +1493,22 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             owner      = self,
             name       = "spawn_scale",
             base_value = 1.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_visual_property_changed
+        )
+
+        self.opacity_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "opacity",
+            base_value = 1.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_visual_property_changed
+        )
+
+        self.rotation_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "rotation",
+            base_value = 0.0,
             mix_mode   = LoomEngine.MixMode.REPLACE,
             on_change  = self.on_visual_property_changed
         )
@@ -948,16 +1593,30 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             on_change  = self.on_keyframe_progress_changed
         )
 
+        self.effect_morph_progress_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "effect_morph_progress",
+            base_value = 1.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_effect_morph_progress_changed
+        )
+
     # Cache Management
 
     def get_cache_block_reasons(self) -> list[str]:
-        reasons: list[str] = []
+        reasons = []
 
         if not self.caching_enabled:
             reasons.append("zoom_disabled")
 
         if float(self.spawn_scale_handle.value) < 0.999:
             reasons.append("spawning")
+
+        if float(self.opacity_handle.value) < 0.999:
+            reasons.append("fading")
+
+        if abs(float(self.rotation_handle.value)) > 0.001:
+            reasons.append("rotating")
 
         if self.isSelected():
             reasons.append("selected")
@@ -976,6 +1635,9 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         if self.is_animating_keyframes:
             reasons.append("animating_keyframes")
+
+        if self.is_animating_effect or self.pending_effect_morph:
+            reasons.append("animating_effect")
 
         if self.is_moving_horizontally:
             reasons.append("moving_x")
@@ -1004,12 +1666,12 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         if self.cacheMode() != target_mode:
             self.setCacheMode(target_mode)
 
-    # Geometry and Metrics
+    # Geometry And Metrics
 
     def calculate_y_pos(self) -> float:
         top_margin_px = (
             Styles.Metrics.Tracks.RulerHeight +
-            Styles.Metrics.Waveform.Height +
+            Styles.Metrics.Waveform.Height    +
             self.conductor.box_spacing
         )
 
@@ -1031,8 +1693,9 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         return px * 1000.0 / self.conductor.px_per_sec
 
     def boundingRect(self) -> QRectF:
-        margin_px = self.animation_margin_px + self.border_width_px
-        width_px  = self.visual_width_px
+        fade_margin_px = 5.0 if self.pending_fade_keyframes else 0.0
+        margin_px      = self.animation_margin_px + self.border_width_px + fade_margin_px
+        width_px       = self.visual_width_px
 
         return QRectF(
             -margin_px,
@@ -1051,17 +1714,23 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         ) -> None:
 
         total_scale = float(self.scale_handle.value) * float(self.spawn_scale_handle.value)
+        opacity     = max(0.0, min(1.0, float(self.opacity_handle.value)))
 
-        if total_scale <= 0.001:
+        if total_scale <= 0.001 or opacity <= 0.001:
             return
 
         width_px  = self.visual_width_px
         height_px = self.conductor.box_height
 
+        if opacity < 0.999:
+            painter.save()
+            painter.setOpacity(painter.opacity() * opacity)
+
         has_transforms = (
-            total_scale != 1.0          or
-            self.tilt_x_handle.value != 0 or
-            self.tilt_y_handle.value != 0
+            total_scale != 1.0                     or
+            self.tilt_x_handle.value != 0          or
+            self.tilt_y_handle.value != 0          or
+            abs(float(self.rotation_handle.value)) > 0.001
         )
 
         if has_transforms:
@@ -1076,6 +1745,9 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         if has_transforms:
             painter.restore()
 
+        if opacity < 0.999:
+            painter.restore()
+
     def apply_paint_transforms(
             self,
             painter:   QPainter,
@@ -1086,8 +1758,12 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         center_x_px = width_px / 2.0
         center_y_px = height_px / 2.0
         scale_value = float(self.scale_handle.value) * float(self.spawn_scale_handle.value)
+        rotation    = float(self.rotation_handle.value)
 
         painter.translate(center_x_px, center_y_px)
+
+        if rotation != 0.0:
+            painter.rotate(rotation)
 
         if scale_value != 1.0:
             painter.scale(scale_value, scale_value)
@@ -1136,6 +1812,7 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.border_opacity_handle.stop_targeting()
         self.border_opacity_handle.set_base(0.0)
         self.is_fading_out_border = False
+
         self.update_border_pen()
         self.sync_cache_mode()
 
@@ -1146,8 +1823,1078 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             alpha_channel = max(30, 90 - (index + 1) * 25)
             self.cached_stack_color_pool[index].setAlpha(alpha_channel)
 
-        self.cached_stack_colors = self.cached_stack_color_pool[:depth]
-        self.cached_stack_label  = f"+{self.stack_depth}"
+        self.cached_stack_colors      = self.cached_stack_color_pool[:depth]
+        self.cached_stack_label       = f"+{self.stack_depth}"
+        self.cached_stack_label_width = float(QFontMetrics(self.STACK_LABEL_FONT).horizontalAdvance(self.cached_stack_label))
+
+    @staticmethod
+    def draw_glyph_rectangle(
+            painter:             QPainter,
+            target_rectangle:    QRectF,
+            radius_px:           float,
+            use_rounded_corners: bool
+        ) -> None:
+
+        if use_rounded_corners:
+            painter.drawRoundedRect(target_rectangle, radius_px, radius_px)
+            return
+
+        painter.drawRect(target_rectangle)
+
+    def resolve_paint_border_pen(self, width_px: float) -> QPen:
+        if self.isSelected() or width_px >= 15.0:
+            return self.cached_border_pen
+
+        standard_width_px = self.cached_border_pen.widthF()
+        minimum_limit_px  = 3.0
+        factor            = max(0.0, min(1.0, (width_px - minimum_limit_px) / (15.0 - minimum_limit_px)))
+        new_width_px      = standard_width_px * factor
+
+        if new_width_px <= 0.05:
+            return QPen(Qt.PenStyle.NoPen)
+
+        pen = QPen(self.cached_border_pen)
+        pen.setWidthF(new_width_px)
+
+        return pen
+
+    def draw_stack_backgrounds(
+            self,
+            painter:             QPainter,
+            width_px:            float,
+            height_px:           float,
+            radius_px:           float,
+            use_rounded_corners: bool
+        ) -> None:
+
+        painter.setPen(Qt.PenStyle.NoPen)
+
+        for step_index, color in enumerate(reversed(self.cached_stack_colors), start = 1):
+            offset_x_px = step_index * 3.0
+            offset_y_px = step_index * 4.0
+
+            painter.setBrush(color)
+
+            target_rectangle = QRectF(
+                offset_x_px,
+                offset_y_px,
+                max(0.0, width_px - offset_x_px),
+                max(0.0, height_px - offset_y_px)
+            )
+
+            self.draw_glyph_rectangle(
+                painter,
+                target_rectangle,
+                radius_px,
+                use_rounded_corners
+            )
+
+    def draw_stack_label(
+            self,
+            painter:   QPainter,
+            width_px:  float,
+            height_px: float
+        ) -> None:
+
+        if width_px <= 18.0 or height_px < 20.0:
+            return
+
+        painter.setFont(self.STACK_LABEL_FONT)
+        painter.setPen(self.STACK_LABEL_COLOR)
+        painter.drawText(
+            QRectF(
+                4.0,
+                1.25,
+                width_px - 4.0,
+                height_px
+            ),
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            self.cached_stack_label
+        )
+
+    def resolve_fill_color(self, data: dict | None) -> QColor:
+        if not data or self.pending_fade_keyframes or "brightness" not in data:
+            return QColor(255, 255, 255)
+
+        brightness_percent = max(0, min(100, int(data["brightness"])))
+        channel            = int(round(145.0 + 110.0 * (float(brightness_percent) / 100.0)))
+
+        return QColor(channel, channel, channel)
+
+    def resolve_clip_path(
+            self,
+            width_px:            float,
+            height_px:           float,
+            radius_px:           float,
+            use_rounded_corners: bool
+        ) -> QPainterPath:
+
+        cache_key = (round(width_px, 1), round(height_px, 1), round(radius_px, 1), use_rounded_corners)
+
+        if self.cached_clip_key == cache_key and self.cached_clip_path is not None:
+            return self.cached_clip_path
+
+        path      = QPainterPath()
+        rectangle = QRectF(
+            0.0,
+            0.0,
+            width_px,
+            height_px
+        )
+
+        if use_rounded_corners:
+            path.addRoundedRect(rectangle, radius_px, radius_px)
+
+        else:
+            path.addRect(rectangle)
+
+        self.cached_clip_key  = cache_key
+        self.cached_clip_path = path
+
+        return path
+
+    @staticmethod
+    def extract_layer_text(data: dict) -> str:
+        layers = data.get("segment_layers")
+
+        if not layers:
+            return ""
+
+        text_parts = [
+            str(layer["text"]).strip()
+            for layer in layers
+            if layer.get("type") == "text" and str(layer.get("text", "")).strip()
+        ]
+
+        return " ".join(text_parts)
+
+    @staticmethod
+    def has_non_text_visual_layers(data: dict) -> bool:
+        layers = data.get("segment_layers")
+
+        if not layers:
+            return "segments" in data
+
+        return any(layer.get("type", "draw") != "text" for layer in layers)
+
+    @staticmethod
+    def sample_event_metrics(
+            events:         list[dict],
+            time_ms:        float,
+            total_segments: int
+        ) -> tuple[float, float, float]:
+
+        max_brightness = 0.0
+        max_coverage   = 0.0
+        weighted_sum   = 0.0
+        weight_total   = 0.0
+        segment_span   = float(max(1, total_segments - 1))
+
+        for event in events:
+            event_start = float(event["start"])
+            event_dur   = float(event["duration"])
+            event_end   = event_start + event_dur
+
+            if event_dur <= 0.0 or time_ms < event_start or time_ms > event_end:
+                continue
+
+            local_time = max(0.0, min(1.0, (time_ms - event_start) / event_dur))
+
+            if "keyframes" in event and event["keyframes"]:
+                brightness = max(0.0, min(1.0, sample_keyframe_value(event["keyframes"], local_time) / 100.0))
+
+            else:
+                brightness = max(0.0, min(1.0, float(event.get("brightness", 100)) / 100.0))
+
+            if "segment_levels" in event and "segments" in event:
+                levels   = [max(0.0, min(1.0, float(level))) for level in event["segment_levels"]]
+                segments = event["segments"]
+                coverage = min(1.0, sum(levels) / float(max(1, total_segments)))
+
+                for segment_index, level in zip(segments, levels):
+                    weighted_sum += (float(segment_index) / segment_span) * level
+                    weight_total += level
+
+            elif "segments" in event and event["segments"]:
+                segments = event["segments"]
+                coverage = min(1.0, float(len(segments)) / float(max(1, total_segments)))
+
+                for segment_index in segments:
+                    weighted_sum += float(segment_index) / segment_span
+                    weight_total += 1.0
+
+            else:
+                coverage = 1.0
+
+            if brightness > max_brightness:
+                max_brightness = brightness
+
+            if coverage > max_coverage:
+                max_coverage = coverage
+
+        segment_position = (weighted_sum / weight_total) if weight_total > 0.0 else 0.0
+
+        return max_brightness, max_coverage, max(0.0, min(1.0, segment_position))
+
+    @staticmethod
+    def collect_envelope_sample_times(
+            events:          list[dict],
+            origin_start_ms: int,
+            duration_ms:     int,
+            available_width: float
+        ) -> list[float]:
+
+        span_ms   = float(max(1, duration_ms))
+        start_ms  = float(origin_start_ms)
+        end_ms    = start_ms + span_ms
+        grid_bins = max(24, min(360, int(available_width // 2.0)))
+
+        raw_times = [
+            start_ms + (float(step) / float(grid_bins)) * span_ms
+            for step in range(grid_bins + 1)
+        ]
+
+        event_stride   = max(1, len(events) // 250)
+        sampled_events = events if len(events) <= 250 else events[::event_stride]
+
+        if sampled_events:
+            epsilon = 0.02
+
+            for event in sampled_events:
+                event_start = float(event["start"])
+                event_dur   = float(event["duration"])
+                event_end   = event_start + event_dur
+
+                if event_end < start_ms or event_start > end_ms:
+                    continue
+
+                for candidate in (
+                    event_start - epsilon,
+                    event_start + epsilon,
+                    event_end   - epsilon,
+                    event_end   + epsilon
+                ):
+                    if start_ms <= candidate <= end_ms:
+                        raw_times.append(candidate)
+
+                keyframes = event.get("keyframes")
+
+                if keyframes and event_dur > 0.0:
+                    for keyframe_time, _ in keyframes:
+                        keyframe_ms = event_start + float(keyframe_time) * event_dur
+
+                        if start_ms <= keyframe_ms <= end_ms:
+                            raw_times.append(keyframe_ms)
+
+        raw_times.sort()
+
+        deduped_times = []
+
+        for time_value in raw_times:
+            if not deduped_times or (time_value - deduped_times[-1]) >= 0.005:
+                deduped_times.append(time_value)
+
+        return deduped_times
+
+    @staticmethod
+    def sample_envelope_at(envelope: list[tuple[float, float, float]], u_fraction: float) -> tuple[float, float]:
+        if not envelope:
+            return 0.0, 0.0
+
+        if u_fraction <= envelope[0][0]:
+            return envelope[0][1], envelope[0][2]
+
+        if u_fraction >= envelope[-1][0]:
+            return envelope[-1][1], envelope[-1][2]
+
+        for index in range(len(envelope) - 1):
+            u_start, y_start, b_start = envelope[index]
+            u_end, y_end, b_end       = envelope[index + 1]
+
+            if not (u_start <= u_fraction <= u_end):
+                continue
+
+            span = u_end - u_start
+
+            if span <= 0.0:
+                return y_end, b_end
+
+            progress = (u_fraction - u_start) / span
+
+            return (
+                y_start + (y_end - y_start) * progress,
+                b_start + (b_end - b_start) * progress
+            )
+
+        return envelope[-1][1], envelope[-1][2]
+
+    @staticmethod
+    def envelopes_differ(samples: list[tuple[float, float, float, float, float]]) -> bool:
+        for _, start_y, target_y, start_b, target_b in samples:
+            if abs(start_y - target_y) >= 0.015 or abs(start_b - target_b) >= 0.015:
+                return True
+
+        return False
+
+    def build_envelope_morph_samples(
+            self,
+            start_envelope:  list[tuple[float, float, float]],
+            target_envelope: list[tuple[float, float, float]]
+        ) -> list[tuple[float, float, float, float, float]]:
+
+        raw_u_values = sorted(
+            [entry[0] for entry in start_envelope] +
+            [entry[0] for entry in target_envelope]
+        )
+
+        merged_u_values = []
+
+        for u_value in raw_u_values:
+            if not merged_u_values or (u_value - merged_u_values[-1]) >= 0.0005:
+                merged_u_values.append(u_value)
+
+        if raw_u_values and merged_u_values and merged_u_values[-1] < raw_u_values[-1]:
+            merged_u_values[-1] = raw_u_values[-1]
+
+        samples = []
+
+        for u_value in merged_u_values:
+            start_y, start_b   = self.sample_envelope_at(start_envelope, u_value)
+            target_y, target_b = self.sample_envelope_at(target_envelope, u_value)
+
+            samples.append((u_value, start_y, target_y, start_b, target_b))
+
+        return samples
+
+    def evaluate_morphed_envelope(self) -> list[tuple[float, float, float]]:
+        progress = 0.0 if self.pending_effect_morph else max(0.0, min(1.0, float(self.effect_morph_progress_handle.value)))
+
+        return [
+            (
+                u_value,
+                start_y + (target_y - start_y) * progress,
+                start_b + (target_b - start_b) * progress
+            )
+            for u_value, start_y, target_y, start_b, target_b in self.effect_morph_samples
+        ]
+
+    def reset_effect_envelope_cache(self) -> None:
+        self.stop_effect_morph()
+        self.cached_effect_shape_key    = None
+        self.cached_effect_envelope_key = None
+        self.cached_effect_envelope     = None
+
+    def compute_effect_envelope(
+            self,
+            events:          list[dict],
+            origin_start_ms: int,
+            duration_ms:     int,
+            total_segments:  int,
+            available_width: float
+        ) -> list[tuple[float, float, float]]:
+
+        sample_times = self.collect_envelope_sample_times(
+            events,
+            origin_start_ms,
+            duration_ms,
+            available_width
+        )
+
+        samples = [
+            self.sample_event_metrics(events, time_ms, total_segments)
+            for time_ms in sample_times
+        ]
+
+        brightness_values = [entry[0] for entry in samples]
+        coverage_values   = [entry[1] for entry in samples]
+        position_values   = [entry[2] for entry in samples]
+
+        brightness_span = max(brightness_values) - min(brightness_values)
+        coverage_span   = max(coverage_values)   - min(coverage_values)
+        position_span   = max(position_values)   - min(position_values)
+
+        if brightness_span >= 0.05:
+            y_values = brightness_values
+
+        elif coverage_span >= 0.05:
+            y_values = coverage_values
+
+        elif total_segments > 1 and position_span >= 0.05:
+            y_values = position_values
+
+        else:
+            y_values = brightness_values
+
+        y_values = self.smooth_envelope_values(y_values)
+        span_ms  = float(duration_ms)
+        start_ms = float(origin_start_ms)
+
+        return [
+            (
+                max(0.0, min(1.0, (time_ms - start_ms) / span_ms)),
+                y_value,
+                brightness_value
+            )
+            
+            for time_ms, y_value, brightness_value in zip(
+                sample_times,
+                y_values,
+                brightness_values
+            )
+        ]
+
+    def resolve_effect_envelope(
+            self,
+            events:          list[dict],
+            origin_start_ms: int,
+            total_segments:  int,
+            available_width: float
+        ) -> list[tuple[float, float, float]]:
+
+        duration_ms = max(1, int(self.duration_ms))
+        shape_key   = (
+            self.glyph_id,
+            id(events),
+            len(events),
+            origin_start_ms,
+            duration_ms,
+            total_segments
+        )
+
+        cache_key   = (shape_key, round(available_width, 1))
+
+        if self.is_animating_effect or self.pending_effect_morph:
+            if shape_key == self.cached_effect_shape_key:
+                return self.evaluate_morphed_envelope()
+
+            current_envelope = self.evaluate_morphed_envelope()
+            new_envelope     = self.compute_effect_envelope(
+                events,
+                origin_start_ms,
+                duration_ms,
+                total_segments,
+                available_width
+            )
+
+            self.cached_effect_shape_key    = shape_key
+            self.cached_effect_envelope_key = cache_key
+
+            if len(current_envelope) >= 2 and len(new_envelope) >= 2:
+                morph_samples = self.build_envelope_morph_samples(current_envelope, new_envelope)
+
+                if self.envelopes_differ(morph_samples):
+                    self.effect_morph_samples = morph_samples
+                    self.effect_morph_target  = new_envelope
+                    self.pending_effect_morph = True
+                    self.effect_morph_timer.start(0)
+                    
+                    return self.evaluate_morphed_envelope()
+
+            self.cached_effect_envelope = new_envelope
+            
+            return new_envelope
+
+        if self.cached_effect_envelope_key == cache_key and self.cached_effect_envelope is not None:
+            return self.cached_effect_envelope
+
+        previous_envelope  = self.cached_effect_envelope
+        previous_shape     = self.cached_effect_shape_key
+        drag_controller    = self.conductor.glyph_drag_controller
+        is_dragging_resize = (
+            self.interaction_mode in ("resize_left", "resize_right") or
+            (drag_controller.is_dragging and drag_controller.current_drag_mode in ("resize_left", "resize_right"))
+        )
+        events_changed     = previous_shape is not None and previous_shape[:3] != shape_key[:3]
+
+        if is_dragging_resize and not events_changed and previous_envelope is not None:
+            return previous_envelope
+
+        new_envelope = self.compute_effect_envelope(
+            events,
+            origin_start_ms,
+            duration_ms,
+            total_segments,
+            available_width
+        )
+
+        shape_changed = previous_shape is not None and previous_shape != shape_key
+        can_morph     = (
+            previous_envelope is not None     and
+            len(previous_envelope) >= 2       and
+            len(new_envelope) >= 2            and
+            self.glyph_animation_dosage() > 0 and
+            not self.is_despawning            and
+            not self.is_occluded              and
+            ((not is_dragging_resize and shape_changed) or (is_dragging_resize and events_changed))
+        )
+
+        self.cached_effect_shape_key    = shape_key
+        self.cached_effect_envelope_key = cache_key
+
+        if can_morph:
+            morph_samples = self.build_envelope_morph_samples(previous_envelope, new_envelope)
+
+            if self.envelopes_differ(morph_samples):
+                self.effect_morph_samples = morph_samples
+                self.effect_morph_target  = new_envelope
+                self.pending_effect_morph = True
+                self.effect_morph_timer.start(0)
+                return self.evaluate_morphed_envelope()
+
+        self.cached_effect_envelope = new_envelope
+
+        return new_envelope
+
+    @staticmethod
+    def smooth_envelope_values(values: list[float]) -> list[float]:
+        count = len(values)
+
+        if count < 3:
+            return values
+
+        smoothed = list(values)
+
+        for _ in range(2):
+            next_values = list(smoothed)
+
+            for index in range(1, count - 1):
+                left_delta  = abs(smoothed[index] - smoothed[index - 1])
+                right_delta = abs(smoothed[index + 1] - smoothed[index])
+
+                if left_delta < 0.25 and right_delta < 0.25:
+                    next_values[index] = smoothed[index - 1] * 0.25 + smoothed[index] * 0.5 + smoothed[index + 1] * 0.25
+
+            smoothed = next_values
+
+        return smoothed
+
+    def draw_effect_envelope(
+            self,
+            painter:         QPainter,
+            left_offset_px:  float,
+            available_width: float,
+            height_px:       float,
+            events:          list[dict],
+            origin_start_ms: int,
+            total_segments:  int
+        ) -> None:
+
+        envelope = self.resolve_effect_envelope(
+            events,
+            origin_start_ms,
+            total_segments,
+            available_width
+        )
+
+        if len(envelope) < 2:
+            return
+
+        pad_y    = max(5.0, height_px * 0.18)
+        top_y    = pad_y
+        bottom_y = height_px - pad_y
+        span_y   = max(2.0, bottom_y - top_y)
+
+        points = [
+            QPointF(left_offset_px + u_fraction * available_width, bottom_y - y_level * span_y)
+            for u_fraction, y_level, _ in envelope
+        ]
+
+        curve_path = QPainterPath()
+        curve_path.moveTo(points[0])
+
+        jump_threshold_px = span_y * 0.42
+
+        for index in range(1, len(points) - 1):
+            previous_point = points[index - 1]
+            current_point  = points[index]
+            next_point     = points[index + 1]
+
+            is_smooth = (
+                abs(current_point.y() - previous_point.y()) < jump_threshold_px and
+                abs(next_point.y() - current_point.y()) < jump_threshold_px
+            )
+
+            if is_smooth:
+                midpoint = QPointF(
+                    (current_point.x() + next_point.x()) * 0.5,
+                    (current_point.y() + next_point.y()) * 0.5
+                )
+
+                curve_path.quadTo(current_point, midpoint)
+
+            else:
+                curve_path.lineTo(current_point)
+
+        curve_path.lineTo(points[-1])
+
+        brightness_values = [entry[2] for entry in envelope]
+        brightness_span   = max(brightness_values) - min(brightness_values)
+        line_width        = max(1.5, min(float(self.keyframe_line_width_px), height_px * 0.16))
+        selection_ratio   = max(0.0, min(1.0, float(self.border_opacity_handle.value)))
+        red_channel       = int(round(18.0 + 237.0 * selection_ratio))
+        green_channel     = int(round(18.0 * (1.0 - selection_ratio)))
+        blue_channel      = int(round(22.0 * (1.0 - selection_ratio)))
+
+        if brightness_span >= 0.05:
+            gradient = QLinearGradient(
+                0.0,
+                top_y,
+                0.0,
+                bottom_y
+            )
+            
+            gradient.setColorAt(
+                0.0,
+                QColor(
+                    red_channel,
+                    green_channel,
+                    blue_channel,
+                    165
+                )
+            )
+            
+            gradient.setColorAt(
+                1.0,
+                QColor(
+                    red_channel,
+                    green_channel,
+                    blue_channel,
+                    42
+                )
+            )
+            
+            pen = QPen(QBrush(gradient), line_width)
+
+        else:
+            flat_alpha = int(round(42.0 + 123.0 * brightness_values[0]))
+            pen        = QPen(QColor(
+                red_channel,
+                green_channel,
+                blue_channel,
+                flat_alpha
+            ), line_width)
+
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(curve_path)
+
+    def resolve_badge_color(self) -> QColor:
+        color = QColor(self.cached_border_color)
+        color.setAlpha(77)
+
+        return color
+
+    def build_badge_border_path(
+            self,
+            x_px:      float,
+            height_px: float,
+            side_px:   float
+        ) -> tuple[QRectF, QPainterPath, QPainterPath]:
+
+        badge_y      = (height_px - side_px) * 0.5
+        badge_rect   = QRectF(
+            x_px,
+            badge_y,
+            side_px,
+            side_px
+        )
+
+        stroke_width = max(1.4, min(float(self.keyframe_line_width_px) * 0.75, side_px * 0.17))
+        outer_radius = min(5.0, side_px * 0.25)
+        inner_rect   = badge_rect.adjusted(
+            stroke_width,
+            stroke_width,
+            -stroke_width,
+            -stroke_width
+        )
+
+        inner_radius = max(0.5, outer_radius - stroke_width * 0.6)
+
+        outer_path = QPainterPath()
+        outer_path.addRoundedRect(badge_rect, outer_radius, outer_radius)
+
+        inner_path = QPainterPath()
+        inner_path.addRoundedRect(inner_rect, inner_radius, inner_radius)
+
+        border_path           = outer_path.subtracted(inner_path)
+        self.active_icon_rect = badge_rect
+
+        return badge_rect, outer_path, border_path
+
+    def draw_image_badge(
+            self,
+            painter:   QPainter,
+            x_px:      float,
+            height_px: float,
+            side_px:   float
+        ) -> None:
+
+        icon_color                         = self.resolve_badge_color()
+        badge_rect, outer_path, badge_path = self.build_badge_border_path(x_px, height_px, side_px)
+        left                               = badge_rect.left()
+        top                                = badge_rect.top()
+
+        mountain_path = QPainterPath()
+        mountain_path.moveTo(left,                  top + side_px)
+        mountain_path.lineTo(left,                  top + side_px * 0.74)
+        mountain_path.lineTo(left + side_px * 0.35, top + side_px * 0.45)
+        mountain_path.lineTo(left + side_px * 0.54, top + side_px * 0.68)
+        mountain_path.lineTo(left + side_px * 0.72, top + side_px * 0.53)
+        mountain_path.lineTo(left + side_px,        top + side_px * 0.76)
+        mountain_path.lineTo(left + side_px,        top + side_px)
+        mountain_path.closeSubpath()
+
+        sun_radius = max(1.1, side_px * 0.10)
+        sun_center = QPointF(left + side_px * 0.69, top + side_px * 0.33)
+        sun_path   = QPainterPath()
+
+        sun_path.addEllipse(sun_center, sun_radius, sun_radius)
+
+        combined_path = badge_path.united(mountain_path.intersected(outer_path)).united(sun_path)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(icon_color)
+        painter.drawPath(combined_path)
+
+    def draw_video_badge(
+            self,
+            painter:   QPainter,
+            x_px:      float,
+            height_px: float,
+            side_px:   float
+        ) -> None:
+
+        icon_color                = self.resolve_badge_color()
+        badge_rect, _, badge_path = self.build_badge_border_path(x_px, height_px, side_px)
+        center_x                  = badge_rect.center().x() + side_px * 0.04
+        center_y                  = badge_rect.center().y()
+        radius                    = side_px * 0.21
+
+        play_path = QPainterPath()
+        play_path.moveTo(center_x - radius * 0.75, center_y - radius)
+        play_path.lineTo(center_x + radius,        center_y)
+        play_path.lineTo(center_x - radius * 0.75, center_y + radius)
+        play_path.closeSubpath()
+
+        combined_path = badge_path.united(play_path)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(icon_color)
+        painter.drawPath(combined_path)
+
+    def draw_layer_text_label(
+            self,
+            painter:         QPainter,
+            x_px:            float,
+            available_width: float,
+            height_px:       float,
+            layer_text:      str
+        ) -> None:
+
+        if available_width < 12.0 or height_px < 20.0:
+            return
+
+        font_size = max(7, min(11, int(round(height_px * 0.34))))
+        text_font = Utils.NType(font_size)
+        metrics   = QFontMetrics(text_font)
+        elided    = metrics.elidedText(layer_text, Qt.TextElideMode.ElideRight, max(1, int(available_width)))
+
+        if not elided:
+            return
+
+        painter.setFont(text_font)
+        painter.setPen(
+            QColor(
+                18,
+                18,
+                22,
+                150
+            )
+        )
+
+        painter.drawText(
+            QRectF(
+                x_px,
+                0.5,
+                available_width,
+                height_px
+            ),
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            elided
+        )
+
+    def draw_linear_segments_preview(
+            self,
+            painter:         QPainter,
+            left_offset_px:  float,
+            available_width: float,
+            height_px:       float,
+            total_segments:  int,
+            segments:        list[int],
+            segment_levels:  list[float] | None
+        ) -> None:
+
+        if total_segments <= 1 or available_width < 12.0:
+            return
+
+        has_levels = segment_levels is not None and len(segment_levels) == len(segments)
+        
+        levels_map = {
+            segment_index: (
+                max(
+                    0.0,
+                    min(
+                        1.0,
+                        float(segment_levels[index])
+                    )
+                ) if has_levels else 1.0
+            )
+
+            for index, segment_index in enumerate(segments)
+        }
+
+        strip_height = max(3.0, min(5.0, height_px * 0.22))
+        strip_y_px   = height_px - strip_height - 4.0
+        gap_px       = 1.5 if available_width >= total_segments * 4.0 else 0.5
+        cell_width   = (available_width - gap_px * float(total_segments - 1)) / float(total_segments)
+
+        if cell_width < 1.0:
+            return
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        radius_px = min(1.5, strip_height * 0.5, cell_width * 0.5)
+
+        for segment_index in range(total_segments):
+            level  = levels_map.get(segment_index, 0.0)
+            alpha  = int(round(24.0 + 115.0 * level)) if level > 0.0 else 22
+            cell_x = left_offset_px + float(segment_index) * (cell_width + gap_px)
+
+            painter.setBrush(
+                QColor(
+                    18,
+                    18,
+                    22,
+                    alpha
+                )
+            )
+
+            painter.drawRoundedRect(
+                QRectF(
+                    cell_x,
+                    strip_y_px,
+                    cell_width,
+                    strip_height
+                ),
+                radius_px,
+                radius_px
+            )
+
+    def draw_internal_preview(
+            self,
+            painter:             QPainter,
+            width_px:            float,
+            height_px:           float,
+            radius_px:           float,
+            use_rounded_corners: bool,
+            has_stack:           bool,
+            data:                dict | None
+        ) -> None:
+
+        self.active_icon_rect    = None
+        self.active_badge_kind   = None
+        self.active_badge_params = None
+
+        if not data or data.get("media_pending") or width_px <= 18.0 or height_px < 14.0:
+            return
+
+        stack_visible   = has_stack and width_px > 18.0 and height_px >= 20.0
+        badge_side      = max(10.0, min(20.0, height_px - 10.0))
+        vertical_margin = (height_px - badge_side) * 0.5
+        default_left_px = max(5.0, min(vertical_margin, 10.0))
+        left_offset_px  = (4.0 + self.cached_stack_label_width + 5.0) if stack_visible else default_left_px
+        right_margin_px = 5.0
+        available_width = width_px - left_offset_px - right_margin_px
+
+        if available_width < 8.0:
+            return
+
+        has_video   = bool(data.get("video"))
+        effect_data = data.get("effect")
+        effect_name = effect_data.get("name") if effect_data else None
+        has_effect  = bool(effect_name and effect_name not in ("None", "Fade"))
+        layer_text  = self.extract_layer_text(data)
+        has_segs    = "segments" in data
+
+        if not has_video and not has_effect and not layer_text and not has_segs:
+            return
+
+        composition    = self.conductor.composition
+        device         = Constants.DEVICES[composition.model]
+        can_show_badge = height_px >= 20.0 and available_width >= badge_side
+        defer_badge    = bool(self.pending_fade_keyframes and width_px > 30.0)
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        if width_px < 30.0:
+            painter.setClipPath(
+                self.resolve_clip_path(
+                    width_px,
+                    height_px,
+                    radius_px,
+                    use_rounded_corners
+                )
+            )
+
+        if has_video:
+            if can_show_badge:
+                if defer_badge:
+                    badge_y                  = (height_px - badge_side) * 0.5
+                    self.active_icon_rect    = QRectF(
+                        left_offset_px,
+                        badge_y,
+                        badge_side,
+                        badge_side
+                    )
+                    self.active_badge_kind   = "video"
+                    self.active_badge_params = (left_offset_px, badge_side)
+
+                else:
+                    self.draw_video_badge(
+                        painter,
+                        left_offset_px,
+                        height_px,
+                        badge_side
+                    )
+
+                cursor_x = left_offset_px + badge_side + 5.0
+
+            else:
+                cursor_x = left_offset_px
+
+            painter.restore()
+
+            return
+
+        if not has_effect:
+            self.reset_effect_envelope_cache()
+
+        if has_effect:
+            events          = composition.cached_effects.get(self.glyph_id, [])
+            origin_start_ms = composition.effect_event_starts.get(self.glyph_id, self.start_ms)
+            total_segments  = device.get_track_segment_count(self.track) or 1
+
+            if events:
+                self.draw_effect_envelope(
+                    painter,
+                    left_offset_px,
+                    available_width,
+                    height_px,
+                    events,
+                    origin_start_ms,
+                    total_segments
+                )
+
+            if layer_text:
+                self.draw_layer_text_label(
+                    painter,
+                    left_offset_px,
+                    available_width,
+                    height_px,
+                    layer_text
+                )
+
+            painter.restore()
+
+            return
+
+        if layer_text:
+            is_matrix_image = device.is_matrix and device.is_matrix_master_track(self.track)
+
+            if is_matrix_image and self.has_non_text_visual_layers(data) and can_show_badge:
+                if defer_badge:
+                    badge_y                  = (height_px - badge_side) * 0.5
+                    self.active_icon_rect    = QRectF(
+                        left_offset_px,
+                        badge_y,
+                        badge_side,
+                        badge_side
+                    )
+                    self.active_badge_kind   = "image"
+                    self.active_badge_params = (left_offset_px, badge_side)
+
+                else:
+                    self.draw_image_badge(
+                        painter,
+                        left_offset_px,
+                        height_px,
+                        badge_side
+                    )
+
+                cursor_x        = left_offset_px + badge_side + 5.0
+                remaining_width = width_px - cursor_x - right_margin_px
+                self.draw_layer_text_label(
+                    painter,
+                    cursor_x,
+                    remaining_width,
+                    height_px,
+                    layer_text
+                )
+
+            else:
+                self.draw_layer_text_label(
+                    painter,
+                    left_offset_px,
+                    available_width,
+                    height_px,
+                    layer_text
+                )
+
+            painter.restore()
+
+            return
+
+        if device.is_matrix and device.is_matrix_master_track(self.track):
+            if can_show_badge:
+                if defer_badge:
+                    badge_y                  = (height_px - badge_side) * 0.5
+                    self.active_icon_rect    = QRectF(
+                        left_offset_px,
+                        badge_y,
+                        badge_side,
+                        badge_side
+                    )
+                    self.active_badge_kind   = "image"
+                    self.active_badge_params = (left_offset_px, badge_side)
+
+                else:
+                    self.draw_image_badge(
+                        painter,
+                        left_offset_px,
+                        height_px,
+                        badge_side
+                    )
+
+        elif not self.pending_fade_keyframes:
+            segments       = data["segments"]
+            segment_levels = data.get("segment_levels")
+            total_segments = device.get_track_segment_count(self.track)
+
+            if total_segments and total_segments > 1:
+                self.draw_linear_segments_preview(
+                    painter,
+                    left_offset_px,
+                    available_width,
+                    height_px,
+                    total_segments,
+                    segments,
+                    segment_levels
+                )
+
+        painter.restore()
 
     def draw_base_shape(
             self,
@@ -1161,65 +2908,232 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.update_radius(width_px)
         self.update_border_pen()
 
-        radius_px = self.cached_radius_px
-        base_rect = QRectF(0.0, 0.0, width_px, height_px)
-
-        if not self.isSelected() and width_px < 15.0:
-            standard_width_px = self.cached_border_pen.widthF()
-            minimum_limit_px  = 3.0
-            factor            = max(0.0, min(1.0, (width_px - minimum_limit_px) / (15.0 - minimum_limit_px)))
-            new_width_px      = standard_width_px * factor
-
-            if new_width_px <= 0.05:
-                pen = QPen(Qt.PenStyle.NoPen)
-
-            else:
-                pen = QPen(self.cached_border_pen)
-                pen.setWidthF(new_width_px)
-
-        else:
-            pen = self.cached_border_pen
-
+        radius_px           = self.cached_radius_px
+        base_rect           = QRectF(
+            0.0,
+            0.0,
+            width_px,
+            height_px
+        )
+        pen                 = self.resolve_paint_border_pen(width_px)
         use_rounded_corners = self.cached_radius_px > 0.5 and Constants.current_settings.get("glyph_rounded_corners")
-
-        def draw_shape(target_rectangle: QRectF) -> None:
-            if use_rounded_corners:
-                painter.drawRoundedRect(target_rectangle, radius_px, radius_px)
-
-            else:
-                painter.drawRect(target_rectangle)
+        data                = self.data
+        fill_color          = self.resolve_fill_color(data)
 
         if has_stack:
-            painter.setPen(Qt.PenStyle.NoPen)
-
-            for step_index, color in enumerate(reversed(self.cached_stack_colors), start = 1):
-                offset_x_px = step_index * 3.0
-                offset_y_px = step_index * 4.0
-
-                painter.setBrush(color)
-
-                draw_shape(
-                    QRectF(
-                        offset_x_px,
-                        offset_y_px,
-                        max(0.0, width_px - offset_x_px),
-                        max(0.0, height_px - offset_y_px)
-                    )
-                )
+            self.draw_stack_backgrounds(
+                painter,
+                width_px,
+                height_px,
+                radius_px,
+                use_rounded_corners
+            )
 
         painter.setPen(pen)
-        painter.setBrush(Qt.GlobalColor.white)
+        painter.setBrush(fill_color)
 
-        draw_shape(base_rect)
+        self.draw_glyph_rectangle(
+            painter,
+            base_rect,
+            radius_px,
+            use_rounded_corners
+        )
 
-        if has_stack and width_px > 18.0 and height_px >= 20.0:
-            painter.setFont(self.STACK_LABEL_FONT)
-            painter.setPen(self.STACK_LABEL_COLOR)
-            painter.drawText(
-                QRectF(4.0, 1.25, width_px - 4.0, height_px),
-                int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
-                self.cached_stack_label
+        self.draw_internal_preview(
+            painter,
+            width_px,
+            height_px,
+            radius_px,
+            use_rounded_corners,
+            has_stack,
+            data
+        )
+
+        if has_stack:
+            self.draw_stack_label(painter, width_px, height_px)
+
+    def resolve_active_fade_drag_time(self) -> float | None:
+        if not self.fade_is_dragging or self.fade_dragged_index is None:
+            return None
+
+        logical_keyframes = self.get_logical_fade_keyframes()
+
+        if not (0 <= self.fade_dragged_index < len(logical_keyframes)):
+            return None
+
+        return float(logical_keyframes[self.fade_dragged_index][0])
+
+    def draw_fade_markers(
+            self,
+            painter:         QPainter,
+            inner_width_px:  float,
+            inner_height_px: float
+        ) -> None:
+
+        top_y_px    = float(self.border_width_px) + 1.0
+        bottom_y_px = float(self.border_width_px) + inner_height_px - 1.0
+
+        if bottom_y_px <= top_y_px:
+            return
+
+        marker_color = QColor(self.cached_border_color)
+        marker_pen   = QPen(marker_color, 1.0)
+        marker_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+
+        for index, point in enumerate(self.pending_fade_keyframes):
+            scale_factor = self.get_keyframe_dot_scale(index)
+
+            if scale_factor <= 0.01:
+                continue
+
+            point_x_px = point[0] * inner_width_px + self.keyframe_line_padding
+
+            marker_color.setAlpha(int(round(48.0 * scale_factor)))
+            marker_pen.setColor(marker_color)
+            
+            painter.setPen(marker_pen)
+            painter.drawLine(
+                QLineF(
+                    point_x_px,
+                    top_y_px,
+                    point_x_px,
+                    bottom_y_px
+                )
             )
+
+    def draw_fade_path(
+            self,
+            painter:         QPainter,
+            inner_width_px:  float,
+            inner_height_px: float
+        ) -> None:
+
+        if len(self.pending_fade_keyframes) < 2:
+            return
+
+        self.cached_fade_pen.setColor(self.cached_border_color)
+        painter.setPen(self.cached_fade_pen)
+
+        points = [
+            QPointF(
+                time_fraction * inner_width_px + self.keyframe_line_padding,
+                (1.0 - brightness_value / 100.0) * inner_height_px + self.border_width_px
+            )
+            for time_fraction, brightness_value in self.pending_fade_keyframes
+        ]
+
+        painter.drawPolyline(points)
+
+    def draw_fade_dots(
+            self,
+            painter:         QPainter,
+            inner_width_px:  float,
+            inner_height_px: float
+        ) -> None:
+
+        painter.setPen(Qt.PenStyle.NoPen)
+
+        fill_color       = self.resolve_fill_color(self.data)
+        last_index       = len(self.pending_fade_keyframes) - 1
+        active_drag_time = self.resolve_active_fade_drag_time()
+        max_dot_radius   = min(3.8, max(2.6, inner_height_px * 0.14))
+
+        for index, (time_fraction, brightness_value) in enumerate(self.pending_fade_keyframes):
+            scale_factor = self.get_keyframe_dot_scale(index)
+
+            if scale_factor <= 0.01:
+                continue
+
+            is_endpoint     = index == 0 or index == last_index
+            is_dragged      = active_drag_time is not None and abs(time_fraction - active_drag_time) < 0.0005
+            base_radius     = (max_dot_radius * 0.82) if is_endpoint else max_dot_radius
+            resolved_radius = (base_radius + (0.6 if is_dragged else 0.0)) * scale_factor
+            halo_radius     = resolved_radius + 0.9 * scale_factor
+            point_center    = QPointF(
+                time_fraction * inner_width_px + self.keyframe_line_padding,
+                (1.0 - brightness_value / 100.0) * inner_height_px + self.border_width_px
+            )
+
+            painter.setBrush(fill_color)
+            painter.drawEllipse(point_center, halo_radius, halo_radius)
+
+            self.cached_fade_brush.setColor(self.STACK_LABEL_COLOR)
+            painter.setBrush(self.cached_fade_brush)
+
+    def draw_icon_mask_overlay(
+            self,
+            painter:   QPainter,
+            width_px:  float,
+            height_px: float
+        ) -> None:
+
+        if self.active_icon_rect is None or width_px <= 2.0:
+            return
+
+        fill_opaque      = self.resolve_fill_color(self.data)
+        fill_transparent = QColor(fill_opaque)
+        fill_transparent.setAlpha(0)
+
+        fade_start_x = self.active_icon_rect.right()
+        fade_end_x   = min(width_px, fade_start_x + 28.0)
+        gradient     = QLinearGradient(0.0, 0.0, fade_end_x, 0.0)
+        solid_stop   = max(0.0, min(1.0, fade_start_x / max(1.0, fade_end_x)))
+
+        gradient.setColorAt(0.0, fill_opaque)
+        gradient.setColorAt(solid_stop, fill_opaque)
+        gradient.setColorAt(1.0, fill_transparent)
+
+        mask_bound_px = min(width_px, fade_end_x + 2.0)
+        inner_rect    = QRectF(0.0, 0.0, mask_bound_px, height_px).adjusted(1.0, 1.0, -1.0, -1.0)
+        use_rounded   = self.cached_radius_px > 0.5 and Constants.current_settings.get("glyph_rounded_corners")
+        clip_path     = QPainterPath()
+
+        if use_rounded:
+            clip_path.addRoundedRect(inner_rect, max(0.0, self.cached_radius_px - 1.0), max(0.0, self.cached_radius_px - 1.0))
+
+        else:
+            clip_path.addRect(inner_rect)
+
+        painter.save()
+        painter.setClipPath(clip_path)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(gradient))
+        painter.drawRect(
+            QRectF(
+                0.0,
+                0.0,
+                fade_end_x,
+                height_px
+            )
+        )
+
+        painter.restore()
+
+        if self.active_badge_params is None:
+            return
+
+        badge_x, badge_side = self.active_badge_params
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        if self.active_badge_kind == "image":
+            self.draw_image_badge(
+                painter,
+                badge_x,
+                height_px,
+                badge_side
+            )
+
+        elif self.active_badge_kind == "video":
+            self.draw_video_badge(
+                painter,
+                badge_x,
+                height_px,
+                badge_side
+            )
+
+        painter.restore()
 
     def draw_fade_keyframes(
             self,
@@ -1231,66 +3145,39 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         inner_width_px  = width_px - 2 * self.keyframe_line_padding
         inner_height_px = height_px - 2 * self.border_width_px
 
-        self.cached_fade_pen.setColor(self.cached_border_color)
-        painter.setPen(self.cached_fade_pen)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        fade_path = QPainterPath()
+        self.draw_fade_markers(painter, inner_width_px, inner_height_px)
+        self.draw_fade_path(painter, inner_width_px, inner_height_px)
+        self.draw_fade_dots(painter, inner_width_px, inner_height_px)
+        self.draw_icon_mask_overlay(painter, width_px, height_px)
 
-        for index, (time_fraction, brightness_value) in enumerate(self.pending_fade_keyframes):
-            point_x_px = time_fraction * inner_width_px + self.keyframe_line_padding
-            point_y_px = (1.0 - brightness_value / 100.0) * inner_height_px + self.border_width_px
+        painter.restore()
 
-            if index == 0:
-                fade_path.moveTo(point_x_px, point_y_px)
+    def get_logical_fade_keyframes(self) -> list[tuple[float, float | int]]:
+        if self.is_animating_keyframes:
+            return list(self.keyframe_animation_target)
 
-            else:
-                fade_path.lineTo(point_x_px, point_y_px)
+        return list(self.pending_fade_keyframes)
 
-        painter.drawPath(fade_path)
+    def get_current_dot_scales(self) -> list[float]:
+        if len(self.pending_fade_dot_scales) == len(self.pending_fade_keyframes):
+            return list(self.pending_fade_dot_scales)
 
-        painter.setPen(Qt.PenStyle.NoPen)
-        self.cached_fade_brush.setColor(self.cached_border_color)
-        painter.setBrush(self.cached_fade_brush)
+        return [1.0] * len(self.pending_fade_keyframes)
 
-        dot_radius_px = 3.0
-
-        for time_fraction, brightness_value in self.pending_fade_keyframes[1:-1]:
-            scale_factor = self.calculate_keyframe_dot_scale(time_fraction)
-
-            if scale_factor <= 0.0:
-                continue
-
-            corner_x_px       = time_fraction * inner_width_px + self.keyframe_line_padding
-            corner_y_px       = (1.0 - brightness_value / 100.0) * inner_height_px + self.border_width_px
-            current_radius_px = dot_radius_px * scale_factor
-
-            painter.drawEllipse(QPointF(corner_x_px, corner_y_px), current_radius_px, current_radius_px)
-
-    def calculate_keyframe_dot_scale(self, time_fraction: float) -> float:
-        if not self.is_animating_keyframes:
-            return 1.0
-
-        was_in_start = any(
-            abs(start_time - time_fraction) < 0.01
-            for start_time, _ in self.keyframe_animation_start
-        )
-
-        is_in_target = any(
-            abs(target_time - time_fraction) < 0.01
-            for target_time, _ in self.keyframe_animation_target
-        )
-
-        progress = float(self.keyframe_progress_handle.value)
-
-        if is_in_target and not was_in_start:
-            return max(0.0, min(1.0, progress * 1.25))
-
-        elif was_in_start and not is_in_target:
-            return max(0.0, min(1.0, 1.0 - progress))
+    def get_keyframe_dot_scale(self, index: int) -> float:
+        if 0 <= index < len(self.pending_fade_dot_scales):
+            return max(0.0, min(1.0, float(self.pending_fade_dot_scales[index])))
 
         return 1.0
 
     # Animations
+
+    @staticmethod
+    def glyph_animation_dosage() -> int:
+        return Constants.current_settings.get("glyph_animation", 10)
 
     def set_animating(self, active: bool) -> None:
         if self.is_despawning and not active:
@@ -1341,23 +3228,87 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             delay_ms: int  = 0
         ) -> None:
 
-        if not animate or not Constants.current_settings["glyph_spawn_animation"]:
+        dosage = self.glyph_animation_dosage()
+
+        if not animate or dosage <= 0:
             self.has_pending_spawn = False
             self.spawn_scale_handle.set_base(1.0)
+            self.opacity_handle.set_base(1.0)
+            self.rotation_handle.set_base(0.0)
+
             return
 
         self.set_animating(True)
-        self.spawn_scale_handle.set_base(0.0)
+
+        if dosage <= 5:
+            self.spawn_scale_handle.set_base(1.0)
+            self.rotation_handle.set_base(0.0)
+            self.opacity_handle.set_base(0.0)
+
+        elif dosage >= 15:
+            self.opacity_handle.set_base(1.0)
+            self.spawn_scale_handle.set_base(0.0)
+            self.rotation_handle.set_base(random.choice((-10.0, 10.0)))
+
+        else:
+            self.opacity_handle.set_base(1.0)
+            self.rotation_handle.set_base(0.0)
+            self.spawn_scale_handle.set_base(0.0)
 
         if delay_ms > 0:
             self.pending_spawn_delay_ms = delay_ms
             self.has_pending_spawn      = True
+            
             return
 
         self.has_pending_spawn = False
+        self.play_spawn_curve(dosage, 400, 0)
+
+    def play_spawn_curve(
+            self,
+            dosage:      int,
+            duration_ms: int,
+            delay_ms:    int
+        ) -> None:
+
+        if dosage <= 5:
+            self.opacity_handle.play_curve(
+                keyframes       = [(0.0, 0.0), (1.0, 1.0)],
+                duration_ms     = 260,
+                delay_ms        = delay_ms,
+                easing_function = LoomEngine.Easing.ease_out_cubic,
+                finished        = self.on_spawn_finished
+            )
+
+            return
+
+        if dosage >= 15:
+            start_angle = float(self.rotation_handle.value)
+
+            if abs(start_angle) < 1.0:
+                start_angle = random.choice((-10.0, 10.0))
+
+            self.spawn_scale_handle.play_curve(
+                keyframes       = [(0.0, 0.0), (1.0, 1.0)],
+                duration_ms     = duration_ms + 60,
+                delay_ms        = delay_ms,
+                easing_function = LoomEngine.Easing.ease_out_back,
+                finished        = self.on_spawn_finished
+            )
+            
+            self.rotation_handle.play_curve(
+                keyframes       = [(0.0, start_angle), (1.0, 0.0)],
+                duration_ms     = duration_ms + 120,
+                delay_ms        = delay_ms,
+                easing_function = LoomEngine.Easing.ease_out_elastic
+            )
+            
+            return
+
         self.spawn_scale_handle.play_curve(
             keyframes       = [(0.0, 0.0), (1.0, 1.0)],
-            duration_ms     = 400,
+            duration_ms     = duration_ms,
+            delay_ms        = delay_ms,
             easing_function = LoomEngine.Easing.ease_out_cubic,
             finished        = self.on_spawn_finished
         )
@@ -1367,13 +3318,7 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             return
 
         self.has_pending_spawn = False
-        self.spawn_scale_handle.play_curve(
-            keyframes       = [(0.0, 0.0), (1.0, 1.0)],
-            duration_ms     = 420,
-            delay_ms        = self.pending_spawn_delay_ms,
-            easing_function = LoomEngine.Easing.ease_out_cubic,
-            finished        = self.on_spawn_finished
-        )
+        self.play_spawn_curve(self.glyph_animation_dosage(), 420, self.pending_spawn_delay_ms)
 
     def prepare_for_despawn(self) -> None:
         data = self.data
@@ -1385,8 +3330,40 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.despawn_start_ms    = data["start"]
 
     def despawn_animation(self) -> None:
+        dosage = self.glyph_animation_dosage()
+
+        if dosage <= 0:
+            self.on_despawn_finished()
+            return
+
         self.prepare_for_despawn()
         self.set_animating(True)
+
+        if dosage <= 5:
+            self.opacity_handle.play_curve(
+                keyframes       = [(0.0, float(self.opacity_handle.value)), (1.0, 0.0)],
+                duration_ms     = 220,
+                easing_function = LoomEngine.Easing.ease_out_cubic,
+                finished        = self.on_despawn_finished
+            )
+
+            return
+
+        if dosage >= 15:
+            self.rotation_handle.play_curve(
+                keyframes       = [(0.0, float(self.rotation_handle.value)), (1.0, random.choice((-12.0, 12.0)))],
+                duration_ms     = 320,
+                easing_function = LoomEngine.Easing.ease_out_cubic
+            )
+
+            self.scale_handle.play_curve(
+                keyframes       = [(0.0, 1.0), (1.0, 0.0)],
+                duration_ms     = 320,
+                easing_function = LoomEngine.Easing.ease_out_cubic,
+                finished        = self.on_despawn_finished
+            )
+            
+            return
 
         self.scale_handle.play_curve(
             keyframes       = [(0.0, 1.0), (1.0, 0.0)],
@@ -1396,9 +3373,51 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         )
 
     def marquee_select_animation(self) -> None:
+        dosage = self.glyph_animation_dosage()
+
+        if dosage <= 0:
+            return
+
         self.set_animating(True)
+        self.scale_handle.stop()
+        self.rotation_handle.stop()
+        self.opacity_handle.stop()
+        self.rotation_handle.set_base(0.0)
+
+        if dosage <= 5:
+            self.opacity_handle.play_curve(
+                keyframes       = [(0.0, 1.0), (0.4, 0.72), (1.0, 1.0)],
+                duration_ms     = 260,
+                easing_function = LoomEngine.Easing.ease_out_cubic,
+                finished        = lambda: self.set_animating(False)
+            )
+
+            return
 
         scale_delta = 0.075 * self.size_animation_factor()
+
+        if dosage >= 15:
+            wobble = random.choice((-3.5, 3.5)) * self.size_animation_factor()
+
+            self.rotation_handle.play_curve(
+                keyframes       = [(0.0, 0.0), (0.35, wobble), (0.7, -wobble * 0.5), (1.0, 0.0)],
+                duration_ms     = 520,
+                easing_function = LoomEngine.Easing.ease_out_cubic
+            )
+
+            self.scale_handle.play_curve(
+                keyframes       = [
+                    (0.0, 1.000),
+                    (0.45, 1.0 + scale_delta * 1.4),
+                    (1.0, 1.000)
+                ],
+                duration_ms     = 520,
+                easing_function = LoomEngine.Easing.ease_out_back,
+                finished        = lambda: self.set_animating(False)
+            )
+
+            return
+
         self.scale_handle.play_curve(
             keyframes       = [
                 (0.0, 1.000),
@@ -1410,20 +3429,87 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             finished        = lambda: self.set_animating(False)
         )
 
+    def copy_feedback_animation(self) -> None:
+        dosage = self.glyph_animation_dosage()
+
+        if dosage <= 0:
+            return
+
+        if dosage <= 5:
+            self.opacity_handle.play_curve(
+                keyframes                  = [(0.0, 1.0), (0.5, 0.65), (1.0, 1.0)],
+                duration_ms                = 160,
+                easing_function            = LoomEngine.Easing.linear,
+                multiply_duration_by_speed = False
+            )
+            return
+
+        scale_delta = 0.08 * self.size_animation_factor()
+
+        self.scale_handle.stop()
+        self.scale_handle.play_curve(
+            keyframes                  = [
+                (0.00, 1.0 + scale_delta),
+                (0.25, 1.0),
+                (0.50, 1.0 + scale_delta),
+                (1.00, 1.0)
+            ],
+            duration_ms                = 125,
+            easing_function            = LoomEngine.Easing.linear,
+            multiply_duration_by_speed = False
+        )
+
     def size_animation_factor(self) -> float:
         glyph_size_px = max(self.visual_width_px, float(self.conductor.box_height), 1.0)
-        return min(1.0, self.SIZE_ANIMATION_REFERENCE_PX / glyph_size_px)
+        return min(1.0, Constants.SIZE_ANIMATION_REFERENCE_PX / glyph_size_px)
 
     def press_animation(self, position: QPointF) -> None:
-        if not Constants.current_settings["glyph_tilt_animation"]:
+        dosage = self.glyph_animation_dosage()
+
+        if dosage <= 0:
+            return
+
+        if dosage <= 5:
+            self.set_animating(True)
+            self.opacity_handle.play_curve(
+                keyframes       = [(0.0, 1.0), (0.4, 0.78), (1.0, 1.0)],
+                duration_ms     = 220,
+                easing_function = LoomEngine.Easing.ease_out_cubic,
+                finished        = lambda: self.set_animating(False)
+            )
+
             return
 
         target_tilt_x, target_tilt_y = self.calculate_target_tilt(position)
-        animation_factor            = self.size_animation_factor()
-        target_tilt_x              *= animation_factor
-        target_tilt_y              *= animation_factor
+        animation_factor             = self.size_animation_factor()
+        target_tilt_x               *= animation_factor
+        target_tilt_y               *= animation_factor
 
         self.set_animating(True)
+
+        if dosage >= 15:
+            self.tilt_x_handle.play_curve(
+                keyframes       = [
+                    (0.0, float(self.tilt_x_handle.value)),
+                    (0.3, target_tilt_x * 1.25),
+                    (1.0, 0.0)
+                ],
+                duration_ms     = 760,
+                easing_function = LoomEngine.Easing.ease_out_elastic
+            )
+
+            self.tilt_y_handle.play_curve(
+                keyframes       = [
+                    (0.0, float(self.tilt_y_handle.value)),
+                    (0.3, target_tilt_y * 1.25),
+                    (1.0, 0.0)
+                ],
+                duration_ms     = 760,
+                easing_function = LoomEngine.Easing.ease_out_elastic,
+                finished        = lambda: self.set_animating(False)
+            )
+
+            return
 
         self.tilt_x_handle.play_curve(
             keyframes       = [
@@ -1448,8 +3534,9 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
     def animate_horizontal_move(self, target_x_px: float) -> None:
         current_x_px = self.pos().x()
+        dosage       = self.glyph_animation_dosage()
 
-        if abs(current_x_px - target_x_px) < 0.5:
+        if abs(current_x_px - target_x_px) < 0.5 or dosage <= 0:
             self.stop_horizontal_move()
             self.setPos(target_x_px, self.resolved_y_px())
             return
@@ -1457,99 +3544,496 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.is_moving_horizontally = True
         self.sync_cache_mode()
 
+        easing = LoomEngine.Easing.ease_out_back if dosage >= 15 else LoomEngine.Easing.ease_out_cubic
+
         self.position_x_handle.play_curve(
             keyframes                  = [
                 (0.0, current_x_px),
                 (1.0, target_x_px)
             ],
-            duration_ms                = 220,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            duration_ms                = 260 if dosage >= 15 else 220,
+            easing_function            = easing,
             multiply_duration_by_speed = False,
             finished                   = self.on_horizontal_move_finished
         )
 
     def animate_vertical_move(self, target_y_px: float) -> None:
         current_y_px = self.fixed_y_px
+        dosage       = self.glyph_animation_dosage()
 
-        if abs(current_y_px - target_y_px) < 0.5:
+        if abs(current_y_px - target_y_px) < 0.5 or dosage <= 0:
             self.stop_vertical_move()
             self.fixed_y_px = target_y_px
             self.setPos(self.pos().x(), self.resolved_y_px())
+            
             return
 
         self.is_moving_vertically = True
         self.sync_cache_mode()
+
+        easing = LoomEngine.Easing.ease_out_back if dosage >= 15 else LoomEngine.Easing.ease_out_cubic
 
         self.position_y_handle.play_curve(
             keyframes                  = [
                 (0.0, current_y_px),
                 (1.0, target_y_px)
             ],
-            duration_ms                = 220,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            duration_ms                = 260 if dosage >= 15 else 220,
+            easing_function            = easing,
             multiply_duration_by_speed = False,
             finished                   = self.on_vertical_move_finished
         )
 
     def start_vertical_refusal(self, direction: int) -> None:
+        dosage = self.glyph_animation_dosage()
+
+        if dosage <= 0:
+            return
+
+        if dosage <= 5:
+            self.set_animating(True)
+            self.opacity_handle.play_curve(
+                keyframes                  = [(0.0, 1.0), (0.5, 0.7), (1.0, 1.0)],
+                duration_ms                = 180,
+                easing_function            = LoomEngine.Easing.ease_out_cubic,
+                multiply_duration_by_speed = False,
+                finished                   = lambda: self.set_animating(False)
+            )
+
+            return
+
         self.is_bumping_vertically = True
-        target_offset              = float(direction) * 10.0
+        target_offset              = float(direction) * (14.0 if dosage >= 15 else 10.0)
+        easing                     = LoomEngine.Easing.ease_out_back if dosage >= 15 else LoomEngine.Easing.ease_out_cubic
 
         self.bump_y_offset_handle.stop()
         self.bump_y_offset_handle.set_target(
             value                      = target_offset,
-            duration_ms                = 90,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            duration_ms                = 110 if dosage >= 15 else 90,
+            easing_function            = easing,
             multiply_duration_by_speed = False
         )
 
+        if dosage >= 15:
+            wobble = 4.0 * self.size_animation_factor() * float(direction)
+
+            self.set_animating(True)
+            self.rotation_handle.play_curve(
+                keyframes                  = [
+                    (0.0,  float(self.rotation_handle.value)),
+                    (0.3,  -wobble),
+                    (0.65, wobble * 0.75),
+                    (1.0,  0.0)
+                ],
+                duration_ms                = 280,
+                easing_function            = LoomEngine.Easing.ease_out_cubic,
+                multiply_duration_by_speed = False,
+                finished                   = lambda: self.set_animating(False)
+            )
+
+            self.tilt_x_handle.play_curve(
+                keyframes                  = [
+                    (0.0, float(self.tilt_x_handle.value)),
+                    (0.4, float(direction) * 18.0 * self.size_animation_factor()),
+                    (1.0, 0.0)
+                ],
+                duration_ms                = 280,
+                easing_function            = LoomEngine.Easing.ease_out_elastic,
+                multiply_duration_by_speed = False
+            )
+
     def end_vertical_refusal(self) -> None:
+        dosage                     = self.glyph_animation_dosage()
         self.is_bumping_vertically = False
+
         self.bump_y_offset_handle.stop_targeting()
+
+        if dosage <= 0:
+            self.bump_y_offset_handle.set_base(0.0)
+            return
+
         self.bump_y_offset_handle.set_target(
             value                      = 0.0,
-            duration_ms                = 160,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            duration_ms                = 260 if dosage >= 15 else 160,
+            easing_function            = LoomEngine.Easing.ease_out_elastic if dosage >= 15 else LoomEngine.Easing.ease_out_cubic,
             multiply_duration_by_speed = False
         )
 
     def animate_width_resize(self, target_width_px: float) -> None:
         current_width_px = self.visual_width_px
+        dosage           = self.glyph_animation_dosage()
 
-        if abs(current_width_px - target_width_px) < 0.5:
+        if abs(current_width_px - target_width_px) < 0.5 or dosage <= 0:
             self.stop_width_animation()
             self.current_width_px = target_width_px
             self.prepareGeometryChange()
             self.update()
+            
             return
 
         self.is_resizing_width = True
         self.sync_cache_mode()
+
+        easing = LoomEngine.Easing.ease_out_back if dosage >= 15 else LoomEngine.Easing.ease_out_cubic
 
         self.width_handle.play_curve(
             keyframes                  = [
                 (0.0, current_width_px),
                 (1.0, target_width_px)
             ],
-            duration_ms                = 220,
-            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            duration_ms                = 260 if dosage >= 15 else 220,
+            easing_function            = easing,
             multiply_duration_by_speed = False,
             finished                   = self.on_width_animation_finished
         )
 
-    def animate_keyframes_transition(self, target_keyframes: list[tuple[float, int]]) -> None:
-        current_keyframes = [(round(float(time_value), 2), round(float(brightness_value), 2)) for time_value, brightness_value in self.pending_fade_keyframes]
-        normalized_target = [(round(float(time_value), 2), round(float(brightness_value), 2)) for time_value, brightness_value in target_keyframes]
+    def pulse_vertical_tilt(self, direction: int) -> None:
+        dosage = self.glyph_animation_dosage()
 
-        if current_keyframes == normalized_target:
+        if dosage <= 0:
             return
 
-        self.stop_keyframe_animation()
+        self.set_animating(True)
 
-        self.keyframe_animation_start  = current_keyframes
-        self.keyframe_animation_target = normalized_target
-        self.is_animating_keyframes    = True
+        if dosage <= 5:
+            self.opacity_handle.play_curve(
+                keyframes                  = [(0.0, 1.0), (0.4, 0.72), (1.0, 1.0)],
+                duration_ms                = 200,
+                easing_function            = LoomEngine.Easing.ease_out_cubic,
+                multiply_duration_by_speed = False,
+                finished                   = lambda: self.set_animating(False)
+            )
+            return
 
+        multiplier  = 1.35 if dosage >= 15 else 1.0
+        target_tilt = float(direction) * 14.0 * multiplier * self.size_animation_factor()
+        easing      = LoomEngine.Easing.ease_out_elastic if dosage >= 15 else LoomEngine.Easing.ease_out_cubic
+
+        self.tilt_x_handle.play_curve(
+            keyframes                  = [
+                (0.0, float(self.tilt_x_handle.value)),
+                (0.35, target_tilt),
+                (1.0, 0.0)
+            ],
+            duration_ms                = 340 if dosage >= 15 else 280,
+            easing_function            = easing,
+            multiply_duration_by_speed = False,
+            finished                   = lambda: self.set_animating(False)
+        )
+
+    def snapshot_keyframe_animation_components(self) -> tuple[
+            list[tuple[float, float]],
+            list[float],
+            list[tuple[float, float, float]]
+        ]:
+
+        if not self.is_animating_keyframes:
+            active_points = [
+                (round(float(point[0]), 6), float(point[1]))
+                for point in self.pending_fade_keyframes
+            ]
+
+            return active_points, self.get_current_dot_scales(), []
+
+        progress      = max(0.0, min(1.0, float(self.keyframe_progress_handle.value)))
+        active_points = []
+        active_scales = []
+
+        for start_point, target_point, start_scale in zip(
+                self.keyframe_animation_start,
+                self.keyframe_animation_target,
+                self.keyframe_animation_start_scales
+            ):
+            active_points.append((
+                start_point[0] + (target_point[0] - start_point[0]) * progress,
+                start_point[1] + (target_point[1] - start_point[1]) * progress
+            ))
+            active_scales.append(start_scale + (1.0 - start_scale) * progress)
+
+        dying_entries = []
+
+        for dying_time, dying_start_value, dying_start_scale in self.keyframe_dying_points:
+            target_curve_value = sample_keyframe_value(active_points, dying_time)
+            dying_entries.append((
+                dying_time,
+                dying_start_value + (target_curve_value - dying_start_value) * progress,
+                dying_start_scale * (1.0 - progress)
+            ))
+
+        return active_points, active_scales, dying_entries
+
+    @staticmethod
+    def absorb_matching_dying_point(
+            dying_entries: list[tuple[float, float, float]],
+            target_time:   float
+        ) -> tuple[float, float] | None:
+
+        for entry_index, (dying_time, dying_value, dying_scale) in enumerate(dying_entries):
+            if abs(dying_time - target_time) <= 0.0005:
+                dying_entries.pop(entry_index)
+                return dying_value, dying_scale
+
+        return None
+
+    def build_keyframe_transition_components(
+            self,
+            normalized_target: list[tuple[float, float]],
+            inserted_index:    int | None,
+            deleted_index:     int | None
+        ) -> tuple[
+            list[tuple[float, float]],
+            list[float],
+            list[tuple[float, float, float]]
+        ]:
+
+        active_points, active_scales, dying_entries = self.snapshot_keyframe_animation_components()
+        current_visual                              = list(self.pending_fade_keyframes) or list(active_points)
+
+        if inserted_index is not None and len(normalized_target) == len(active_points) + 1:
+            return self.build_inserted_transition_components(
+                normalized_target,
+                inserted_index,
+                active_points,
+                active_scales,
+                dying_entries,
+                current_visual
+            )
+
+        if deleted_index is not None and len(active_points) == len(normalized_target) + 1:
+            return self.build_deleted_transition_components(
+                deleted_index,
+                active_points,
+                active_scales,
+                dying_entries
+            )
+
+        if len(active_points) == len(normalized_target):
+            return active_points, active_scales, dying_entries
+
+        return self.build_matched_transition_components(
+            normalized_target,
+            active_points,
+            active_scales,
+            dying_entries,
+            current_visual
+        )
+
+    def build_inserted_transition_components(
+            self,
+            normalized_target: list[tuple[float, float]],
+            inserted_index:    int,
+            active_points:     list[tuple[float, float]],
+            active_scales:     list[float],
+            dying_entries:     list[tuple[float, float, float]],
+            current_visual:    list[tuple[float, float | int]]
+        ) -> tuple[
+            list[tuple[float, float]],
+            list[float],
+            list[tuple[float, float, float]]
+        ]:
+
+        new_time = normalized_target[inserted_index][0]
+        absorbed = self.absorb_matching_dying_point(dying_entries, new_time)
+
+        if absorbed is not None:
+            inserted_value, inserted_scale = absorbed
+
+        else:
+            inserted_value = sample_keyframe_value(current_visual, new_time)
+            inserted_scale = 0.0
+
+        start_points = list(active_points)
+        start_scales = list(active_scales)
+
+        start_points.insert(inserted_index, (new_time, inserted_value))
+        start_scales.insert(inserted_index, inserted_scale)
+
+        return start_points, start_scales, dying_entries
+
+    @staticmethod
+    def build_deleted_transition_components(
+            deleted_index: int,
+            active_points: list[tuple[float, float]],
+            active_scales: list[float],
+            dying_entries: list[tuple[float, float, float]]
+        ) -> tuple[
+            list[tuple[float, float]],
+            list[float],
+            list[tuple[float, float, float]]
+        ]:
+
+        deleted_point = active_points[deleted_index]
+        deleted_scale = active_scales[deleted_index]
+        start_points  = [point for index, point in enumerate(active_points) if index != deleted_index]
+        start_scales  = [scale for index, scale in enumerate(active_scales) if index != deleted_index]
+
+        dying_entries.append((deleted_point[0], deleted_point[1], deleted_scale))
+
+        return start_points, start_scales, dying_entries
+
+    def build_matched_transition_components(
+            self,
+            normalized_target: list[tuple[float, float]],
+            active_points:     list[tuple[float, float]],
+            active_scales:     list[float],
+            dying_entries:     list[tuple[float, float, float]],
+            current_visual:    list[tuple[float, float | int]]
+        ) -> tuple[
+            list[tuple[float, float]],
+            list[float],
+            list[tuple[float, float, float]]
+        ]:
+
+        used_indices = set()
+        start_points = []
+        start_scales = []
+
+        for target_time, target_value in normalized_target:
+            matched_index = None
+
+            for candidate_index, candidate_point in enumerate(active_points):
+                if candidate_index in used_indices:
+                    continue
+
+                if abs(candidate_point[0] - target_time) <= 0.0005:
+                    matched_index = candidate_index
+                    break
+
+            if matched_index is not None:
+                used_indices.add(matched_index)
+                start_points.append(active_points[matched_index])
+                start_scales.append(active_scales[matched_index])
+                continue
+
+            absorbed = self.absorb_matching_dying_point(dying_entries, target_time)
+
+            if absorbed is not None:
+                start_points.append((target_time, absorbed[0]))
+                start_scales.append(absorbed[1])
+                continue
+
+            start_points.append((target_time, sample_keyframe_value(current_visual, target_time)))
+            start_scales.append(0.0)
+
+        for candidate_index, candidate_point in enumerate(active_points):
+            if candidate_index not in used_indices:
+                dying_entries.append((candidate_point[0], candidate_point[1], active_scales[candidate_index]))
+
+        return start_points, start_scales, dying_entries
+
+    def evaluate_keyframe_animation_frame(self, progress: float) -> None:
+        resolved_progress = max(0.0, min(1.0, float(progress)))
+        active_points     = []
+        active_scales     = []
+
+        for start_point, target_point, start_scale in zip(
+                self.keyframe_animation_start,
+                self.keyframe_animation_target,
+                self.keyframe_animation_start_scales
+            ):
+            active_points.append((
+                start_point[0] + (target_point[0] - start_point[0]) * resolved_progress,
+                start_point[1] + (target_point[1] - start_point[1]) * resolved_progress
+            ))
+            active_scales.append(start_scale + (1.0 - start_scale) * resolved_progress)
+
+        combined = [
+            (point[0], point[1], scale, 0)
+            for point, scale in zip(active_points, active_scales)
+        ]
+
+        for dying_time, dying_start_value, dying_start_scale in self.keyframe_dying_points:
+            target_curve_value = sample_keyframe_value(active_points, dying_time)
+            combined.append((
+                dying_time,
+                dying_start_value + (target_curve_value - dying_start_value) * resolved_progress,
+                dying_start_scale * (1.0 - resolved_progress),
+                1
+            ))
+
+        combined.sort(key = lambda entry: (entry[0], entry[3]))
+
+        self.pending_fade_keyframes  = [(entry[0], entry[1]) for entry in combined]
+        self.pending_fade_dot_scales = [entry[2] for entry in combined]
+
+    def update_animated_keyframe_target(
+            self,
+            index:      int,
+            new_point:  tuple[float, float | int],
+            snap_start: bool = False
+        ) -> None:
+
+        if not (0 <= index < len(self.keyframe_animation_target)):
+            return
+
+        resolved_point                        = (round(float(new_point[0]), 6), float(new_point[1]))
+        self.keyframe_animation_target[index] = resolved_point
+
+        if index < len(self.keyframe_animation_start):
+            if snap_start:
+                self.keyframe_animation_start[index] = resolved_point
+
+            else:
+                self.keyframe_animation_start[index] = (
+                    resolved_point[0],
+                    self.keyframe_animation_start[index][1]
+                )
+
+        progress = max(0.0, min(1.0, float(self.keyframe_progress_handle.value)))
+
+        self.evaluate_keyframe_animation_frame(progress)
+        self.update()
+
+    def animate_keyframes_transition(
+            self,
+            target_keyframes: list[tuple[float, float | int]],
+            inserted_index:   int | None = None,
+            deleted_index:    int | None = None
+        ) -> None:
+
+        normalized_target = [
+            (round(float(point[0]), 6), float(point[1]))
+            for point in target_keyframes
+        ]
+
+        if self.glyph_animation_dosage() <= 0:
+            self.stop_keyframe_animation()
+            self.prepareGeometryChange()
+            self.pending_fade_keyframes  = list(normalized_target)
+            self.pending_fade_dot_scales = [1.0] * len(normalized_target)
+
+            if not self.fade_is_dragging:
+                self.fade_initial_keyframes = list(normalized_target)
+
+            self.update()
+            return
+
+        current_logical = [
+            (round(float(point[0]), 6), float(point[1]))
+            for point in self.get_logical_fade_keyframes()
+        ]
+
+        if not self.is_animating_keyframes and not self.keyframe_dying_points and current_logical == normalized_target:
+            return
+
+        start_points, start_scales, dying_entries = self.build_keyframe_transition_components(
+            normalized_target,
+            inserted_index,
+            deleted_index
+        )
+
+        self.keyframe_animation_token += 1
+        token                          = self.keyframe_animation_token
+
+        self.keyframe_progress_handle.stop()
+
+        self.keyframe_animation_start        = start_points
+        self.keyframe_animation_target       = normalized_target
+        self.keyframe_animation_start_scales = start_scales
+        self.keyframe_dying_points           = dying_entries
+        self.is_animating_keyframes          = True
+
+        self.evaluate_keyframe_animation_frame(0.0)
         self.set_animating(True)
 
         self.keyframe_progress_handle.play_curve(
@@ -1560,7 +4044,7 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             duration_ms                = 240,
             easing_function            = LoomEngine.Easing.ease_out_cubic,
             multiply_duration_by_speed = False,
-            finished                   = self.on_keyframe_animation_finished
+            finished                   = lambda: self.on_keyframe_animation_finished(token)
         )
 
     # Animation Callbacks
@@ -1569,75 +4053,113 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         if not self.is_animating_keyframes:
             return
 
-        self.pending_fade_keyframes = self.conductor.glyph_fade_controller.interpolate_keyframes(
-            self.keyframe_animation_start,
-            self.keyframe_animation_target,
-            progress
-        )
-
+        self.evaluate_keyframe_animation_frame(progress)
         self.update()
 
-    def on_keyframe_animation_finished(self) -> None:
-        self.is_animating_keyframes = False
-        self.pending_fade_keyframes = list(self.keyframe_animation_target)
-        self.fade_initial_keyframes = list(self.pending_fade_keyframes)
+    def on_keyframe_animation_finished(self, token: int | None = None) -> None:
+        if token is not None and token != self.keyframe_animation_token:
+            return
+
+        self.is_animating_keyframes  = False
+        self.pending_fade_keyframes  = list(self.keyframe_animation_target)
+        self.pending_fade_dot_scales = [1.0] * len(self.pending_fade_keyframes)
+        self.keyframe_dying_points   = []
+
+        if not self.fade_is_dragging:
+            self.fade_initial_keyframes = list(self.pending_fade_keyframes)
 
         self.set_animating(False)
         self.update()
 
     def stop_keyframe_animation(self) -> None:
-        self.is_animating_keyframes = False
+        self.keyframe_animation_token += 1
+        self.is_animating_keyframes    = False
+        self.keyframe_dying_points     = []
 
-        try:
-            self.keyframe_progress_handle.stop_targeting()
-
-        except Exception:
-            pass
-
+        self.keyframe_progress_handle.stop()
+        self.keyframe_progress_handle.stop_targeting()
         self.set_animating(False)
+
+    def start_pending_effect_morph(self) -> None:
+        if not self.pending_effect_morph or self.is_despawning or self.scene() is None:
+            self.pending_effect_morph = False
+            return
+
+        self.pending_effect_morph = False
+
+        if self.glyph_animation_dosage() <= 0 or not self.effect_morph_samples:
+            self.is_animating_effect    = False
+            self.cached_effect_envelope = list(self.effect_morph_target)
+            self.sync_cache_mode()
+            self.update()
+            
+            return
+
+        self.is_animating_effect = True
+        self.sync_cache_mode()
+
+        self.effect_morph_progress_handle.stop()
+        self.effect_morph_progress_handle.set_base(0.0)
+        self.effect_morph_progress_handle.play_curve(
+            keyframes                  = [(0.0, 0.0), (1.0, 1.0)],
+            duration_ms                = 240,
+            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            multiply_duration_by_speed = False,
+            finished                   = self.on_effect_morph_finished
+        )
+
+    def on_effect_morph_progress_changed(self, progress: float) -> None:
+        if not self.is_animating_effect:
+            return
+
+        self.update()
+
+    def on_effect_morph_finished(self) -> None:
+        self.is_animating_effect    = False
+        self.cached_effect_envelope = list(self.effect_morph_target)
+        self.effect_morph_samples   = []
+        self.effect_morph_target    = []
+
+        self.sync_cache_mode()
+        self.update()
+
+    def stop_effect_morph(self) -> None:
+        self.is_animating_effect  = False
+        self.pending_effect_morph = False
+        self.effect_morph_samples = []
+        self.effect_morph_target  = []
+
+        if self.effect_morph_timer.isActive():
+            self.effect_morph_timer.stop()
+
+        self.effect_morph_progress_handle.stop()
+        self.effect_morph_progress_handle.set_base(1.0)
+
+        self.sync_cache_mode()
 
     def stop_horizontal_move(self) -> None:
         self.is_moving_horizontally = False
-
-        try:
-            self.position_x_handle.stop_targeting()
-
-        except Exception:
-            pass
+        self.position_x_handle.stop_targeting()
 
         self.sync_cache_mode()
 
     def stop_vertical_move(self) -> None:
         self.is_moving_vertically = False
 
-        try:
-            self.position_y_handle.stop_targeting()
-
-        except Exception:
-            pass
-
+        self.position_y_handle.stop_targeting()
         self.sync_cache_mode()
 
     def stop_vertical_refusal(self) -> None:
         self.is_bumping_vertically = False
 
-        try:
-            self.bump_y_offset_handle.stop()
-            self.bump_y_offset_handle.set_base(0.0)
-
-        except Exception:
-            pass
+        self.bump_y_offset_handle.stop()
+        self.bump_y_offset_handle.set_base(0.0)
 
         self.sync_cache_mode()
 
     def stop_width_animation(self) -> None:
         self.is_resizing_width = False
-
-        try:
-            self.width_handle.stop_targeting()
-
-        except Exception:
-            pass
+        self.width_handle.stop_targeting()
 
         self.sync_cache_mode()
 
@@ -1647,10 +4169,15 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             self.spawn_scale_handle.set_base(1.0)
             self.set_animating(False)
 
-        if self.is_animating_keyframes:
-            self.stop_keyframe_animation()
-            self.pending_fade_keyframes = list(self.keyframe_animation_target)
-            self.fade_initial_keyframes = list(self.pending_fade_keyframes)
+        if float(self.opacity_handle.value) < 1.0:
+            self.opacity_handle.stop()
+            self.opacity_handle.set_base(1.0)
+            self.set_animating(False)
+
+        if abs(float(self.rotation_handle.value)) > 0.001:
+            self.rotation_handle.stop()
+            self.rotation_handle.set_base(0.0)
+            self.set_animating(False)
 
         self.stop_vertical_refusal()
 
@@ -1734,11 +4261,14 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
     def on_spawn_finished(self) -> None:
         self.spawn_scale_handle.set_base(1.0)
+        self.opacity_handle.set_base(1.0)
+        self.rotation_handle.set_base(0.0)
         self.set_animating(False)
 
     def on_despawn_finished(self) -> None:
         self.clear_edge_cursor_target()
         self.stop_keyframe_animation()
+        self.stop_effect_morph()
         self.stop_horizontal_move()
         self.stop_vertical_move()
         self.stop_vertical_refusal()
@@ -1771,7 +4301,7 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         is_alt = (
             alt_pressed
             if alt_pressed is not None
-            else bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.AltModifier)
+            else bool(QApplication.queryKeyboardModifiers() & Qt.KeyboardModifier.AltModifier)
         )
 
         if is_alt:
@@ -1811,6 +4341,23 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             target_width  = float(Constants.CURSOR_GLYPH_EDGE_BAR_WIDTH)
         )
 
+    def calculate_body_cursor_metrics(self) -> tuple[QPointF, float]:
+        center_x      = self.visual_width_px * 0.5
+        glyph_height  = float(self.conductor.box_height)
+        center_scene  = self.mapToScene(QPointF(center_x, glyph_height * 0.5))
+        top_scene     = self.mapToScene(QPointF(center_x, 0.0))
+        bottom_scene  = self.mapToScene(QPointF(center_x, glyph_height))
+        transform     = self.conductor.viewportTransform()
+        center_view   = transform.map(center_scene)
+        top_view      = transform.map(top_scene)
+        bottom_view   = transform.map(bottom_scene)
+        origin_global = QPointF(self.conductor.viewport().mapToGlobal(QPoint(0, 0)))
+
+        global_anchor = origin_global + center_view
+        target_height = math.hypot(bottom_view.x() - top_view.x(), bottom_view.y() - top_view.y())
+
+        return global_anchor, target_height
+
     def push_glyph_cursor_kind(self, kind: str) -> None:
         host_window = self.conductor.window()
 
@@ -1818,21 +4365,10 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             return
 
         global_anchor = None
-        target_height  = 0.0
+        target_height = 0.0
 
         if kind == "body":
-            center_x      = self.visual_width_px * 0.5
-            glyph_height  = float(self.conductor.box_height)
-            center_scene  = self.mapToScene(QPointF(center_x, glyph_height * 0.5))
-            top_scene     = self.mapToScene(QPointF(center_x, 0.0))
-            bottom_scene  = self.mapToScene(QPointF(center_x, glyph_height))
-            transform     = self.conductor.viewportTransform()
-            center_view   = transform.map(center_scene)
-            top_view      = transform.map(top_scene)
-            bottom_view   = transform.map(bottom_scene)
-            origin_global = QPointF(self.conductor.viewport().mapToGlobal(QPoint(0, 0)))
-            global_anchor = origin_global + center_view
-            target_height = math.hypot(bottom_view.x() - top_view.x(), bottom_view.y() - top_view.y())
+            global_anchor, target_height = self.calculate_body_cursor_metrics()
 
         AnimatedCursorOverlay.set_external_glyph_target(
             host_window   = host_window,
@@ -1873,30 +4409,43 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         alt_pressed     = (
             alt_override
             if alt_override is not None
-            else bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.AltModifier)
+            else bool(QApplication.queryKeyboardModifiers() & Qt.KeyboardModifier.AltModifier)
         )
 
-        if alt_pressed and inside_vertical and 0.0 <= x_coordinate_px <= visual_width_px:
-            self.setCursor(Qt.CursorShape.CrossCursor)
+        if not inside_vertical:
+            self.set_cursor_shape(Qt.CursorShape.ArrowCursor)
+            self.clear_edge_cursor_target()
+            
+            return
+
+        if alt_pressed and 0.0 <= x_coordinate_px <= visual_width_px:
+            self.set_cursor_shape(Qt.CursorShape.CrossCursor)
 
             is_video = bool(self.data and self.data.get("video"))
             self.push_glyph_cursor_kind("body" if is_video else "aim")
+            
             return
 
-        edge_side = self.resolve_edge_side(x_coordinate_px, alt_pressed) if inside_vertical else None
+        edge_side = self.resolve_edge_side(x_coordinate_px, alt_pressed)
 
         if edge_side is not None:
-            self.setCursor(Qt.CursorShape.SizeHorCursor)
+            self.set_cursor_shape(Qt.CursorShape.SizeHorCursor)
             self.push_edge_cursor_target(edge_side)
+            
             return
 
-        if inside_vertical and 0.0 <= x_coordinate_px <= visual_width_px:
-            self.setCursor(Qt.CursorShape.OpenHandCursor)
+        if 0.0 <= x_coordinate_px <= visual_width_px:
+            self.set_cursor_shape(Qt.CursorShape.OpenHandCursor)
             self.push_glyph_cursor_kind("body")
+            
             return
 
-        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.set_cursor_shape(Qt.CursorShape.ArrowCursor)
         self.clear_edge_cursor_target()
+
+    def set_cursor_shape(self, shape: Qt.CursorShape) -> None:
+        if self.cursor().shape() != shape:
+            self.setCursor(shape)
 
     def refresh_hover_cursor(self, alt_override: bool | None = None) -> None:
         if self.last_hover_local_pos is None:
@@ -1923,8 +4472,8 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         self.clear_edge_cursor_target()
 
-    # Events
-    
+    # Event Handling
+
     def hoverEnterEvent(self, event: QGraphicsSceneHoverEvent) -> None:
         self.last_hover_local_pos = event.pos()
 
@@ -1954,18 +4503,10 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         super().hoverMoveEvent(event)
 
-    def itemChange(
-            self,
-            change: QGraphicsItem.GraphicsItemChange,
-            value:  object
-        ) -> object:
-
-        if change != QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
-            return super().itemChange(change, value)
-
+    def handle_item_selected_state_change(self, is_selected: bool) -> None:
         glyph_controller = self.conductor.glyph_controller
 
-        if value:
+        if is_selected:
             was_clicked      = self.was_clicked
             self.was_clicked = False
 
@@ -1990,6 +4531,17 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         glyph_controller.schedule_occlusion_refresh_for_track(self.track)
 
+    def itemChange(
+            self,
+            change: QGraphicsItem.GraphicsItemChange,
+            value:  object
+        ) -> object:
+
+        if change != QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
+            return super().itemChange(change, value)
+
+        self.handle_item_selected_state_change(bool(value))
+
         return super().itemChange(change, value)
 
     def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
@@ -2001,44 +4553,89 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         super().mouseDoubleClickEvent(event)
 
+    def handle_right_button_press(
+            self,
+            event:          QGraphicsSceneMouseEvent,
+            local_position: QPointF,
+            alt_pressed:    bool
+        ) -> None:
+
+        fade_controller = self.conductor.glyph_fade_controller
+
+        if alt_pressed and (self.keyframes or self.pending_fade_keyframes):
+            self.push_glyph_cursor_kind("aim")
+            fade_controller.glyph_keyframe_edited.emit()
+            
+            fade_controller.handle_fade_delete(
+                self,
+                local_position,
+                self.visual_width_px,
+                self.keyframe_line_padding
+            )
+            
+            event.accept()
+            return
+
+        self.clear_edge_cursor_target()
+
+        if not self.isSelected():
+            if not (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+                self.conductor.glyph_controller.clear_selection()
+
+            self.was_clicked = True
+            self.setSelected(True)
+
+        event.accept()
+
+    def handle_left_button_alt_press(
+            self,
+            event:          QGraphicsSceneMouseEvent,
+            local_position: QPointF
+        ) -> None:
+
+        fade_controller = self.conductor.glyph_fade_controller
+
+        if not self.keyframes:
+            if self.data and self.data.get("video"):
+                self.push_glyph_cursor_kind("body")
+                fade_controller.tooltip_requested.emit("Keyframes are not supported on video glyphs.")
+                self.standard_press(event)
+                
+                return
+
+            self.push_glyph_cursor_kind("aim")
+            fade_controller.glyph_keyframe_edited.emit()
+            fade_controller.apply_default_fade_at_click(self)
+            
+            return
+
+        self.push_glyph_cursor_kind("aim")
+        fade_controller.glyph_keyframe_edited.emit()
+        fade_controller.handle_fade_press(
+            self,
+            local_position,
+            self.visual_width_px,
+            self.conductor.box_height,
+            self.border_width_px,
+            self.keyframe_line_padding
+        )
+
+        event.accept()
+
     def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if self.is_despawning:
             return
 
-        local_pos                 = event.pos()
-        self.last_hover_local_pos = local_pos
+        local_position            = event.pos()
+        self.last_hover_local_pos = local_position
 
         alt_pressed = bool(
             (event.modifiers() & Qt.KeyboardModifier.AltModifier) or
-            (QApplication.keyboardModifiers() & Qt.KeyboardModifier.AltModifier)
+            (QApplication.queryKeyboardModifiers() & Qt.KeyboardModifier.AltModifier)
         )
 
-        fade_controller = self.conductor.glyph_fade_controller
-
         if event.button() == Qt.MouseButton.RightButton:
-            self.marquee_select_animation()
-
-            if alt_pressed and (self.keyframes or self.pending_fade_keyframes):
-                self.push_glyph_cursor_kind("aim")
-                fade_controller.glyph_keyframe_edited.emit()
-                fade_controller.handle_fade_delete(
-                    self,
-                    local_pos,
-                    self.visual_width_px,
-                    self.keyframe_line_padding
-                )
-                event.accept()
-                return
-
-            self.clear_edge_cursor_target()
-
-            if not self.isSelected():
-                if not (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
-                    self.conductor.glyph_controller.clear_selection()
-
-                self.setSelected(True)
-
-            event.accept()
+            self.handle_right_button_press(event, local_position, alt_pressed)
             return
 
         self.capture_current_visual_state()
@@ -2048,41 +4645,8 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         super().mousePressEvent(event)
 
-        if alt_pressed and not self.keyframes:
-            if self.data and self.data.get("video"):
-                self.push_glyph_cursor_kind("body")
-                fade_controller.tooltip_requested.emit("Keyframes are not supported on video glyphs.")
-                self.standard_press(event)
-                return
-
-            self.push_glyph_cursor_kind("aim")
-            fade_controller.glyph_keyframe_edited.emit()
-            fade_controller.apply_default_fade_at_click(
-                self,
-                local_pos,
-                self.visual_width_px,
-                self.conductor.box_height,
-                self.keyframe_line_padding
-            )
-            return
-
-        if not self.keyframes:
-            self.standard_press(event)
-            self.sync_edge_cursor_from_interaction()
-            return
-
         if alt_pressed:
-            self.push_glyph_cursor_kind("aim")
-            fade_controller.glyph_keyframe_edited.emit()
-            fade_controller.handle_fade_press(
-                self,
-                local_pos,
-                self.visual_width_px,
-                self.conductor.box_height,
-                self.border_width_px,
-                self.keyframe_line_padding
-            )
-            event.accept()
+            self.handle_left_button_alt_press(event, local_position)
             return
 
         self.standard_press(event)
@@ -2101,6 +4665,7 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
                 self.border_width_px,
                 self.keyframe_line_padding
             )
+            
             event.accept()
             return
 
@@ -2123,29 +4688,102 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         if self.interaction_mode in ("resize_left", "resize_right"):
             self.sync_edge_cursor_from_interaction()
 
+        dosage = self.glyph_animation_dosage()
+
+        if self.interaction_mode == "move" and dosage >= 15:
+            raw_velocity_x              = event.scenePos().x() - self.last_drag_scene_x
+            smoothing_factor            = 0.35
+            self.drag_smoothed_velocity = self.drag_smoothed_velocity * (1.0 - smoothing_factor) + raw_velocity_x * smoothing_factor
+            velocity_x                  = self.drag_smoothed_velocity
+            factor                      = self.size_animation_factor() if dosage >= 15 else 1.0
+
+            self.set_animating(True)
+            sway_angle = max(-4.5 * factor, min(4.5 * factor, velocity_x * 0.25 * factor))
+
+            self.rotation_handle.set_target(
+                value                      = sway_angle,
+                duration_ms                = 110,
+                easing_function            = LoomEngine.Easing.ease_out_cubic,
+                multiply_duration_by_speed = False
+            )
+
+            self.last_drag_scene_x = event.scenePos().x()
+
     def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         if self.is_despawning:
             return
 
-        local_pos = event.pos()
+        local_position = event.pos()
 
         if self.keyframes and self.fade_is_dragging:
             self.conductor.glyph_fade_controller.handle_fade_release(self)
-            self.last_hover_local_pos = local_pos
-            self.sync_cursor_at_position(local_pos)
+            self.last_hover_local_pos = local_position
+            self.sync_cursor_at_position(local_position)
+            
             event.accept()
 
         if self.interaction_mode:
+            was_moving              = self.interaction_mode == "move"
+            was_resizing            = self.interaction_mode in ("resize_left", "resize_right")
+            dosage                  = self.glyph_animation_dosage()
             self.interaction_mode   = None
             self.fade_is_dragging   = False
             self.fade_dragged_index = None
+
+            self.drag_smoothed_velocity = 0.0
+            self.resize_smoothed_delta  = 0.0
 
             self.conductor.glyph_drag_controller.end_drag()
             self.conductor.mouse_controller.drag_scroll_stopped.emit()
             self.conductor.tooltip.hide_tooltip()
 
-            self.last_hover_local_pos = local_pos
-            self.sync_cursor_at_position(local_pos)
+            if was_resizing and dosage >= 15:
+                self.position_x_handle.set_target(
+                    value                      = self.ms_to_px(self.start_ms),
+                    duration_ms                = 170,
+                    easing_function            = LoomEngine.Easing.ease_out_back,
+                    multiply_duration_by_speed = False
+                )
+                
+                self.width_handle.set_target(
+                    value                      = self.ms_to_px(self.duration_ms),
+                    duration_ms                = 170,
+                    easing_function            = LoomEngine.Easing.ease_out_back,
+                    multiply_duration_by_speed = False
+                )
+                
+                self.tilt_y_handle.play_curve(
+                    keyframes                  = [(0.0, float(self.tilt_y_handle.value)), (1.0, 0.0)],
+                    duration_ms                = 260,
+                    easing_function            = LoomEngine.Easing.ease_out_elastic,
+                    multiply_duration_by_speed = False,
+                    finished                   = lambda: self.set_animating(False)
+                )
+
+            elif was_moving and (abs(float(self.tilt_y_handle.value)) > 0.05 or abs(float(self.rotation_handle.value)) > 0.05):
+                return_easing   = LoomEngine.Easing.ease_out_elastic if dosage >= 15 else LoomEngine.Easing.ease_out_cubic
+                return_duration = 320 if dosage >= 15 else 220
+
+                self.rotation_handle.play_curve(
+                    keyframes                  = [(0.0, float(self.rotation_handle.value)), (1.0, 0.0)],
+                    duration_ms                = return_duration,
+                    easing_function            = return_easing,
+                    multiply_duration_by_speed = False
+                )
+                
+                self.tilt_y_handle.play_curve(
+                    keyframes                  = [(0.0, float(self.tilt_y_handle.value)), (1.0, 0.0)],
+                    duration_ms                = return_duration,
+                    easing_function            = return_easing,
+                    multiply_duration_by_speed = False,
+                    finished                   = lambda: self.set_animating(False)
+                )
+
+            elif was_moving or was_resizing:
+                self.set_animating(False)
+
+            self.last_hover_local_pos = local_position
+            self.sync_cursor_at_position(local_position)
 
             event.accept()
 
@@ -2154,16 +4792,21 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
     # Interaction Helpers
 
     def reset_interaction_state(self) -> None:
-        self.interaction_mode   = None
-        self.fade_is_dragging   = False
-        self.fade_dragged_index = None
+        self.interaction_mode       = None
+        self.fade_is_dragging       = False
+        self.fade_dragged_index     = None
+        self.drag_smoothed_velocity = 0.0
+        self.resize_smoothed_delta  = 0.0
 
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self.clear_edge_cursor_target()
 
     def standard_press(self, event: QGraphicsSceneMouseEvent) -> None:
-        self.drag_start_position = event.scenePos()
-        self.interaction_mode    = None
+        self.drag_start_position    = event.scenePos()
+        self.last_drag_scene_x      = self.drag_start_position.x()
+        self.interaction_mode       = None
+        self.drag_smoothed_velocity = 0.0
+        self.resize_smoothed_delta  = 0.0
 
         self.press_animation(event.pos())
 
@@ -2181,9 +4824,17 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         if x_position_px < margin_px:
             self.interaction_mode = "resize_left"
+            self.position_x_handle.stop_targeting()
+            self.position_x_handle.set_base(self.pos().x())
+            self.width_handle.stop_targeting()
+            self.width_handle.set_base(visual_width_px)
 
         elif x_position_px > visual_width_px - margin_px:
             self.interaction_mode = "resize_right"
+            self.position_x_handle.stop_targeting()
+            self.position_x_handle.set_base(self.pos().x())
+            self.width_handle.stop_targeting()
+            self.width_handle.set_base(visual_width_px)
 
         else:
             self.interaction_mode = "move"
@@ -2205,7 +4856,7 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         return (-normalized_y * 25.0, -normalized_x * max_tilt_y)
 
-    # Api
+    # API
 
     def set_caching_active(self, active: bool) -> None:
         self.caching_enabled = active
@@ -2220,6 +4871,9 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         if state:
             self.reset_border_opacity()
             self.clear_edge_cursor_target()
+
+            if self.conductor.glyph_controller.hovered_item is self:
+                self.conductor.glyph_controller.clear_hovered_item()
 
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemHasNoContents, state)
         self.setAcceptedMouseButtons(
@@ -2243,22 +4897,58 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         self.prepareGeometryChange()
         self.setPos(target_x_px, target_y_px)
-        self.current_width_px = target_width_px
+        self.position_x_handle.set_base(target_x_px)
+        self.width_handle.set_base(target_width_px)
         self.update()
+
+    def sync_geometry_keyframes(self, animate_movement: bool) -> None:
+        extracted_keyframes = self.keyframes
+        target_keyframes    = list(extracted_keyframes) if extracted_keyframes else []
+
+        if animate_movement and target_keyframes != self.get_logical_fade_keyframes():
+            self.animate_keyframes_transition(target_keyframes)
+            return
+
+        if not self.is_animating_keyframes:
+            had_keyframes = bool(self.pending_fade_keyframes)
+
+            if had_keyframes != bool(target_keyframes):
+                self.prepareGeometryChange()
+
+            self.pending_fade_keyframes  = target_keyframes
+            self.pending_fade_dot_scales = [1.0] * len(target_keyframes)
+            self.fade_initial_keyframes  = list(self.pending_fade_keyframes)
+
+    def apply_movement_geometry(
+            self,
+            animate_movement:  bool,
+            target_x_px:       float,
+            target_fixed_y_px: float,
+            target_y_px:       float,
+            target_width_px:   float,
+            geometry_changed:  bool
+        ) -> None:
+
+        if animate_movement:
+            self.animate_horizontal_move(target_x_px)
+            self.animate_vertical_move(target_fixed_y_px)
+            self.animate_width_resize(target_width_px)
+            return
+
+        self.stop_horizontal_move()
+        self.stop_vertical_move()
+        self.stop_width_animation()
+        self.fixed_y_px = target_fixed_y_px
+
+        if geometry_changed:
+            self.setPos(target_x_px, target_y_px)
+            self.current_width_px = target_width_px
 
     def update_geometry(self, animate_movement: bool = False) -> None:
         if not self.data and self.despawn_duration_ms is None:
             return
 
-        extracted_keyframes = self.keyframes
-        target_keyframes    = list(extracted_keyframes) if extracted_keyframes else []
-
-        if animate_movement and target_keyframes != self.pending_fade_keyframes:
-            self.animate_keyframes_transition(target_keyframes)
-
-        elif not self.is_animating_keyframes:
-            self.pending_fade_keyframes = target_keyframes
-            self.fade_initial_keyframes = list(self.pending_fade_keyframes)
+        self.sync_geometry_keyframes(animate_movement)
 
         target_fixed_y_px = self.calculate_y_pos()
         target_x_px       = self.ms_to_px(self.start_ms)
@@ -2282,20 +4972,14 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             self.prepareGeometryChange()
             self.cached_box_height = new_height
 
-        if animate_movement:
-            self.animate_horizontal_move(target_x_px)
-            self.animate_vertical_move(target_fixed_y_px)
-            self.animate_width_resize(target_width_px)
-
-        else:
-            self.stop_horizontal_move()
-            self.stop_vertical_move()
-            self.stop_width_animation()
-            self.fixed_y_px = target_fixed_y_px
-
-            if geometry_changed:
-                self.setPos(target_x_px, target_y_px)
-                self.current_width_px = target_width_px
+        self.apply_movement_geometry(
+            animate_movement,
+            target_x_px,
+            target_fixed_y_px,
+            target_y_px,
+            target_width_px,
+            geometry_changed
+        )
 
         self.sync_cache_mode()
         self.update()
@@ -2303,11 +4987,15 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
     def remove_glyph(self, animate: bool = True) -> None:
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self.clear_edge_cursor_target()
+
+        if self.conductor.glyph_controller.hovered_item is self:
+            self.conductor.glyph_controller.clear_hovered_item()
+
         self.prepare_for_despawn()
         self.is_despawning = True
         self.sync_cache_mode()
 
-        if Constants.current_settings["glyph_spawn_animation"] and animate:
+        if self.glyph_animation_dosage() > 0 and animate:
             self.despawn_animation()
 
         else:
@@ -2321,3 +5009,194 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.update_stack_cache()
         self.sync_cache_mode()
         self.update()
+
+# Drop Ghost Graphics Object
+
+class DropGhostItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
+    def __init__(self, conductor) -> None:
+        super().__init__()
+
+        self.conductor   = conductor
+        self.width_px    = 80.0
+        self.height_px   = 32.0
+        self.target_y_px = 0.0
+        self.label_text  = ""
+        self.is_hiding   = False
+
+        self.cached_pen   = QPen(QColor(Styles.Colors.NothingAccent), 1.6, Qt.PenStyle.DashLine)
+        self.cached_brush = QBrush(QColor(
+            255,
+            255,
+            255,
+            42
+        ))
+        self.cached_font  = Utils.NType(9)
+        self.text_color   = QColor(
+            255,
+            255,
+            255,
+            230
+        )
+
+        self.position_x_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "drop_ghost_x",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_position_x_changed
+        )
+
+        self.opacity_handle = LoomEngine.ui_engine.bind(
+            owner      = self,
+            name       = "drop_ghost_opacity",
+            base_value = 0.0,
+            mix_mode   = LoomEngine.MixMode.REPLACE,
+            on_change  = self.on_visual_updated
+        )
+
+        self.setZValue(1000.0)
+        self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
+        self.hide()
+
+    # Geometry
+
+    def boundingRect(self) -> QRectF:
+        return QRectF(
+            -2.0,
+            -2.0,
+            self.width_px + 4.0,
+            self.height_px + 4.0
+        )
+
+    # Painting
+
+    def paint(
+            self,
+            painter: QPainter,
+            option:  QStyleOptionGraphicsItem,
+            widget:  QWidget | None = None
+        ) -> None:
+
+        opacity = max(0.0, min(1.0, float(self.opacity_handle.value)))
+
+        if opacity <= 0.005:
+            return
+
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setOpacity(opacity)
+
+        radius_px = min(8.0, self.width_px * 0.4, self.height_px * 0.4)
+        rectangle = QRectF(
+            0.0,
+            0.0,
+            self.width_px,
+            self.height_px
+        )
+
+        painter.setPen(self.cached_pen)
+        painter.setBrush(self.cached_brush)
+        painter.drawRoundedRect(rectangle, radius_px, radius_px)
+
+        if self.width_px < 40.0 or not self.label_text:
+            return
+
+        text_rectangle = rectangle.adjusted(
+            8.0,
+            0.0,
+            -8.0,
+            0.0
+        )
+        elided_text    = painter.fontMetrics().elidedText(
+            self.label_text,
+            Qt.TextElideMode.ElideRight,
+            max(1, int(text_rectangle.width()))
+        )
+
+        painter.setFont(self.cached_font)
+        painter.setPen(self.text_color)
+        painter.drawText(text_rectangle, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), elided_text)
+
+    # Animation Callbacks
+
+    def on_position_x_changed(self, value: float) -> None:
+        self.setPos(float(value), self.target_y_px)
+
+    def on_visual_updated(self, value: float) -> None:
+        self.update()
+
+    def on_hide_finished(self) -> None:
+        if not self.is_hiding:
+            return
+
+        self.is_hiding = False
+        self.hide()
+
+    # API
+
+    def show_ghost(
+            self,
+            start_px:  float,
+            y_px:      float,
+            width_px:  float,
+            height_px: float,
+            label:     str
+        ) -> None:
+
+        self.is_hiding   = False
+        self.target_y_px = y_px
+        self.width_px    = max(10.0, width_px)
+        self.height_px   = max(8.0, height_px)
+        self.label_text  = label
+
+        self.prepareGeometryChange()
+        self.position_x_handle.stop_targeting()
+        self.position_x_handle.set_base(start_px)
+        self.setPos(start_px, y_px)
+        self.show()
+
+        self.opacity_handle.play_curve(
+            keyframes                  = [(0.0, float(self.opacity_handle.value)), (1.0, 1.0)],
+            duration_ms                = 160,
+            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            multiply_duration_by_speed = False
+        )
+
+        self.update()
+
+    def update_target(
+            self,
+            start_px:  float,
+            y_px:      float,
+            width_px:  float,
+            height_px: float,
+            label:     str
+        ) -> None:
+
+        self.prepareGeometryChange()
+        self.target_y_px = y_px
+        self.width_px    = max(10.0, width_px)
+        self.height_px   = max(8.0, height_px)
+        self.label_text  = label
+        self.setPos(self.pos().x(), y_px)
+
+        self.position_x_handle.set_target(
+            value                      = start_px,
+            duration_ms                = 110,
+            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            multiply_duration_by_speed = False
+        )
+        
+        self.update()
+
+    def hide_ghost(self) -> None:
+        if not self.isVisible() or self.is_hiding:
+            return
+
+        self.is_hiding = True
+        self.opacity_handle.play_curve(
+            keyframes                  = [(0.0, float(self.opacity_handle.value)), (1.0, 0.0)],
+            duration_ms                = 160,
+            easing_function            = LoomEngine.Easing.ease_out_cubic,
+            multiply_duration_by_speed = False,
+            finished                   = self.on_hide_finished
+        )

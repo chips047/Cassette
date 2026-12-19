@@ -2,7 +2,8 @@ import sys
 import ctypes
 import ctypes.util
 
-from enum import Enum
+from enum          import Enum
+from System.Common import Constants
 
 # Enumerations
 
@@ -10,7 +11,6 @@ class HapticType(Enum):
     GENERIC   = 0
     ALIGNMENT = 1
     LEVEL     = 2
-
 
 class HapticPerformanceTime(Enum):
     DEFAULT        = 0
@@ -20,10 +20,10 @@ class HapticPerformanceTime(Enum):
 # Controller Engine
 
 class MacHapticController:
-    is_supported:     bool
-    performer:        int    | None
-    perform_function: object | None
-    selector:         int    | None
+    is_supported:      bool
+    performer        = None
+    perform_function = None
+    selector         = None
 
     def __init__(self) -> None:
         self.is_supported     = sys.platform == "darwin"
@@ -54,13 +54,14 @@ class MacHapticController:
         objective_c = ctypes.cdll.LoadLibrary(objective_c_path)
         ctypes.cdll.LoadLibrary(application_kit_path)
 
-        objective_c.objc_getClass.restype  = ctypes.c_void_p
-        objective_c.objc_getClass.argtypes = [ctypes.c_char_p]
+        objective_c.objc_getClass.restype     = ctypes.c_void_p
+        objective_c.objc_getClass.argtypes    = [ctypes.c_char_p]
 
         objective_c.sel_registerName.restype  = ctypes.c_void_p
         objective_c.sel_registerName.argtypes = [ctypes.c_char_p]
 
         manager_class = objective_c.objc_getClass(b"NSHapticFeedbackManager")
+        
         if not manager_class:
             self.is_supported = False
             return
@@ -78,11 +79,13 @@ class MacHapticController:
         )(message_send_address)
 
         default_performer_selector = objective_c.sel_registerName(b"defaultPerformer")
+        
         if not default_performer_selector:
             self.is_supported = False
             return
 
         self.performer = get_performer_function(manager_class, default_performer_selector)
+        
         if not self.performer:
             self.is_supported = False
             return
@@ -108,7 +111,10 @@ class MacHapticController:
         feedback_type:    HapticType            = HapticType.ALIGNMENT,
         performance_time: HapticPerformanceTime = HapticPerformanceTime.NOW
     ) -> None:
-        
+
+        if not Constants.current_settings.get("haptics_enabled", True):
+            return
+
         if not self.is_supported:
             return
 

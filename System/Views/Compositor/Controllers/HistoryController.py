@@ -13,6 +13,7 @@ from PyQt6.QtCore import (
 # History Controller
 
 class HistoryController(QObject):
+    action_applied    = pyqtSignal(object, bool)
     undo_performed    = pyqtSignal(str)
     redo_performed    = pyqtSignal(str)
     history_changed   = pyqtSignal()
@@ -39,13 +40,7 @@ class HistoryController(QObject):
     # Stack Management
 
     def push_action(self, action: object) -> None:
-        is_modify_noop = (
-            hasattr(action, "glyphs_before_modify") and
-            hasattr(action, "glyphs_after_modify") and
-            action.glyphs_before_modify == action.glyphs_after_modify
-        )
-
-        if is_modify_noop:
+        if action.is_noop():
             return
 
         self.undo_stack.append(action)
@@ -73,6 +68,7 @@ class HistoryController(QObject):
             action.undo()
             self.redo_stack.append(action)
             self.history_changed.emit()
+            self.action_applied.emit(action, True)
 
             if not is_ping_pong:
                 description = action.get_description()
@@ -99,6 +95,7 @@ class HistoryController(QObject):
             action.redo()
             self.undo_stack.append(action)
             self.history_changed.emit()
+            self.action_applied.emit(action, False)
 
             if not is_ping_pong:
                 description = action.get_description()

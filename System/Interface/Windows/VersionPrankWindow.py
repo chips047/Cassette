@@ -4,7 +4,6 @@ import os
 import re
 
 from PyQt6.QtCore import (
-    Qt,
     QUrl,
     QTimer
 )
@@ -24,11 +23,10 @@ from PyQt6.QtMultimediaWidgets import QVideoWidget
 
 from System.Common import (
     Utils,
-    Styles,
     Constants
 )
 
-from System.Services import Player
+from System.Services  import Player
 from System.Interface import Widgets
 
 from System.Interface.Windows.FloatingWindowGPU import FloatingWindowGPU
@@ -63,10 +61,8 @@ def should_show_version_prank() -> bool:
 
     return bool(is_og_user)
 
-
 def mark_version_prank_as_seen() -> None:
     Constants.current_settings.set_value(SETTING_PRANK_V1_SHOWN_KEY, True)
-
 
 # Version Prank Window
 
@@ -102,6 +98,7 @@ class VersionPrankWindow(FloatingWindowGPU):
             QSizePolicy.Policy.Fixed,
             QSizePolicy.Policy.Fixed
         )
+
         self.video_widget.setVisible(False)
 
         self.action_button = Widgets.NothingButton("Next")
@@ -132,6 +129,7 @@ class VersionPrankWindow(FloatingWindowGPU):
 
         if stage_index == 0:
             self.title_label.setText("Hello.")
+            
             self.description_label.setText(
                 "`Welcome to Cassette v1.0.`\n\n"
                 "A major milestone in music and glyph synchronization. "
@@ -139,12 +137,14 @@ class VersionPrankWindow(FloatingWindowGPU):
                 "and introduced groundbreaking features.\n\n"
                 "Take a quick look at what's new in this release."
             )
+
             self.footnote_label.setVisible(False)
             self.video_widget.setVisible(False)
             self.action_button.setText("Next")
 
         elif stage_index == 1:
             self.title_label.setText("Cassette AI*")
+            
             self.description_label.setText(
                 "`Meet Cassette AI*.`\n\n"
                 "Harness the revolutionary next-generation neural matrix directly inside your timeline. "
@@ -152,36 +152,41 @@ class VersionPrankWindow(FloatingWindowGPU):
                 "polyphonic audio textures, optimizes composition synergies using multimodal neural reasoning, "
                 "and transforms your creative workflow into an effortless prompt - driven cloud experience ce ce BSHJDFBSDJC."
             )
+            
             self.footnote_label.setVisible(True)
             self.video_widget.setVisible(False)
             self.action_button.setText("Next")
 
         elif stage_index == 2:
             self.title_label.setText("Telemetry")
+            
             self.description_label.setText(
                 "`We have added telemetry.`\n\n"
                 "Warning: You can't disable it, because it helps me to continue the development.\n\n"
                 "Every single mouse movement, key press, and session metric is securely relayed "
                 "to our central processing cluster to guarantee peak ecosystem synergy."
             )
+            
             self.footnote_label.setVisible(False)
             self.video_widget.setVisible(False)
             self.action_button.setText("Next")
 
         elif stage_index == 3:
             self.title_label.setText("The Future")
-            self.description_label.setText("`Meet the new Cassette: clean AI experience.`")
+            self.description_label.setText("***/`Meet the new Cassette: clean AI experience.`/***")
             self.footnote_label.setVisible(False)
             self.video_widget.setVisible(True)
             self.action_button.setText("Play Video")
 
         elif stage_index == 4:
             self.title_label.setText("Just kidding.")
+            
             self.description_label.setText(
                 "`Just kidding. Let me tell you something:`\n\n"
                 "Only OG users that used Cassette before this version see this window.\n\n"
                 "Thank you for being with me in this development journey :3"
             )
+            
             self.footnote_label.setVisible(False)
             self.video_widget.setVisible(False)
             self.action_button.setText("Love you too <3")

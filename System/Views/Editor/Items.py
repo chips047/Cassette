@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import numpy
 import random
-from collections.abc import Callable
+
 from dataclasses import dataclass
 
 from OpenGL import GL
@@ -11,23 +11,22 @@ from OpenGL import GL
 from System.Services import Player
 from System.Common   import Constants
 
-from . import Geometry
 from .GLMesh import GLMesh
+from .       import Geometry
 
 IDENTITY_MATRIX_4 = numpy.eye(4, dtype = numpy.float32)
 
-
 def fill_rotation_matrix(
-        target_matrix:    numpy.ndarray,
-        cosine_yaw:      float,
-        sine_yaw:        float,
-        cosine_pitch:    float,
-        sine_pitch:      float,
-        cosine_roll:     float,
-        sine_roll:       float,
-        translation_x:   float,
-        translation_y:   float,
-        translation_z:   float
+        target_matrix: numpy.ndarray,
+        cosine_yaw:    float,
+        sine_yaw:      float,
+        cosine_pitch:  float,
+        sine_pitch:    float,
+        cosine_roll:   float,
+        sine_roll:     float,
+        translation_x: float,
+        translation_y: float,
+        translation_z: float
     ) -> None:
 
     target_matrix[...] = IDENTITY_MATRIX_4
@@ -72,8 +71,8 @@ def append_box_volume_geometry(
     half_height = box_extents[1] * 0.5
     half_depth  = box_extents[2] * 0.5
 
-    cosine_yaw = math.cos(rotation_yaw)
-    sine_yaw   = math.sin(rotation_yaw)
+    cosine_yaw  = math.cos(rotation_yaw)
+    sine_yaw    = math.sin(rotation_yaw)
 
     def transform_local_point(
             local_x: float,
@@ -81,8 +80,9 @@ def append_box_volume_geometry(
             local_z: float
         ) -> list[float]:
 
-        rotated_x = local_x * cosine_yaw + local_z * sine_yaw
-        rotated_z = -local_x * sine_yaw + local_z * cosine_yaw
+        rotated_x =  local_x * cosine_yaw + local_z * sine_yaw
+        rotated_z = -local_x * sine_yaw   + local_z * cosine_yaw
+        
         return [
             box_center[0] + rotated_x,
             box_center[1] + local_y,
@@ -132,7 +132,13 @@ def append_television_unit_geometry(
     ) -> None:
 
     cabinet_extents = numpy.array([television_width, television_height, television_depth], dtype = numpy.float32)
-    append_box_volume_geometry(target_buffer, position_center, cabinet_extents, rotation_yaw, 80.0)
+    append_box_volume_geometry(
+        target_buffer,
+        position_center,
+        cabinet_extents,
+        rotation_yaw,
+        80.0
+    )
 
     screen_width       = television_width * 0.74
     screen_height      = television_height * 0.72
@@ -143,13 +149,10 @@ def append_television_unit_geometry(
     sine_yaw     = math.sin(rotation_yaw)
     front_offset = television_depth * 0.5 + 0.005
 
-    def transform_screen_point(
-            offset_horizontal: float,
-            offset_vertical:   float
-        ) -> list[float]:
-
+    def transform_screen_point(offset_horizontal: float, offset_vertical: float) -> list[float]:
         rotated_x = offset_horizontal * cosine_yaw + front_offset * sine_yaw
         rotated_z = -offset_horizontal * sine_yaw + front_offset * cosine_yaw
+        
         return [
             position_center[0] + rotated_x,
             position_center[1] + offset_vertical,
@@ -177,9 +180,9 @@ def append_television_unit_geometry(
 
 class TelevisionCollection:
     def __init__(self) -> None:
-        self.mesh: GLMesh | None = None
-        self.sound_positions: list[tuple[float, float]] = []
-        self.sound_check_timer_seconds: float = random.uniform(*Constants.TV_SOUND_CHECK_INTERVAL_SECONDS)
+        self.mesh                      = None
+        self.sound_positions           = []
+        self.sound_check_timer_seconds = random.uniform(*Constants.TV_SOUND_CHECK_INTERVAL_SECONDS)
 
     def build_mesh(
             self,
@@ -190,6 +193,7 @@ class TelevisionCollection:
 
         candidate_floor_tiles = []
         cluster_count         = random.randint(12, 18)
+
         self.sound_positions.clear()
 
         for tile_x in range(2, maze_dimension - 2):
@@ -220,6 +224,7 @@ class TelevisionCollection:
             return
 
         random.shuffle(candidate_floor_tiles)
+
         selected_tiles     = candidate_floor_tiles[:cluster_count]
         collected_vertices = []
 
@@ -258,6 +263,7 @@ class TelevisionCollection:
                 television_depth  = base_template_depth * scale_factor
 
                 cabinet_center = numpy.array([position_x, television_height * 0.5, position_z], dtype = numpy.float32)
+                
                 append_television_unit_geometry(
                     collected_vertices,
                     cabinet_center,
@@ -300,6 +306,7 @@ class TelevisionCollection:
                     wobble_yaw + random.uniform(-0.15, 0.15),
                     select_random_screen_type()
                 )
+                
                 append_television_unit_geometry(
                     collected_vertices,
                     center_two,
@@ -336,6 +343,7 @@ class TelevisionCollection:
                     wobble_yaw,
                     select_random_screen_type()
                 )
+                
                 append_television_unit_geometry(
                     collected_vertices,
                     center_top,
@@ -390,6 +398,7 @@ class TelevisionCollection:
                     wobble_yaw + random.uniform(-0.12, 0.12),
                     select_random_screen_type()
                 )
+                
                 append_television_unit_geometry(
                     collected_vertices,
                     center_two,
@@ -399,6 +408,7 @@ class TelevisionCollection:
                     wobble_yaw + random.uniform(-0.12, 0.12),
                     select_random_screen_type()
                 )
+                
                 append_television_unit_geometry(
                     collected_vertices,
                     center_top,
@@ -416,7 +426,7 @@ class TelevisionCollection:
             self,
             delta_time_seconds:     float,
             player_camera_position: numpy.ndarray,
-            calculate_audio_pan:    Callable[[float, float], float]
+            calculate_audio_pan:    object
         ) -> None:
 
         self.sound_check_timer_seconds -= delta_time_seconds
@@ -425,8 +435,10 @@ class TelevisionCollection:
             return
 
         self.sound_check_timer_seconds = random.uniform(*Constants.TV_SOUND_CHECK_INTERVAL_SECONDS)
+        
         player_x = float(player_camera_position[0])
         player_z = float(player_camera_position[2])
+
         nearby_televisions = [
             (math.hypot(position_x - player_x, position_z - player_z), position_x, position_z)
             for position_x, position_z in self.sound_positions
@@ -437,17 +449,17 @@ class TelevisionCollection:
             return
 
         source_distance, source_x, source_z = min(nearby_televisions)
+        
         distance_gain = max(
             0.0,
             1.0 - source_distance / Constants.TV_SOUND_PROXIMITY_RADIUS
         ) ** Constants.TV_SOUND_DISTANCE_FALLOFF_POWER
+        
         Player.ui_player.play_sound(
-            f"{Constants.ANOMALY_SOUND_DIRECTORY}/{Constants.TV_SOUND_NAME}",
-            volume                 = Constants.TV_SOUND_VOLUME * distance_gain,
-            pan                    = calculate_audio_pan(source_x, source_z),
-            loop                   = Constants.TV_SOUND_LOOP,
-            enable_tone_randomizer = Constants.TV_SOUND_TONE_RANDOMIZER
+            name = f"{Constants.ANOMALY_SOUND_DIRECTORY}/TV",
+            pan  = calculate_audio_pan(source_x, source_z)
         )
+        
         self.sound_check_timer_seconds = random.uniform(*Constants.TV_SOUND_COOLDOWN_SECONDS)
 
     def draw(self) -> None:
@@ -463,7 +475,7 @@ class TelevisionCollection:
 
 class ScannerPickupItem:
     def __init__(self) -> None:
-        self.mesh: GLMesh | None = None
+        self.mesh = None
 
     def build_mesh(self, device_world_position: numpy.ndarray) -> None:
         device_x, device_y, device_z = device_world_position
@@ -496,11 +508,12 @@ class ScannerPickupItem:
 
 class ChipsaEntityManager:
     def __init__(self) -> None:
-        self.mesh: GLMesh | None = None
+        self.mesh = None
 
     def build_mesh(self, aspect_ratio: float) -> None:
         height_span = 0.8
         half_width  = height_span * aspect_ratio * 0.5
+        
         sprite_data = numpy.array([
             -half_width, 0.0,         0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 301.0,
              half_width, 0.0,         0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 301.0,
@@ -530,8 +543,8 @@ class ChipsaEntityManager:
         cosine_yaw = math.cos(yaw_rad)
         sine_yaw   = math.sin(yaw_rad)
 
-        model_matrix = numpy.empty((4, 4), dtype = numpy.float32)
-        model_matrix[...] = IDENTITY_MATRIX_4
+        model_matrix       = numpy.empty((4, 4), dtype = numpy.float32)
+        model_matrix[...]  = IDENTITY_MATRIX_4
         model_matrix[0, 0] = cosine_yaw
         model_matrix[0, 2] = sine_yaw
         model_matrix[2, 0] = -sine_yaw
@@ -540,7 +553,12 @@ class ChipsaEntityManager:
         model_matrix[1, 3] = sprite_position[1]
         model_matrix[2, 3] = sprite_position[2]
 
-        GL.glUniformMatrix4fv(model_uniform_location, 1, GL.GL_FALSE, numpy.ascontiguousarray(model_matrix.T))
+        GL.glUniformMatrix4fv(
+            model_uniform_location,
+            1,
+            GL.GL_FALSE,
+            numpy.ascontiguousarray(model_matrix.T)
+        )
         self.mesh.draw()
 
     def cleanup(self) -> None:
@@ -552,7 +570,7 @@ class ChipsaEntityManager:
 
 class MonsterEntityManager:
     def __init__(self) -> None:
-        self.mesh: GLMesh | None = None
+        self.mesh = None
 
     def build_mesh(self) -> None:
         vertex_data = Geometry.generate_stalker_monster_vertex_buffer()
@@ -574,8 +592,19 @@ class MonsterEntityManager:
             return
 
         GL.glUseProgram(monster_shader_program)
-        GL.glUniformMatrix4fv(uniform_locations["projection"], 1, GL.GL_FALSE, projection_matrix)
-        GL.glUniformMatrix4fv(uniform_locations["view"], 1, GL.GL_FALSE, view_matrix)
+
+        GL.glUniformMatrix4fv(
+            uniform_locations["projection"],
+            1,
+            GL.GL_FALSE,
+            projection_matrix
+        )
+        GL.glUniformMatrix4fv(
+            uniform_locations["view"],
+            1,
+            GL.GL_FALSE,
+            view_matrix
+        )
 
         offset_player = player_camera_position - monster_position
         facing_angle  = math.atan2(offset_player[0], offset_player[2])
@@ -583,8 +612,8 @@ class MonsterEntityManager:
         cosine_facing = math.cos(facing_angle)
         sine_facing   = math.sin(facing_angle)
 
-        monster_matrix = numpy.empty((4, 4), dtype = numpy.float32)
-        monster_matrix[...] = IDENTITY_MATRIX_4
+        monster_matrix       = numpy.empty((4, 4), dtype = numpy.float32)
+        monster_matrix[...]  = IDENTITY_MATRIX_4
         monster_matrix[0, 0] = cosine_facing
         monster_matrix[0, 2] = sine_facing
         monster_matrix[2, 0] = -sine_facing
@@ -593,7 +622,12 @@ class MonsterEntityManager:
         monster_matrix[1, 3] = monster_position[1]
         monster_matrix[2, 3] = monster_position[2]
 
-        GL.glUniformMatrix4fv(uniform_locations["model"], 1, GL.GL_FALSE, numpy.ascontiguousarray(monster_matrix.T))
+        GL.glUniformMatrix4fv(
+            uniform_locations["model"],
+            1,
+            GL.GL_FALSE,
+            numpy.ascontiguousarray(monster_matrix.T)
+        )
         GL.glUniform3fv(uniform_locations["viewPos"], 1, player_camera_position)
         GL.glUniform1f(uniform_locations["time"], elapsed_time_seconds)
         GL.glUniform1f(uniform_locations["twitchIntensity"], 2.2)
@@ -609,12 +643,12 @@ class MonsterEntityManager:
 
 class PaintingCollection:
     def __init__(self) -> None:
-        self.paintings_runtime_list: list[RuntimePaintingItem] = []
-        self.fall_duration_seconds:  float                     = 0.65
-        self.render_matrix:          numpy.ndarray             = numpy.empty((4, 4), dtype = numpy.float32)
-        self.render_matrix_upload:   numpy.ndarray             = numpy.empty((4, 4), dtype = numpy.float32)
-        self.static_mesh:            GLMesh | None              = None
-        self.static_vertex_chunks:   list[numpy.ndarray]       = []
+        self.paintings_runtime_list = []
+        self.fall_duration_seconds  = 0.65
+        self.render_matrix          = numpy.empty((4, 4), dtype = numpy.float32)
+        self.render_matrix_upload   = numpy.empty((4, 4), dtype = numpy.float32)
+        self.static_mesh            = None
+        self.static_vertex_chunks   = []
 
     def build_falling_paintings(
             self,
@@ -635,11 +669,12 @@ class PaintingCollection:
             return
 
         wall_sides = [
-            (0, -1, 0.0),
-            (0, 1, math.pi),
-            (-1, 0, math.pi / 2.0),
-            (1, 0, -math.pi / 2.0)
+            ( 0, -1,  0.0),
+            ( 0,  1,  math.pi),
+            (-1,  0,  math.pi / 2.0),
+            ( 1,  0, -math.pi / 2.0)
         ]
+
         candidates = []
 
         for floor_x in range(1, maze_dimension - 1):
@@ -685,22 +720,27 @@ class PaintingCollection:
         if painting_count == 0:
             return
 
-        selected_positions = random.sample(candidates, painting_count)
-        selected_indices   = random.sample(unspawned_indices, painting_count)
-        layout             = [(0, 3), (1, 3), (2, 2), (3, 1)]
+        selected_positions   = random.sample(candidates, painting_count)
+        selected_indices     = random.sample(unspawned_indices, painting_count)
+        layout               = [(0, 3), (1, 3), (2, 2), (3, 1)]
         static_vertex_chunks = []
 
-        for (position_x, position_z, yaw_radians), picture_index in zip(selected_positions, selected_indices):
-            vertex_data = Geometry.generate_painting_vertex_buffer(picture_index)
-            can_fall    = random.random() < 0.01
+        for (
+            position_x,
+            position_z,
+            yaw_radians
+        ), picture_index in zip(selected_positions, selected_indices):
+            
+            vertex_data   = Geometry.generate_painting_vertex_buffer(picture_index)
+            can_fall      = random.random() < 0.01
             painting_mesh = GLMesh(vertex_data, layout) if can_fall else None
 
             if not can_fall:
                 vertices = vertex_data.reshape(-1, 9)
                 local_positions = vertices[:, :3].copy()
-                local_normals = vertices[:, 3:6].copy()
-                cosine_yaw = math.cos(yaw_radians)
-                sine_yaw = math.sin(yaw_radians)
+                local_normals   = vertices[:, 3:6].copy()
+                cosine_yaw      = math.cos(yaw_radians)
+                sine_yaw        = math.sin(yaw_radians)
 
                 vertices[:, 0] = position_x + local_positions[:, 0] * cosine_yaw + local_positions[:, 2] * sine_yaw
                 vertices[:, 1] = 1.55 + local_positions[:, 1]
@@ -708,6 +748,7 @@ class PaintingCollection:
                 vertices[:, 3] = local_normals[:, 0] * cosine_yaw + local_normals[:, 2] * sine_yaw
                 vertices[:, 4] = local_normals[:, 1]
                 vertices[:, 5] = -local_normals[:, 0] * sine_yaw + local_normals[:, 2] * cosine_yaw
+                
                 static_vertex_chunks.append(vertex_data)
 
             self.paintings_runtime_list.append(
@@ -727,6 +768,7 @@ class PaintingCollection:
 
             if self.static_mesh is None:
                 self.static_mesh = GLMesh(combined_vertices, layout)
+            
             else:
                 self.static_mesh.rebuild(combined_vertices)
 
@@ -749,6 +791,7 @@ class PaintingCollection:
             if not painting.falling and distance_to_player < 4.5:
                 painting.falling  = True
                 audio_pan         = calculate_audio_pan(float(painting.position[0]), float(painting.position[2]))
+                
                 Player.ui_player.play_sound(".vault/Anomaly/SparkPop", pan = audio_pan)
 
             if not painting.falling or painting.impact_sound_played:
@@ -759,11 +802,21 @@ class PaintingCollection:
             if painting.fall_elapsed_seconds >= self.fall_duration_seconds * 0.58:
                 painting.impact_sound_played = True
                 audio_pan                    = calculate_audio_pan(float(painting.position[0]), float(painting.position[2]))
-                Player.ui_player.play_sound(".vault/Anomaly/PaintingCrash", volume = 0.85, pan = audio_pan)
+                
+                Player.ui_player.play_sound(
+                    name        = ".vault/Anomaly/PaintingCrash",
+                    volume      = 0.85,
+                    pan         = audio_pan
+                )
 
     def render(self, model_uniform_location: int) -> None:
         if self.static_mesh is not None:
-            GL.glUniformMatrix4fv(model_uniform_location, 1, GL.GL_FALSE, IDENTITY_MATRIX_4)
+            GL.glUniformMatrix4fv(
+                model_uniform_location,
+                1,
+                GL.GL_FALSE,
+                IDENTITY_MATRIX_4
+            )
             self.static_mesh.draw()
 
         for painting in self.paintings_runtime_list:
@@ -801,14 +854,14 @@ class PaintingCollection:
                     rotation_roll       = 0.25 * painting.fall_tilt_direction * math.exp(-settle_progress * 4.5) * math.cos(settle_progress * math.pi * 2.5)
                     rotation_yaw_wobble = (0.12 + 0.06 * settle_progress) * painting.fall_tilt_direction
 
-            cosine_yaw = math.cos(painting.yaw_radians + rotation_yaw_wobble)
-            sine_yaw   = math.sin(painting.yaw_radians + rotation_yaw_wobble)
+            cosine_yaw   = math.cos(painting.yaw_radians + rotation_yaw_wobble)
+            sine_yaw     = math.sin(painting.yaw_radians + rotation_yaw_wobble)
 
             cosine_pitch = math.cos(rotation_pitch)
             sine_pitch   = math.sin(rotation_pitch)
 
-            cosine_roll = math.cos(rotation_roll)
-            sine_roll   = math.sin(rotation_roll)
+            cosine_roll  = math.cos(rotation_roll)
+            sine_roll    = math.sin(rotation_roll)
 
             fill_rotation_matrix(
                 self.render_matrix,
@@ -824,7 +877,12 @@ class PaintingCollection:
             )
 
             self.render_matrix_upload[...] = self.render_matrix.T
-            GL.glUniformMatrix4fv(model_uniform_location, 1, GL.GL_FALSE, self.render_matrix_upload)
+            GL.glUniformMatrix4fv(
+                model_uniform_location,
+                1,
+                GL.GL_FALSE,
+                self.render_matrix_upload
+            )
             painting.mesh.draw()
 
     def cleanup(self) -> None:
@@ -843,7 +901,7 @@ class PaintingCollection:
 
 class ChairCollection:
     def __init__(self) -> None:
-        self.mesh: GLMesh | None = None
+        self.mesh = None
 
     def build_mesh(
             self,
@@ -873,17 +931,38 @@ class ChairCollection:
 
             seat_center  = numpy.array([position_x, 0.44, position_z], dtype = numpy.float32)
             seat_extents = numpy.array([0.42, 0.08, 0.42], dtype = numpy.float32)
-            append_box_volume_geometry(collected_vertices, seat_center, seat_extents, chair_yaw, 86.0)
+            
+            append_box_volume_geometry(
+                collected_vertices,
+                seat_center,
+                seat_extents,
+                chair_yaw,
+                86.0
+            )
 
             backrest_offset_x = math.sin(chair_yaw) * (-0.18)
             backrest_offset_z = math.cos(chair_yaw) * (-0.18)
             backrest_center   = numpy.array([position_x + backrest_offset_x, 0.72, position_z + backrest_offset_z], dtype = numpy.float32)
             backrest_extents  = numpy.array([0.40, 0.48, 0.06], dtype = numpy.float32)
-            append_box_volume_geometry(collected_vertices, backrest_center, backrest_extents, chair_yaw, 86.0)
+            
+            append_box_volume_geometry(
+                collected_vertices,
+                backrest_center,
+                backrest_extents,
+                chair_yaw,
+                86.0
+            )
 
             pedestal_center  = numpy.array([position_x, 0.20, position_z], dtype = numpy.float32)
             pedestal_extents = numpy.array([0.08, 0.40, 0.08], dtype = numpy.float32)
-            append_box_volume_geometry(collected_vertices, pedestal_center, pedestal_extents, chair_yaw, 80.0)
+            
+            append_box_volume_geometry(
+                collected_vertices,
+                pedestal_center,
+                pedestal_extents,
+                chair_yaw,
+                80.0
+            )
 
         layout    = [(0, 3), (1, 3), (2, 2), (3, 1)]
         self.mesh = GLMesh(numpy.array(collected_vertices, dtype = numpy.float32), layout)
@@ -901,14 +980,14 @@ class ChairCollection:
 
 @dataclass
 class RuntimeLaptopProp:
-    position:             numpy.ndarray
-    booted:               bool  = False
-    boot_elapsed_seconds: float = 0.0
+    position:              numpy.ndarray
+    booted               = False
+    boot_elapsed_seconds = 0.0
 
 class LaptopCollection:
     def __init__(self) -> None:
-        self.mesh:        GLMesh | None          = None
-        self.laptop_list: list[RuntimeLaptopProp] = []
+        self.mesh        = None
+        self.laptop_list = []
 
     def build_mesh(
             self,
@@ -918,6 +997,7 @@ class LaptopCollection:
         ) -> None:
 
         self.laptop_list.clear()
+
         collected_vertices = []
         valid_tiles        = []
 
@@ -937,18 +1017,37 @@ class LaptopCollection:
             yaw_angle  = random.uniform(0.0, math.pi * 2.0)
 
             self.laptop_list.append(
-                RuntimeLaptopProp(position = numpy.array([position_x, 0.04, position_z], dtype = numpy.float32))
+                RuntimeLaptopProp(
+                    position = numpy.array(
+                        [position_x, 0.04, position_z],
+                        dtype = numpy.float32
+                    )
+                )
             )
 
             base_center  = numpy.array([position_x, 0.02, position_z], dtype = numpy.float32)
             base_extents = numpy.array([0.34, 0.03, 0.24], dtype = numpy.float32)
-            append_box_volume_geometry(collected_vertices, base_center, base_extents, yaw_angle, 80.0)
+            
+            append_box_volume_geometry(
+                collected_vertices,
+                base_center,
+                base_extents,
+                yaw_angle,
+                80.0
+            )
 
             screen_offset_x = math.sin(yaw_angle) * (-0.10)
             screen_offset_z = math.cos(yaw_angle) * (-0.10)
             screen_center   = numpy.array([position_x + screen_offset_x, 0.14, position_z + screen_offset_z], dtype = numpy.float32)
             screen_extents  = numpy.array([0.32, 0.22, 0.02], dtype = numpy.float32)
-            append_box_volume_geometry(collected_vertices, screen_center, screen_extents, yaw_angle, 87.0)
+            
+            append_box_volume_geometry(
+                collected_vertices,
+                screen_center,
+                screen_extents,
+                yaw_angle,
+                87.0
+            )
 
         layout    = [(0, 3), (1, 3), (2, 2), (3, 1)]
         self.mesh = GLMesh(numpy.array(collected_vertices, dtype = numpy.float32), layout)
@@ -986,7 +1085,7 @@ class LaptopCollection:
 
 class CornerShadowCollection:
     def __init__(self) -> None:
-        self.mesh: GLMesh | None = None
+        self.mesh = None
 
     def build_mesh(
             self,
@@ -1002,12 +1101,14 @@ class CornerShadowCollection:
         for tile_x in range(2, maze_dimension - 2):
             for tile_z in range(2, maze_dimension - 2):
                 if world_grid_array[tile_x, tile_z] == 0:
-                    wall_neighbors = sum([
-                        world_grid_array[tile_x + 1, tile_z],
-                        world_grid_array[tile_x - 1, tile_z],
-                        world_grid_array[tile_x, tile_z + 1],
-                        world_grid_array[tile_x, tile_z - 1]
-                    ])
+                    wall_neighbors = sum(
+                        [
+                            world_grid_array[tile_x + 1, tile_z],
+                            world_grid_array[tile_x - 1, tile_z],
+                            world_grid_array[tile_x, tile_z + 1],
+                            world_grid_array[tile_x, tile_z - 1]
+                        ]
+                    )
 
                     if wall_neighbors >= 2:
                         junction_tiles.append((tile_x, tile_z))

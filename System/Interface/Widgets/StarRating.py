@@ -27,14 +27,10 @@ from System.Interface.Animation import (
 )
 
 from System.Services import Player
+from System.Common   import Constants
 
 class StarRatingWidget(Lifecycle.LoomAnimationMixin, QWidget):
     rating_changed = pyqtSignal(int)
-
-    star_count:     int   = 5
-    star_spacing:   float = 46.0
-    outer_radius:   float = 14.0
-    left_margin_px: float = 24.0
 
     def __init__(
             self,
@@ -56,13 +52,14 @@ class StarRatingWidget(Lifecycle.LoomAnimationMixin, QWidget):
     def setup_user_interface(self) -> None:
         self.setFixedHeight(48)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+
         self.setSizePolicy(
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Fixed
         )
 
     def setup_animation_handles(self) -> None:
-        for star_index in range(self.star_count):
+        for star_index in range(Constants.STAR_COUNT):
             initial_fill = 1.0 if star_index < self.current_rating else 0.0
 
             fill_handle = LoomEngine.ui_engine.bind(
@@ -72,6 +69,7 @@ class StarRatingWidget(Lifecycle.LoomAnimationMixin, QWidget):
                 mix_mode   = LoomEngine.MixMode.REPLACE,
                 on_change  = self.on_property_update
             )
+
             self.fill_handles.append(fill_handle)
 
             scale_handle = LoomEngine.ui_engine.bind(
@@ -81,6 +79,7 @@ class StarRatingWidget(Lifecycle.LoomAnimationMixin, QWidget):
                 mix_mode   = LoomEngine.MixMode.REPLACE,
                 on_change  = self.on_property_update
             )
+            
             self.scale_handles.append(scale_handle)
 
     def on_property_update(self, value: object):
@@ -89,7 +88,7 @@ class StarRatingWidget(Lifecycle.LoomAnimationMixin, QWidget):
     # Geometry Calculation
 
     def calculate_star_center_x(self, star_index: int) -> float:
-        return self.left_margin_px + star_index * self.star_spacing
+        return Constants.LEFT_MARGIN_PX + star_index * Constants.STAR_SPACING
 
     def generate_star_path(
             self,
@@ -129,7 +128,7 @@ class StarRatingWidget(Lifecycle.LoomAnimationMixin, QWidget):
 
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        for star_index in range(self.star_count):
+        for star_index in range(Constants.STAR_COUNT):
             center_x    = self.calculate_star_center_x(star_index)
             scale_value = float(self.scale_handles[star_index].value)
             fill_ratio  = float(self.fill_handles[star_index].value)
@@ -137,15 +136,25 @@ class StarRatingWidget(Lifecycle.LoomAnimationMixin, QWidget):
             star_path = self.generate_star_path(
                 center_x,
                 center_y,
-                self.outer_radius,
+                Constants.OUTER_RADIUS,
                 scale_value
             )
 
             border_alpha = int(45 + fill_ratio * 190)
             fill_alpha   = int(fill_ratio * 240)
 
-            star_pen   = QPen(QColor(255, 255, 255, border_alpha), 1.6)
-            star_brush = QColor(255, 255, 255, fill_alpha)
+            star_pen   = QPen(QColor(
+                255,
+                255,
+                255,
+                border_alpha
+            ), 1.6)
+            star_brush = QColor(
+                255,
+                255,
+                255,
+                fill_alpha
+            )
 
             painter.setPen(star_pen)
             painter.setBrush(star_brush)
@@ -160,9 +169,9 @@ class StarRatingWidget(Lifecycle.LoomAnimationMixin, QWidget):
             return
 
         click_x         = event.position().x()
-        relative_offset = click_x - self.left_margin_px
-        resolved_index  = round(relative_offset / self.star_spacing)
-        clamped_index   = max(0, min(self.star_count - 1, resolved_index))
+        relative_offset = click_x - Constants.LEFT_MARGIN_PX
+        resolved_index  = round(relative_offset / Constants.STAR_SPACING)
+        clamped_index   = max(0, min(Constants.STAR_COUNT - 1, resolved_index))
 
         self.apply_rating(clamped_index + 1)
 
@@ -184,7 +193,7 @@ class StarRatingWidget(Lifecycle.LoomAnimationMixin, QWidget):
             easing_function = LoomEngine.Easing.ease_out_cubic
         )
 
-        for star_index in range(self.star_count):
+        for star_index in range(Constants.STAR_COUNT):
             target_fill = 1.0 if star_index < rating_value else 0.0
 
             self.fill_handles[star_index].set_target(
@@ -194,7 +203,7 @@ class StarRatingWidget(Lifecycle.LoomAnimationMixin, QWidget):
             )
 
         Player.ui_player.play_sound(
-            "Alerts/Clicks/Toggle2",
+            name   = "Alerts/Clicks/Toggle2",
             speed  = sound_pitch,
             pan    = sound_pan,
             volume = 0.75
@@ -208,5 +217,5 @@ class StarRatingWidget(Lifecycle.LoomAnimationMixin, QWidget):
         return self.current_rating
 
     def set_value(self, rating_value: int) -> None:
-        clamped_value = max(1, min(self.star_count, rating_value))
+        clamped_value = max(1, min(Constants.STAR_COUNT, rating_value))
         self.apply_rating(clamped_value)

@@ -11,6 +11,8 @@ from OpenGL.GL import shaders
 
 from loguru import logger
 
+from PyQt6 import sip
+
 from PyQt6.QtCore import (
     Qt,
     QRect,
@@ -28,23 +30,22 @@ from PyQt6.QtGui import (
     QShowEvent,
     QCloseEvent,
     QMouseEvent,
+    QPaintEvent,
     QQuaternion,
+    QResizeEvent,
+    QOpenGLContext,
     QSurfaceFormat
 )
 
 from PyQt6.QtWidgets import (
     QWidget,
     QVBoxLayout,
+    QSizePolicy,
     QApplication,
     QGraphicsOpacityEffect
 )
 
 from PyQt6.QtOpenGLWidgets import QOpenGLWidget
-
-from System.Common import (
-    Dev,
-    Constants
-)
 
 from System.Services import (
     Player,
@@ -52,6 +53,7 @@ from System.Services import (
 )
 
 from System.Interface import Widgets
+from System.Common    import Constants
 
 from System.Interface.Animation import (
     Lifecycle,
@@ -65,7 +67,6 @@ from .WindowAnimationStyles import (
 
 # Floating Window GPU
 
-@Dev.track_ram
 class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
     shared_shader_program = None
 
@@ -99,6 +100,7 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.allow_exit                      = False
         self.drag_position                   = None
         self.is_ready                        = False
+        self.gl_initialized                  = False
         self.is_closing                      = False
         self.was_cancelled                   = False
         self.start_position                  = start_position
@@ -116,10 +118,16 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.enable_debug_mode               = Constants.current_settings.get("floating_window_debugging")
         self.debug_frame_times               = []
         self.debug_last_time                 = time.perf_counter()
+        self.debug_gl_viewport               = None
+        self.debug_last_geometry_signature   = None
 
         self.target_margin                   = margin or 300
         self.margin_x                        = self.target_margin
         self.margin_y                        = self.target_margin
+
+        self.vao                             = None
+        self.vbo                             = None
+        self.ebo                             = None
 
         self.rect_color                      = [0.17, 0.17, 0.17, 1.0]
         self.border_color                    = [0.25, 0.25, 0.25, 1.0]
@@ -160,7 +168,7 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             self.rect_color_handle.set_base(target_color)
 
         self.rect_color = target_color
-        self.update()
+        self.request_gl_update()
 
     def set_border_color(
             self,
@@ -188,17 +196,16 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             self.border_color_handle.set_base(target_color)
 
         self.border_color = target_color
-        self.update()
+        self.request_gl_update()
 
     # Setup
 
     def prepare_format(self) -> None:
-        surface_format = QSurfaceFormat()
+        surface_format = QSurfaceFormat(QSurfaceFormat.defaultFormat())
 
         surface_format.setVersion(4, 1)
         surface_format.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
         surface_format.setOption(QSurfaceFormat.FormatOption.DeprecatedFunctions, False)
-        surface_format.setSwapBehavior(QSurfaceFormat.SwapBehavior.DoubleBuffer)
         surface_format.setAlphaBufferSize(8)
 
         if msaa_samples := Constants.current_settings.get("msaa"):
@@ -230,21 +237,34 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
     def setup_layout(self, title: str | None) -> None:
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(self.margin_x, self.margin_y, self.margin_x, self.margin_y)
+        
+        main_layout.setContentsMargins(
+            self.margin_x,
+            self.margin_y,
+            self.margin_x,
+            self.margin_y
+        )
+
         main_layout.setSpacing(0)
 
         self.content_widget = QWidget(self)
         self.content_widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.content_widget.setMinimumWidth(320)
         
-        from PyQt6.QtWidgets import QSizePolicy
         self.content_widget.setSizePolicy(
             QSizePolicy.Policy.Preferred,
             QSizePolicy.Policy.Maximum
         )
 
         self.content_layout = QVBoxLayout(self.content_widget)
-        self.content_layout.setContentsMargins(16, 16, 16, 16)
+        
+        self.content_layout.setContentsMargins(
+            16,
+            16,
+            16,
+            16
+        )
+        
         self.content_layout.setSpacing(12)
         self.content_layout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
 
@@ -253,24 +273,27 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         if title:
             self.title_label = Widgets.TitleLabel(title)
             self.content_layout.addWidget(self.title_label)
+        
         else:
             self.title_label = None
 
     def setup_animation_properties(self) -> None:
         self.content_opacity_effect = None
         self.animations_active      = False
+        self.gl_dirty               = True
+        self.tilt_permitted_cached  = False
 
-        self.current_tilt_x       = 0.0
-        self.current_tilt_y       = 0.0
+        self.current_tilt_x         = 0.0
+        self.current_tilt_y         = 0.0
 
-        self.target_tilt_x        = 0.0
-        self.target_tilt_y        = 0.0
+        self.target_tilt_x          = 0.0
+        self.target_tilt_y          = 0.0
 
-        self.tilt_smoothing_value = 0.07 * (Constants.current_settings["window_hover_tilt_percent"] / 100.0)
-        self.last_pushed_tilt_x   = 0.0
-        self.last_pushed_tilt_y   = 0.0
-        self.shake_active         = False
-        self.shake_last_step_sec  = 0.0
+        self.tilt_smoothing_value   = 0.07 * (Constants.current_settings["window_hover_tilt_percent"] / 100.0)
+        self.last_pushed_tilt_x     = 0.0
+        self.last_pushed_tilt_y     = 0.0
+        self.shake_active           = False
+        self.shake_last_step_sec    = 0.0
 
         if not self.animations_enabled:
             logger.debug("Not creating animated properties: animations are disabled.")
@@ -284,42 +307,48 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             owner      = self,
             name       = "x_offset",
             base_value = 0.0,
-            mix_mode   = LoomEngine.MixMode.ADD
+            mix_mode   = LoomEngine.MixMode.ADD,
+            on_change  = self.mark_gl_dirty
         )
 
         self.y_offset_property = LoomEngine.ui_engine.bind(
             owner      = self,
             name       = "y_offset",
             base_value = 0.0,
-            mix_mode   = LoomEngine.MixMode.ADD
+            mix_mode   = LoomEngine.MixMode.ADD,
+            on_change  = self.mark_gl_dirty
         )
 
         self.z_offset_property = LoomEngine.ui_engine.bind(
             owner      = self,
             name       = "z_offset",
             base_value = 0.0,
-            mix_mode   = LoomEngine.MixMode.ADD
+            mix_mode   = LoomEngine.MixMode.ADD,
+            on_change  = self.mark_gl_dirty
         )
 
         self.rotation_x_property = LoomEngine.ui_engine.bind(
             owner      = self,
             name       = "rotation_x",
             base_value = 0.0,
-            mix_mode   = LoomEngine.MixMode.ADD
+            mix_mode   = LoomEngine.MixMode.ADD,
+            on_change  = self.mark_gl_dirty
         )
 
         self.rotation_y_property = LoomEngine.ui_engine.bind(
             owner      = self,
             name       = "rotation_y",
             base_value = 0.0,
-            mix_mode   = LoomEngine.MixMode.ADD
+            mix_mode   = LoomEngine.MixMode.ADD,
+            on_change  = self.mark_gl_dirty
         )
 
         self.rotation_z_property = LoomEngine.ui_engine.bind(
             owner      = self,
             name       = "rotation_z",
             base_value = 0.0,
-            mix_mode   = LoomEngine.MixMode.ADD
+            mix_mode   = LoomEngine.MixMode.ADD,
+            on_change  = self.mark_gl_dirty
         )
 
         self.scale_property = LoomEngine.ui_engine.bind(
@@ -327,14 +356,16 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             name       = "scale",
             base_value = 1.0,
             mix_mode   = LoomEngine.MixMode.MULTIPLY,
-            max_value  = self.maximum_scale()
+            max_value  = self.maximum_scale(),
+            on_change  = self.mark_gl_dirty
         )
 
         self.opacity_background_property = LoomEngine.ui_engine.bind(
             owner      = self,
             name       = "opacity_background",
             base_value = 1.0,
-            mix_mode   = LoomEngine.MixMode.MULTIPLY
+            mix_mode   = LoomEngine.MixMode.MULTIPLY,
+            on_change  = self.mark_gl_dirty
         )
 
         self.opacity_content_property = LoomEngine.ui_engine.bind(
@@ -405,30 +436,70 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         )
 
         LoomEngine.ui_engine.updated.connect(self.on_engine_updated)
-        LoomEngine.ui_engine.updated.connect(self.update)
 
         self.animations_active = True
 
+    def is_tilt_permitted(self) -> bool:
+        if not self.enable_tilt:
+            return False
+
+        screen = self.screen() or QApplication.primaryScreen()
+
+        if screen is None:
+            return True
+
+        screen_geometry = screen.availableGeometry()
+        screen_width    = screen_geometry.width()
+        screen_height   = screen_geometry.height()
+
+        if screen_width <= 0 or screen_height <= 0:
+            return True
+
+        background_width  = float(self.content_widget.width() or self.content_widget.sizeHint().width())
+        background_height = float(self.content_widget.height() or self.content_widget.sizeHint().height())
+
+        if background_width > screen_width * 0.70:
+            return False
+
+        if background_height > screen_height * 0.80:
+            return False
+
+        return True
+
     def update_tilt_smoothing(self) -> None:
-        if not self.animations_active:
+        if not self.animations_active or not self.isVisible():
             return
 
-        if self.max_tilt_angle <= 0 or self.tilt_smoothing_value <= 0 or not self.enable_tilt:
+        if self.max_tilt_angle <= 0 or self.tilt_smoothing_value <= 0:
             return
 
-        local_position          = self.mapFromGlobal(QCursor.pos())
-        widget_rectangle        = self.content_widget.rect()
-        content_rectangle_local = widget_rectangle.translated(self.content_widget.pos())
+        self.target_tilt_x = 0.0
+        self.target_tilt_y = 0.0
 
-        if content_rectangle_local.contains(local_position):
-            center_x = self.width() / 2
-            center_y = self.height() / 2
+        if not self.underMouse():
+            if abs(self.last_pushed_tilt_x) > 0.001:
+                self.last_pushed_tilt_x = 0.0
+                self.tilt_x_property.set_target(0.0, duration_ms = 0, multiply_duration_by_speed = False)
 
-            x_normalized = -(local_position.x() - center_x) / center_x
-            y_normalized = (local_position.y() - center_y) / center_y
+            if abs(self.last_pushed_tilt_y) > 0.001:
+                self.last_pushed_tilt_y = 0.0
+                self.tilt_y_property.set_target(0.0, duration_ms = 0, multiply_duration_by_speed = False)
 
-            self.target_tilt_x = y_normalized * self.max_tilt_angle
-            self.target_tilt_y = -x_normalized * self.max_tilt_angle
+            return
+
+        if self.tilt_permitted_cached:
+            local_position = self.mapFromGlobal(QCursor.pos())
+
+            if self.content_widget.geometry().contains(local_position):
+                center_x = self.width() * 0.5
+                center_y = self.height() * 0.5
+
+                if center_x > 0.0 and center_y > 0.0:
+                    x_normalized = -(local_position.x() - center_x) / center_x
+                    y_normalized = (local_position.y() - center_y) / center_y
+
+                    self.target_tilt_x = y_normalized * self.max_tilt_angle
+                    self.target_tilt_y = -x_normalized * self.max_tilt_angle
 
         if abs(self.target_tilt_x - self.last_pushed_tilt_x) > 0.001:
             self.last_pushed_tilt_x = self.target_tilt_x
@@ -483,23 +554,48 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             self.tilt_x_property.set_smoothing_factor(value)
             self.tilt_y_property.set_smoothing_factor(value)
 
+    def mark_gl_dirty(self, value: object = None) -> None:
+        self.gl_dirty = True
+
     def on_tilt_x_changed(self, value: float) -> None:
-        self.current_tilt_x = float(value)
+        new_value = float(value)
+
+        if new_value == self.current_tilt_x:
+            return
+
+        self.current_tilt_x = new_value
+        self.gl_dirty       = True
 
     def on_tilt_y_changed(self, value: float) -> None:
-        self.current_tilt_y = float(value)
+        new_value = float(value)
+
+        if new_value == self.current_tilt_y:
+            return
+
+        self.current_tilt_y = new_value
+        self.gl_dirty       = True
+
+    def request_gl_update(self) -> None:
+        if self.allow_exit or not self.isVisible():
+            return
+
+        self.update()
 
     def on_engine_updated(self) -> None:
         self.update_tilt_smoothing()
         self.update_shake_step()
 
+        if self.gl_dirty or self.enable_debug_mode:
+            self.gl_dirty = False
+            self.request_gl_update()
+
     def on_rect_color_changed(self, color: list[float]) -> None:
         self.rect_color = list(color)
-        self.update()
+        self.request_gl_update()
 
     def on_border_color_changed(self, color: list[float]) -> None:
         self.border_color = list(color)
-        self.update()
+        self.request_gl_update()
 
     def on_haptic_step_changed(self, step_index: int) -> None:
         if step_index > 0:
@@ -507,7 +603,7 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
     def on_opacity_content_changed(self, value: float) -> None:
         self.content_opacity_effect.setOpacity(value)
-        self.update()
+        self.request_gl_update()
 
     @property
     def is_style_disabled(self) -> bool:
@@ -579,7 +675,6 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
         if not self.animations_active or not self.animations_enabled:
             self.setGeometry(target_rect)
-
             return
 
         self.window_geometry_property.set_base(self.geometry())
@@ -590,10 +685,11 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         )
 
     def bpm_tick_animation(self) -> None:
-        if not self.player.is_playing:
+        if not self.player.is_playing or self.player.is_scrubbing:
             return
 
         bpm_style = Constants.current_settings.get("window_bpm_animation_style", "pulse")
+        
         if bpm_style == "disabled":
             return
 
@@ -841,10 +937,10 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
         vertices = numpy.array(
             [
-                1.0, 1.0, 0.0, 1.0, 1.0,
-                1.0, -1.0, 0.0, 1.0, 0.0,
+                 1.0,  1.0, 0.0, 1.0, 1.0,
+                 1.0, -1.0, 0.0, 1.0, 0.0,
                 -1.0, -1.0, 0.0, 0.0, 0.0,
-                -1.0, 1.0, 0.0, 0.0, 1.0
+                -1.0,  1.0, 0.0, 0.0, 1.0
             ],
             dtype = numpy.float32
         )
@@ -858,14 +954,43 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         GL.glBindVertexArray(self.vao)
 
         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.vbo)
-        GL.glBufferData(GL.GL_ARRAY_BUFFER, vertices.nbytes, vertices, GL.GL_STATIC_DRAW)
+        
+        GL.glBufferData(
+            GL.GL_ARRAY_BUFFER,
+            vertices.nbytes,
+            vertices,
+            GL.GL_STATIC_DRAW
+        )
 
         GL.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, self.ebo)
-        GL.glBufferData(GL.GL_ELEMENT_ARRAY_BUFFER, indices.nbytes, indices, GL.GL_STATIC_DRAW)
+        
+        GL.glBufferData(
+            GL.GL_ELEMENT_ARRAY_BUFFER,
+            indices.nbytes,
+            indices,
+            GL.GL_STATIC_DRAW
+        )
 
-        GL.glVertexAttribPointer(0, 3, GL.GL_FLOAT, GL.GL_FALSE, 20, GL.ctypes.c_void_p(0))
+        GL.glVertexAttribPointer(
+            0,
+            3,
+            GL.GL_FLOAT,
+            GL.GL_FALSE,
+            20,
+            GL.ctypes.c_void_p(0)
+        )
+        
         GL.glEnableVertexAttribArray(0)
-        GL.glVertexAttribPointer(1, 2, GL.GL_FLOAT, GL.GL_FALSE, 20, GL.ctypes.c_void_p(12))
+        
+        GL.glVertexAttribPointer(
+            1,
+            2,
+            GL.GL_FLOAT,
+            GL.GL_FALSE,
+            20,
+            GL.ctypes.c_void_p(12)
+        )
+        
         GL.glEnableVertexAttribArray(1)
 
         GL.glBindVertexArray(0)
@@ -879,12 +1004,48 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.location_border_alpha = GL.glGetUniformLocation(self.shared_shader_program, "u_borderAlpha")
         self.location_global_alpha = GL.glGetUniformLocation(self.shared_shader_program, "u_globalAlpha")
         self.location_mvp          = GL.glGetUniformLocation(self.shared_shader_program, "u_curr_mvp")
+        self.gl_initialized        = True
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        if self.allow_exit or not self.isVisible():
+            return
+
+        if self.width() <= 0 or self.height() <= 0:
+            return
+
+        if self.gl_initialized:
+            context = self.context()
+
+            if not self.isValid() or context is None or not context.isValid():
+                return
+
+            self.makeCurrent()
+
+            if QOpenGLContext.currentContext() is None:
+                return
+
+        super().paintEvent(event)
 
     def paintGL(self) -> None:
+        if self.allow_exit or not self.isValid() or self.shared_shader_program is None:
+            return
+
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
         GL.glUseProgram(self.shared_shader_program)
         GL.glEnable(GL.GL_BLEND)
-        GL.glBlendFuncSeparate(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA, GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
+        
+        GL.glBlendFuncSeparate(
+            GL.GL_SRC_ALPHA,
+            GL.GL_ONE_MINUS_SRC_ALPHA,
+            GL.GL_ONE,
+            GL.GL_ONE_MINUS_SRC_ALPHA
+        )
+
+        if self.enable_debug_mode:
+            self.debug_gl_viewport = tuple(
+                int(value)
+                for value in GL.glGetIntegerv(GL.GL_VIEWPORT)
+            )
 
         content_rectangle = self.content_widget.geometry()
         content_width     = float(content_rectangle.width())
@@ -892,6 +1053,9 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
         if content_width < 1 or content_height < 1:
             return
+
+        if self.enable_debug_mode:
+            self.log_debug_geometry(content_rectangle)
 
         mvp_final        = self.calculate_matrix()
         background_alpha = self.opacity_background_property.value if self.animations_active else 1.0
@@ -905,10 +1069,22 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         GL.glUniform1f(self.location_border_alpha, background_alpha)
         GL.glUniform1f(self.location_global_alpha, 1.0)
 
-        GL.glUniformMatrix4fv(self.location_mvp, 1, GL.GL_FALSE, mvp_final.data())
+        GL.glUniformMatrix4fv(
+            self.location_mvp,
+            1,
+            GL.GL_FALSE,
+            mvp_final.data()
+        )
 
         GL.glBindVertexArray(self.vao)
-        GL.glDrawElements(GL.GL_TRIANGLES, 6, GL.GL_UNSIGNED_INT, None)
+        
+        GL.glDrawElements(
+            GL.GL_TRIANGLES,
+            6,
+            GL.GL_UNSIGNED_INT,
+            None
+        )
+        
         GL.glBindVertexArray(0)
 
         if self.enable_debug_mode:
@@ -921,11 +1097,36 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         window_width  = self.width()
         window_height = self.height()
 
-        painter.setPen(QPen(QColor(255, 50, 50, 200), 2, Qt.PenStyle.DashLine))
+        painter.setPen(
+            QPen(
+                QColor(
+                    255,
+                    50,
+                    50,
+                    200
+                ),
+                2,
+                Qt.PenStyle.DashLine
+            )
+        )
+        
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRect(0, 0, window_width, window_height)
+        
+        painter.drawRect(
+            0,
+            0,
+            window_width,
+            window_height
+        )
 
-        painter.setPen(QColor(255, 50, 50, 255))
+        painter.setPen(
+            QColor(
+                255,
+                50,
+                50,
+                255
+            )
+        )
 
         font = painter.font()
         font.setPointSize(10)
@@ -934,10 +1135,31 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         painter.drawText(5, 15, f"Window (Total): {window_width}x{window_height} px")
 
         content_rectangle = self.content_widget.geometry()
-        painter.setPen(QPen(QColor(50, 255, 50, 200), 2, Qt.PenStyle.DashLine))
+        
+        painter.setPen(
+            QPen(
+                QColor(
+                    50,
+                    255,
+                    50,
+                    200
+                ),
+                2,
+                Qt.PenStyle.DashLine
+            )
+        )
+        
         painter.drawRect(content_rectangle)
 
-        painter.setPen(QColor(50, 255, 50, 255))
+        painter.setPen(
+            QColor(
+                50,
+                255,
+                50,
+                255
+            )
+        )
+        
         painter.drawText(content_rectangle.x() + 5, content_rectangle.y() + 15, f"Content: {content_rectangle.width()}x{content_rectangle.height()} px")
 
         current_time         = time.perf_counter()
@@ -971,6 +1193,8 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             f"FPS: {frames_per_second:.1f}",
             f"Stability: {stability:.1f}%",
             f"Total Widgets: {widgets_count}",
+            f"DPR: {self.devicePixelRatioF():.2f}; GL viewport: {self.debug_gl_viewport}",
+            f"BG quad: {content_rectangle.width()}x{content_rectangle.height()} at ({content_rectangle.x()}, {content_rectangle.y()})",
             ""
         ]
 
@@ -984,9 +1208,9 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                     f"Rotation X: {self.rotation_x_property.value:.3f}",
                     f"Rotation Y: {self.rotation_y_property.value:.3f}",
                     f"Rotation Z: {self.rotation_z_property.value:.3f}",
+                    f"Current Tilt X, Y: {self.current_tilt_x:.2f}, {self.current_tilt_y:.2f}",
                     f"Scale: {self.scale_property.value:.3f}",
                     f"Target Tilt X, Y: {self.target_tilt_x:.2f}, {self.target_tilt_y:.2f}",
-                    f"Current Tilt X, Y: {self.current_tilt_x:.2f}, {self.current_tilt_y:.2f}",
                     f"Bg Opacity: {self.opacity_background_property.value:.3f}",
                     f"Content Opacity: {self.opacity_content_property.value:.3f}",
                     "Disable Debug in Settings > Dev to hide this text."
@@ -1000,13 +1224,88 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         text_position_y = 40
 
         for line_index, line in enumerate(debug_info):
-            painter.setPen(QColor(0, 0, 0, 180))
+            painter.setPen(
+                QColor(
+                    0,
+                    0,
+                    0,
+                    180
+                )
+            )
+            
             painter.drawText(text_position_x + 1, text_position_y + (line_index * 15) + 1, line)
 
-            painter.setPen(QColor(255, 255, 50, 255))
+            painter.setPen(
+                QColor(
+                    255,
+                    255,
+                    50,
+                    255
+                )
+            )
+            
             painter.drawText(text_position_x, text_position_y + (line_index * 15), line)
 
         painter.end()
+
+    def log_debug_geometry(
+            self,
+            content_rectangle: QRect,
+            force:              bool = False
+        ) -> None:
+
+        content_hint    = self.content_widget.sizeHint()
+        content_minimum = self.content_widget.minimumSize()
+        layout_margins  = self.layout().contentsMargins()
+        animation_scale = self.scale_property.value if self.animations_active else 1.0
+        
+        rotation = (
+            (
+                round(self.rotation_x_property.value + self.current_tilt_x, 3),
+                round(self.rotation_y_property.value + self.current_tilt_y, 3),
+                round(self.rotation_z_property.value, 3)
+            )
+            if self.animations_active
+            else (0.0, 0.0, 0.0)
+        )
+        
+        signature       = (
+            self.geometry().getRect(),
+            content_rectangle.getRect(),
+            content_hint.width(),
+            content_hint.height(),
+            content_minimum.width(),
+            content_minimum.height(),
+            self.debug_gl_viewport,
+            round(self.devicePixelRatioF(), 3),
+            round(animation_scale, 3),
+            rotation
+        )
+
+        if not force and signature == self.debug_last_geometry_signature:
+            return
+
+        self.debug_last_geometry_signature = signature
+
+        logger.debug(
+            "FloatingWindow geometry: class={} window={} content={} hint={} minimum={} margins=({}, {}, {}, {}) "
+            "DPR={} GL_viewport={} background_scale={} rotation={} scaled_bg={}x{}",
+            self.__class__.__name__,
+            self.geometry().getRect(),
+            content_rectangle.getRect(),
+            (content_hint.width(), content_hint.height()),
+            (content_minimum.width(), content_minimum.height()),
+            layout_margins.left(),
+            layout_margins.top(),
+            layout_margins.right(),
+            layout_margins.bottom(),
+            round(self.devicePixelRatioF(), 3),
+            self.debug_gl_viewport,
+            round(animation_scale, 4),
+            rotation,
+            round(content_rectangle.width() * animation_scale),
+            round(content_rectangle.height() * animation_scale)
+        )
 
     def calculate_matrix(
             self,
@@ -1022,7 +1321,12 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         z_distance    = 3.0
         aspect_ratio  = self.width() / self.height()
 
-        mvp.perspective(field_of_view, aspect_ratio, 0.1, 100.0)
+        mvp.perspective(
+            field_of_view,
+            aspect_ratio,
+            0.1,
+            100.0
+        )
         mvp.translate(0.0, 0.0, -z_distance)
 
         visible_height_at_z = 2.0 * math.tan(math.radians(field_of_view / 2.0)) * z_distance
@@ -1048,10 +1352,22 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
     def showEvent(self, event: QShowEvent) -> None:
         if not self.is_ready:
             self.adjustSize()
+            self.tilt_permitted_cached = self.is_tilt_permitted()
 
             if self.animations_active:
                 scale_restriction = self.maximum_scale()
                 self.scale_property.set_max_value(scale_restriction)
+
+        if self.isModal() or self.windowModality() != Qt.WindowModality.NonModal:
+            for host_widget, overlay in list(Widgets.AnimatedCursorOverlay.instances_by_host.items()):
+                if host_widget is self or sip.isdeleted(host_widget) or sip.isdeleted(overlay) or not overlay.is_alive():
+                    continue
+
+                overlay.set_cursor_visible(False)
+                overlay.opacity_property.stop_targeting()
+                overlay.opacity_property.set_base(0.0)
+                overlay.reset_rubber_tail()
+                overlay.request_cursor_update()
 
         super().showEvent(event)
 
@@ -1060,6 +1376,19 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                 self.open_window()
 
             self.is_ready = True
+
+            if self.enable_debug_mode:
+                QTimer.singleShot(1000, self.log_settled_debug_geometry)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self.tilt_permitted_cached = self.is_tilt_permitted()
+
+    def log_settled_debug_geometry(self) -> None:
+        if not self.isVisible():
+            return
+
+        self.log_debug_geometry(self.content_widget.geometry(), force = True)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self.allow_exit:
@@ -1098,12 +1427,13 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                 handle.startSystemMove()
 
         self.move_start_animation()
+        
         event.accept()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if (
             event.buttons() == Qt.MouseButton.LeftButton and
-            self.drag_position is not None and
+            self.drag_position is not None               and
             sys.platform != "linux"
         ):
             
@@ -1181,19 +1511,19 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             self.layout().activate()
 
         self.content_widget.adjustSize()
-        content_size = self.content_widget.sizeHint()
+
+        content_size   = self.content_widget.sizeHint()
+        content_width  = max(content_size.width(), self.content_widget.minimumWidth())
+        content_height = max(content_size.height(), self.content_widget.minimumHeight())
 
         if self.is_ready:
-            self.animate_resize(content_size.width(), content_size.height())
+            self.animate_resize(content_width, content_height)
             return
 
         screen_geometry  = QApplication.primaryScreen().availableGeometry()
 
         available_width  = screen_geometry.width()
         available_height = screen_geometry.height()
-
-        content_width    = max(content_size.width(), self.content_widget.minimumWidth())
-        content_height   = content_size.height()
 
         max_margin_x     = max(20, (available_width - 46 * 2 - content_width) // 2)
         max_margin_y     = max(20, (available_height - 46 * 2 - content_height) // 2)
@@ -1304,28 +1634,28 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         if content_width <= 0 or content_height <= 0:
             return 1.0
 
-        real_width  = self.geometry().width()
-        real_height = self.geometry().height()
+        real_width         = self.geometry().width()
+        real_height        = self.geometry().height()
 
-        screen_geometry  = QApplication.primaryScreen().availableGeometry()
-        available_width  = screen_geometry.width()
-        available_height = screen_geometry.height()
+        screen_geometry    = QApplication.primaryScreen().availableGeometry()
+        available_width    = screen_geometry.width()
+        available_height   = screen_geometry.height()
 
-        is_full_width  = real_width >= (available_width - 92)
-        is_full_height = real_height >= (available_height - 92)
+        is_full_width      = real_width >= (available_width - 92)
+        is_full_height     = real_height >= (available_height - 92)
 
-        tilt_angle_radians = math.radians(self.max_tilt_angle) if self.enable_tilt else 0.0
+        tilt_angle_radians = math.radians(self.max_tilt_angle) if self.is_tilt_permitted() else 0.0
         cos_tilt           = math.cos(tilt_angle_radians)
         sin_tilt           = math.sin(tilt_angle_radians)
 
-        bounding_width  = content_width * cos_tilt + content_height * sin_tilt
-        bounding_height = content_width * sin_tilt + content_height * cos_tilt
+        bounding_width     = content_width * cos_tilt + content_height * sin_tilt
+        bounding_height    = content_width * sin_tilt + content_height * cos_tilt
 
-        max_scale_x = float("inf") if is_full_width else real_width / bounding_width
-        max_scale_y = float("inf") if is_full_height else real_height / bounding_height
+        max_scale_x        = float("inf") if is_full_width else real_width / bounding_width
+        max_scale_y        = float("inf") if is_full_height else real_height / bounding_height
 
-        scale       = min(max_scale_x, max_scale_y)
-        final_scale = scale - 0.1
+        scale              = min(max_scale_x, max_scale_y)
+        final_scale        = scale - 0.1
 
         if final_scale == float("inf"):
             final_scale = 2.0
@@ -1335,26 +1665,32 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         return max(1.05, final_scale)
 
     def really_close(self) -> None:
-        self.makeCurrent()
-        
-        try:
-            if hasattr(self, 'vao') and self.vao:
-                GL.glDeleteVertexArrays(1, [self.vao])
-            
-            if hasattr(self, 'vbo') and self.vbo:
-                GL.glDeleteBuffers(1, [self.vbo])
-            
-            if hasattr(self, 'ebo') and self.ebo:
-                GL.glDeleteBuffers(1, [self.ebo])
-        
-        except Exception:
-            pass
-        
-        self.doneCurrent()
+        self.allow_exit     = True
+        self.gl_initialized = False
+
+        if self.isValid() and self.context() is not None:
+            self.makeCurrent()
+
+            try:
+                if self.vao:
+                    GL.glDeleteVertexArrays(1, [self.vao])
+                    self.vao = None
+
+                if self.vbo:
+                    GL.glDeleteBuffers(1, [self.vbo])
+                    self.vbo = None
+
+                if self.ebo:
+                    GL.glDeleteBuffers(1, [self.ebo])
+                    self.ebo = None
+
+            except Exception:
+                pass
+
+            self.doneCurrent()
 
         if self.animations_active:
             LoomEngine.ui_engine.updated.disconnect(self.on_engine_updated)
-            LoomEngine.ui_engine.updated.disconnect(self.update)
 
             self.shake_active      = False
             self.animations_active = False
@@ -1362,9 +1698,12 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             if self.bpm_animations_enabled and not self.enable_advanced_beat_animations:
                 Player.bpm_informer.beat_4.disconnect(self.bpm_tick_animation)
 
-        LoomEngine.ui_engine.unbind_owner(self)
+            Player.bpm_informer.sync_cursor_flash_time()
 
-        self.allow_exit = True
+        if self.cursor_overlay is not None:
+            self.cursor_overlay.shutdown()
+
+        LoomEngine.ui_engine.unbind_owner(self)
         self.close()
 
         if self.event_loop:

@@ -11,7 +11,8 @@ import select
 import socket
 import threading
 
-from loguru import logger
+from loguru    import logger
+from functools import partial
 
 from PyQt6.QtCore import (
     QTimer,
@@ -47,7 +48,8 @@ def create_enriched_glyph_data(
         composition:      object
     ) -> dict:
 
-    item_copy: dict = glyph_content.copy()
+    item_copy = glyph_content.copy()
+    item_copy.pop("segment_layers", None)
 
     if "video" in glyph_content and composition is not None:
         item_copy.pop("video", None)
@@ -71,35 +73,31 @@ class GlyphSyncer(QObject):
     device_changed     = pyqtSignal(list)
     status_changed     = pyqtSignal(str, str)
 
-    def __init__(
-            self,
-            parent: QObject = None
-        ) -> None:
-
+    def __init__(self, parent: QObject = None) -> None:
         super().__init__(parent)
 
-        self.initialized:          bool                    = True
-        self.composition:          object                  = None
-        self.connected_model:      str | None              = None
-        self.client_socket:        socket.socket | None    = None
-        self.last_ping_ms:         float                   = 0.0
+        self.initialized                = True
+        self.composition                = None
+        self.connected_model            = None
+        self.client_socket              = None
+        self.last_ping_ms               = 0.0
 
-        self.devices:              list[str]               = []
-        self.blocked_devices:      list[str]               = []
-        self.processes:            list[QProcess]          = []
-        self.last_synced:          dict                    = {}
-        self.pending_ringtone_transfers: list[str]          = []
+        self.devices                    = []
+        self.blocked_devices            = []
+        self.processes                  = []
+        self.last_synced                = {}
+        self.pending_ringtone_transfers = []
 
-        self.connection_mode:      str | None              = None
-        self.active_ip_address:    str | None              = None
-        self.is_connecting:        bool                    = False
-        self.is_sender_active:     bool                    = False
-        self.has_warned_high_ping: bool                    = False
+        self.connection_mode            = None
+        self.active_ip_address          = None
+        self.is_connecting              = False
+        self.is_sender_active           = False
+        self.has_warned_high_ping       = False
 
-        self.send_queue:           queue.Queue             = queue.Queue()
-        self.sender_thread:        threading.Thread | None = None
+        self.send_queue                 = queue.Queue()
+        self.sender_thread              = None
 
-        self.udp_socket = self.create_udp_socket()
+        self.udp_socket                 = self.create_udp_socket()
 
         self.scan_timer = Timing.Timer(
             interval = 1500,
@@ -181,6 +179,37 @@ class GlyphSyncer(QObject):
 
     # Process
 
+    def cleanup_process(self, process: QProcess) -> None:
+        if process in self.processes:
+            self.processes.remove(process)
+
+        process.deleteLater()
+
+    def on_command_finished(
+            self,
+            process:     QProcess,
+            on_finished: object,
+            on_error:    object,
+            exit_code:   int,
+            exit_status: QProcess.ExitStatus
+        ) -> None:
+
+        standard_output = bytes(process.readAllStandardOutput()).decode(errors = "ignore")
+        standard_error  = bytes(process.readAllStandardError()).decode(errors = "ignore")
+
+        if exit_code != 0:
+            if on_error:
+                on_error(process, exit_code, standard_error)
+
+            self.cleanup_process(process)
+
+            return
+
+        if on_finished:
+            on_finished(process, standard_output, standard_error)
+
+        self.cleanup_process(process)
+
     def run_command_async(
             self,
             arguments:   list[str],
@@ -191,37 +220,18 @@ class GlyphSyncer(QObject):
         if arguments and arguments[0] != ADB_PATH:
             arguments = [ADB_PATH] + arguments
 
-        process: QProcess = QProcess(self)
+        process = QProcess(self)
         self.processes.append(process)
 
-        def cleanup() -> None:
-            if process in self.processes:
-                self.processes.remove(process)
+        process.finished.connect(
+            partial(
+                self.on_command_finished,
+                process,
+                on_finished,
+                on_error
+            )
+        )
 
-            process.deleteLater()
-
-        def finished(
-                exit_code:   int,
-                exit_status: QProcess.ExitStatus
-            ) -> None:
-
-            standard_output: str = bytes(process.readAllStandardOutput()).decode(errors = "ignore")
-            standard_error:  str = bytes(process.readAllStandardError()).decode(errors = "ignore")
-
-            if exit_code != 0:
-                if on_error:
-                    on_error(process, exit_code, standard_error)
-
-                cleanup()
-
-                return
-
-            if on_finished:
-                on_finished(process, standard_output, standard_error)
-
-            cleanup()
-
-        process.finished.connect(finished)
         process.start(arguments[0], arguments[1:])
 
         return process
@@ -244,7 +254,7 @@ class GlyphSyncer(QObject):
         if self.udp_socket is None:
             return
         
-        probe_bytes: bytes = json.dumps({"cmd": "CASSETTE_DISCOVERY_PROBE"}).encode()
+        probe_bytes = json.dumps({"cmd": "CASSETTE_DISCOVERY_PROBE"}).encode()
 
         try:
             self.udp_socket.sendto(probe_bytes, ("255.255.255.255", RECEIVER_UDP_PORT))
@@ -262,14 +272,19 @@ class GlyphSyncer(QObject):
         
         while True:
             try:
-                readable, writable, exceptional = select.select([self.udp_socket], [], [], 0.0)
+                readable, writable, exceptional = select.select(
+                    [self.udp_socket],
+                    [],
+                    [],
+                    0.0
+                )
 
                 if not readable:
                     break
 
                 received_data, address_pair = self.udp_socket.recvfrom(2048)
-                sender_ip_address:   str    = address_pair[0]
-                response_dictionary: dict   = json.loads(received_data.decode("utf-8", errors = "ignore"))
+                sender_ip_address = address_pair[0]
+                response_dictionary = json.loads(received_data.decode("utf-8", errors = "ignore"))
 
                 if response_dictionary.get("service") != "cassette_receiver":
                     continue
@@ -292,8 +307,8 @@ class GlyphSyncer(QObject):
             standard_error:  str
         ) -> None:
 
-        lines:    list[str] = standard_output.strip().splitlines()
-        new_list: list[str] = [line.split()[0] for line in lines[1:] if "device" in line]
+        lines = standard_output.strip().splitlines()
+        new_list = [line.split()[0] for line in lines[1:] if "device" in line]
 
         available_devices = [device for device in new_list if device not in self.blocked_devices]
 
@@ -310,6 +325,7 @@ class GlyphSyncer(QObject):
             if self.client_socket is None and not self.is_connecting:
                 self.devices = new_list
                 self.device_changed.emit(new_list)
+                
                 self.flush_pending_ringtone_transfers()
                 self.initialize_adb_device(target_device)
 
@@ -327,6 +343,50 @@ class GlyphSyncer(QObject):
 
     # Device Initialization
 
+    def on_cable_setup_completed(self) -> None:
+        if self.connection_mode == "cable" and self.client_socket is not None:
+            return
+
+        if self.is_connecting:
+            return
+
+        QTimer.singleShot(
+            800,
+            partial(
+                self.connect_asynchronous,
+                "127.0.0.1",
+                RECEIVER_TCP_PORT,
+                "cable"
+            )
+        )
+
+    def on_package_checked(
+            self,
+            device_identifier: str,
+            sub_process:       QProcess,
+            standard_output:   str,
+            standard_error:    str
+        ) -> None:
+
+        is_installed = standard_output.strip().startswith("package:")
+
+        if not is_installed:
+            if device_identifier not in self.blocked_devices:
+                self.blocked_devices.append(device_identifier)
+
+            return
+
+        command_sequence = [
+            (["-s", device_identifier, "forward", f"tcp:{RECEIVER_TCP_PORT}", f"tcp:{RECEIVER_TCP_PORT}"], None),
+            (["-s", device_identifier, "shell", "dumpsys", "deviceidle", "whitelist", "+com.glyph.receiver"], None),
+            (["-s", device_identifier, "shell", "am", "start", "-n", "com.glyph.receiver/.MainActivity"], None),
+        ]
+
+        self.run_sequence(
+            command_list = command_sequence,
+            on_done      = self.on_cable_setup_completed
+        )
+
     def initialize_adb_device(self, device_identifier: str) -> None:
         if self.connection_mode == "cable" and self.client_socket is not None:
             return
@@ -334,46 +394,43 @@ class GlyphSyncer(QObject):
         if self.is_connecting:
             return
 
-        def check_package(
-                sub_process:     QProcess,
-                standard_output: str,
-                standard_error:  str
-            ) -> None:
-
-            is_installed: bool = standard_output.strip().startswith("package:")
-
-            if not is_installed:
-                if device_identifier not in self.blocked_devices:
-                    self.blocked_devices.append(device_identifier)
-
-                return
-
-            command_sequence: list = [
-                (["-s", device_identifier, "forward", f"tcp:{RECEIVER_TCP_PORT}", f"tcp:{RECEIVER_TCP_PORT}"], None),
-                (["-s", device_identifier, "shell", "dumpsys", "deviceidle", "whitelist", "+com.glyph.receiver"], None),
-                (["-s", device_identifier, "shell", "am", "start", "-n", "com.glyph.receiver/.MainActivity"], None),
-            ]
-
-            def on_cable_setup_completed() -> None:
-                if self.connection_mode == "cable" and self.client_socket is not None:
-                    return
-
-                if self.is_connecting:
-                    return
-
-                QTimer.singleShot(
-                    800,
-                    lambda: self.connect_asynchronous("127.0.0.1", RECEIVER_TCP_PORT, "cable")
-                )
-
-            self.run_sequence(
-                command_list = command_sequence,
-                on_done      = on_cable_setup_completed
-            )
-
         self.run_command_async(
             arguments   = ["-s", device_identifier, "shell", "pm", "path", "com.glyph.receiver"],
-            on_finished = check_package
+            on_finished = partial(self.on_package_checked, device_identifier)
+        )
+
+    def on_sequence_step_finished(
+            self,
+            remaining_commands: list,
+            callback:           object,
+            on_done:            object,
+            sub_process:        QProcess,
+            standard_output:    str,
+            standard_error:     str
+        ) -> None:
+
+        if callback:
+            callback(sub_process, standard_output, standard_error)
+
+        self.run_sequence(remaining_commands, on_done = on_done)
+
+    def on_sequence_step_error(
+            self,
+            remaining_commands: list,
+            callback:           object,
+            on_done:            object,
+            process:            QProcess,
+            code:               int,
+            error:              str
+        ) -> None:
+
+        self.on_sequence_step_finished(
+            remaining_commands,
+            callback,
+            on_done,
+            process,
+            "",
+            error
         )
 
     def run_sequence(
@@ -389,25 +446,93 @@ class GlyphSyncer(QObject):
             return
 
         arguments, callback = command_list[0]
-
-        def step_finished(
-                sub_process:     QProcess,
-                standard_output: str,
-                standard_error:  str
-            ) -> None:
-
-            if callback:
-                callback(sub_process, standard_output, standard_error)
-
-            self.run_sequence(command_list[1:], on_done = on_done)
+        remaining_commands  = command_list[1:]
 
         self.run_command_async(
             arguments   = arguments,
-            on_finished = step_finished,
-            on_error    = lambda process, code, error: step_finished(process, "", error)
+
+            on_finished = partial(
+                self.on_sequence_step_finished,
+                remaining_commands,
+                callback,
+                on_done
+            ),
+            
+            on_error    = partial(
+                self.on_sequence_step_error,
+                remaining_commands,
+                callback,
+                on_done
+            )
         )
 
     # Connection
+
+    def connect_socket_worker(
+            self,
+            host_address: str,
+            port_number:  int,
+            network_mode: str
+        ) -> None:
+
+        try:
+            created_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+
+            created_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            created_socket.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+
+            try:
+                created_socket.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, 0x10)
+
+            except Exception:
+                pass
+
+            created_socket.settimeout(3.0)
+            created_socket.connect((host_address, port_number))
+            created_socket.settimeout(None)
+
+            self.client_socket        = created_socket
+            self.connection_mode      = network_mode
+            self.active_ip_address    = host_address
+            self.is_connecting        = False
+            self.is_sender_active     = True
+            self.has_warned_high_ping = False
+
+            self.sender_thread = threading.Thread(
+                target = self.socket_sender_thread,
+                args   = (created_socket,),
+                daemon = True
+            )
+
+            self.sender_thread.start()
+
+            if network_mode == "cable":
+                QTimer.singleShot(0, self.stop_scanning_loop)
+
+            QTimer.singleShot(0, self.heartbeat_timer.start)
+            logger.success(f"Connected to Receiver via {network_mode.upper()} [{host_address}:{port_number}]")
+            self.status_changed.emit("connected", network_mode)
+
+            threading.Thread(
+                target = self.socket_monitor_thread,
+                args   = (created_socket,),
+                daemon = True
+            ).start()
+
+            if self.composition is not None:
+                self.full_load(self.composition.all_glyphs())
+
+                current_speed = Player.player.speed
+
+                self.set_speed(current_speed)
+
+                if Player.player.is_playing:
+                    current_position_ms = max(0, int(Player.player.get_position()))
+                    self.play(current_position_ms)
+
+        except Exception as exception:
+            self.is_connecting = False
+            logger.debug(f"Connection attempt to {host_address}:{port_number} failed: {exception}")
 
     def connect_asynchronous(
             self,
@@ -427,66 +552,11 @@ class GlyphSyncer(QObject):
 
         self.is_connecting = True
 
-        def connection_worker() -> None:
-            try:
-                created_socket: socket.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-
-                created_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                created_socket.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-
-                try:
-                    created_socket.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, 0x10)
-
-                except Exception:
-                    pass
-
-                created_socket.settimeout(3.0)
-                created_socket.connect((host_address, port_number))
-                created_socket.settimeout(None)
-
-                self.client_socket        = created_socket
-                self.connection_mode      = network_mode
-                self.active_ip_address    = host_address
-                self.is_connecting        = False
-                self.is_sender_active     = True
-                self.has_warned_high_ping = False
-
-                self.sender_thread = threading.Thread(
-                    target = self.socket_sender_thread,
-                    args   = (created_socket,),
-                    daemon = True
-                )
-                self.sender_thread.start()
-
-                if network_mode == "cable":
-                    QTimer.singleShot(0, self.stop_scanning_loop)
-
-                QTimer.singleShot(0, self.heartbeat_timer.start)
-                logger.success(f"Connected to Receiver via {network_mode.upper()} [{host_address}:{port_number}]")
-                self.status_changed.emit("connected", network_mode)
-
-                threading.Thread(
-                    target = self.socket_monitor_thread,
-                    args   = (created_socket,),
-                    daemon = True
-                ).start()
-
-                if self.composition is not None:
-                    self.full_load(self.composition.all_glyphs())
-
-                    current_speed = Player.player.speed
-
-                    self.set_speed(current_speed)
-
-                    if Player.player.is_playing:
-                        current_position_ms = max(0, int(Player.player.get_position()))
-                        self.play(current_position_ms)
-
-            except Exception as exception:
-                self.is_connecting = False
-                logger.debug(f"Connection attempt to {host_address}:{port_number} failed: {exception}")
-
-        threading.Thread(target = connection_worker, daemon = True).start()
+        threading.Thread(
+            target = self.connect_socket_worker,
+            args   = (host_address, port_number, network_mode),
+            daemon = True
+        ).start()
 
     # Heartbeat and Ping
 
@@ -530,13 +600,13 @@ class GlyphSyncer(QObject):
     def socket_sender_thread(self, target_socket: socket.socket) -> None:
         while self.is_sender_active:
             try:
-                payload_dictionary: dict = self.send_queue.get(timeout = 0.5)
+                payload_dictionary = self.send_queue.get(timeout = 0.5)
 
             except queue.Empty:
                 continue
 
             try:
-                encoded_bytes: bytes = json.dumps(payload_dictionary, separators = (',', ':')).encode() + b"\n"
+                encoded_bytes = json.dumps(payload_dictionary, separators = (',', ':')).encode() + b"\n"
                 target_socket.sendall(encoded_bytes)
 
             except Exception as error:
@@ -600,8 +670,9 @@ class GlyphSyncer(QObject):
         if not self.devices and self.client_socket is None:
             if file_path not in self.pending_ringtone_transfers:
                 self.pending_ringtone_transfers.append(file_path)
+                
                 QTimer.singleShot(
-                    15000,
+                    20000,
                     lambda path = file_path: self.expire_pending_ringtone_transfer(path)
                 )
 
@@ -697,64 +768,50 @@ class GlyphSyncer(QObject):
 
     # Synchronization
 
+    def is_glyph_changed(
+            self,
+            old_glyph: dict,
+            new_glyph: dict
+        ) -> bool:
+
+        if old_glyph["track"] != new_glyph["track"]:
+            return True
+
+        if old_glyph["start"] != new_glyph["start"]:
+            return True
+
+        if old_glyph["duration"] != new_glyph["duration"]:
+            return True
+
+        optional_keys = (
+            "brightness",
+            "keyframes",
+            "effect",
+            "segments",
+            "segment_levels"
+        )
+
+        for key in optional_keys:
+            if (key in old_glyph) != (key in new_glyph):
+                return True
+
+            if key in old_glyph and old_glyph[key] != new_glyph[key]:
+                return True
+
+        return False
+
     def sync(self, current_glyphs: dict) -> None:
         if current_glyphs is None:
             current_glyphs = {}
 
-        current_data: dict = {
+        current_data = {
             str(identifier): glyph_data
             for identifier, glyph_data in current_glyphs.items()
             if not glyph_data.get("media_pending")
         }
-        deleted_identifiers: list[str] = list(set(self.last_synced) - set(current_data))
 
-        def is_glyph_changed(
-                old_glyph: dict,
-                new_glyph: dict
-            ) -> bool:
-
-            if old_glyph["track"] != new_glyph["track"]:
-                return True
-
-            if old_glyph["start"] != new_glyph["start"]:
-                return True
-
-            if old_glyph["duration"] != new_glyph["duration"]:
-                return True
-
-            if ("brightness" in old_glyph) != ("brightness" in new_glyph):
-                return True
-
-            if "brightness" in old_glyph and old_glyph["brightness"] != new_glyph["brightness"]:
-                return True
-
-            if ("keyframes" in old_glyph) != ("keyframes" in new_glyph):
-                return True
-
-            if "keyframes" in old_glyph and old_glyph["keyframes"] != new_glyph["keyframes"]:
-                return True
-
-            if ("effect" in old_glyph) != ("effect" in new_glyph):
-                return True
-
-            if "effect" in old_glyph and old_glyph["effect"] != new_glyph["effect"]:
-                return True
-
-            if ("segments" in old_glyph) != ("segments" in new_glyph):
-                return True
-
-            if "segments" in old_glyph and old_glyph["segments"] != new_glyph["segments"]:
-                return True
-
-            if ("segment_levels" in old_glyph) != ("segment_levels" in new_glyph):
-                return True
-
-            if "segment_levels" in old_glyph and old_glyph["segment_levels"] != new_glyph["segment_levels"]:
-                return True
-
-            return False
-
-        changed_glyphs: dict = {}
+        deleted_identifiers = list(set(self.last_synced) - set(current_data))
+        changed_glyphs      = {}
 
         for glyph_identifier, glyph_content in current_data.items():
             if glyph_identifier not in self.last_synced:
@@ -762,16 +819,16 @@ class GlyphSyncer(QObject):
 
                 continue
 
-            previous_glyph: dict = self.last_synced[glyph_identifier]
+            previous_glyph = self.last_synced[glyph_identifier]
 
-            if is_glyph_changed(previous_glyph, glyph_content):
+            if self.is_glyph_changed(previous_glyph, glyph_content):
                 changed_glyphs[glyph_identifier] = glyph_content
 
         if deleted_identifiers:
             self.send_payload({"action": "delete", "ids": deleted_identifiers})
 
         if changed_glyphs:
-            enriched_dictionary: dict = {}
+            enriched_dictionary = {}
 
             for glyph_identifier_key, glyph_item in changed_glyphs.items():
                 enriched_dictionary[glyph_identifier_key] = create_enriched_glyph_data(
@@ -788,7 +845,7 @@ class GlyphSyncer(QObject):
         if glyphs_dictionary is None:
             glyphs_dictionary = {}
 
-        enriched_list: list = []
+        enriched_list = []
 
         persisted_glyphs = {
             glyph_identifier: glyph_data
@@ -797,7 +854,7 @@ class GlyphSyncer(QObject):
         }
 
         for glyph_identifier_key, glyph_item in persisted_glyphs.items():
-            item_copy: dict = create_enriched_glyph_data(
+            item_copy = create_enriched_glyph_data(
                 glyph_identifier = str(glyph_identifier_key),
                 glyph_content    = glyph_item,
                 composition      = self.composition
@@ -835,11 +892,13 @@ class GlyphSyncer(QObject):
         ) -> None:
 
         normalized_elapsed = max(0.0, float(broken_elapsed))
+        
         flash_intensity = (
             1.0
             if is_broken and normalized_elapsed < BACKROOMS_LAMP_FLASH_DURATION_SECONDS
             else 0.0
         )
+        
         phone_intensity = (
             flash_intensity
             if is_broken
@@ -890,4 +949,4 @@ class GlyphSyncer(QObject):
 
             self.udp_socket = None
 
-rt_visualizer: GlyphSyncer = GlyphSyncer()
+rt_visualizer = GlyphSyncer()

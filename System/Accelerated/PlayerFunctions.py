@@ -485,11 +485,7 @@ def mix_audio_blocks(
 
     return (block_a * (1.0 - mix)) + (block_b * mix)
 
-def apply_noise_mix(
-        block:     numpy.ndarray,
-        noise_mix: float
-    ) -> numpy.ndarray:
-
+def apply_noise_mix(block: numpy.ndarray, noise_mix: float) -> numpy.ndarray:
     if noise_mix <= 0.0:
         return block
 

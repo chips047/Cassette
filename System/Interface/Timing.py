@@ -5,14 +5,10 @@ from PyQt6.QtCore import (
     QTimer
 )
 
-from System.Common import (
-    Dev,
-    Constants
-)
-
 from loguru import logger
 
-@Dev.track_ram
+from System.Common import Constants
+
 class Timer(QTimer):
     def __init__(
         self,

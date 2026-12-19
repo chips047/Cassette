@@ -14,13 +14,13 @@ class GLMesh:
             usage_pattern:        int = GL.GL_STATIC_DRAW
         ) -> None:
 
-        self.vertex_array_object_identifier:  int | None            = None
-        self.vertex_buffer_object_identifier: int | None            = None
-        self.vertex_count:                    int                   = 0
-        self.layout_configuration:            list[tuple[int, int]] = layout_configuration
-        self.usage_pattern:                   int                   = usage_pattern
+        self.vertex_array_object_identifier  = None
+        self.vertex_buffer_object_identifier = None
+        self.vertex_count                    = 0
+        self.layout_configuration            = layout_configuration
+        self.usage_pattern                   = usage_pattern
 
-        self.stride_bytes: int = sum(component_count for _, component_count in layout_configuration) * 4
+        self.stride_bytes = sum(component_count for _, component_count in layout_configuration) * 4
 
         self.rebuild(vertex_data)
 
@@ -38,12 +38,18 @@ class GLMesh:
 
         GL.glBindVertexArray(self.vertex_array_object_identifier)
         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.vertex_buffer_object_identifier)
-        GL.glBufferData(GL.GL_ARRAY_BUFFER, vertex_data.nbytes, vertex_data, self.usage_pattern)
+        GL.glBufferData(
+            GL.GL_ARRAY_BUFFER,
+            vertex_data.nbytes,
+            vertex_data,
+            self.usage_pattern
+        )
 
         byte_offset = 0
 
         for location_index, component_count in self.layout_configuration:
             GL.glEnableVertexAttribArray(location_index)
+            
             GL.glVertexAttribPointer(
                 location_index,
                 component_count,
@@ -52,6 +58,7 @@ class GLMesh:
                 self.stride_bytes,
                 GL.ctypes.c_void_p(byte_offset)
             )
+            
             byte_offset += component_count * 4
 
         GL.glBindVertexArray(0)

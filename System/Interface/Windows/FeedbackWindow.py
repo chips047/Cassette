@@ -6,19 +6,17 @@ import platform
 from PyQt6.QtWidgets import QWidget
 
 from System.Common import (
-    Dev,
     Utils,
     Constants
 )
 
 from System.Interface import Widgets
 
-from .Helpers           import ReportTransmissionMixin
 from .FloatingWindowGPU import FloatingWindowGPU
+from .Helpers           import ReportTransmissionMixin, sanitize_report_text
 
 # Feedback Window
 
-@Dev.track_ram
 class FeedbackWindow(ReportTransmissionMixin, FloatingWindowGPU):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(
@@ -91,7 +89,13 @@ class FeedbackWindow(ReportTransmissionMixin, FloatingWindowGPU):
         self.contact_textbox = Widgets.Textbox(
             input_type  = "text",
             max_length  = 64,
-            placeholder = "Telegram / Discord (Optional)"
+            placeholder = "Username or profile link (Optional)"
+        )
+
+        self.contact_platform_selector = Widgets.SelectorWithLabel(
+            "Contact platform",
+            ["Telegram", "Discord"],
+            default_text = "Telegram"
         )
 
         self.message_textbox = Widgets.Textbox(
@@ -111,6 +115,7 @@ class FeedbackWindow(ReportTransmissionMixin, FloatingWindowGPU):
         self.pulse_status_widget.setFixedHeight(40)
 
         self.content_layout.addWidget(self.star_rating_widget)
+        self.content_layout.addWidget(self.contact_platform_selector)
         self.content_layout.addWidget(self.contact_textbox)
         self.content_layout.addWidget(self.message_textbox)
         self.content_layout.addWidget(self.pulse_status_widget)
@@ -123,14 +128,14 @@ class FeedbackWindow(ReportTransmissionMixin, FloatingWindowGPU):
             return
 
         raw_message      = self.message_textbox.text()
-        resolved_message = str(raw_message).strip() if raw_message else "No description provided"
+        resolved_message = sanitize_report_text(str(raw_message).strip()) if raw_message else "No description provided"
 
         self.begin_transmission_state()
         self.dispatch_network_request(resolved_message)
 
     def dispatch_network_request(self, message_content: str) -> None:
         contact_value    = self.contact_textbox.text()
-        resolved_contact = str(contact_value).strip() if contact_value else "Anonymous"
+        resolved_contact = str(contact_value).strip() if contact_value else ""
         rating_value     = f"{self.star_rating_widget.value()} / 5"
 
         path = Utils.get_resource_path("version")
@@ -139,11 +144,16 @@ class FeedbackWindow(ReportTransmissionMixin, FloatingWindowGPU):
             application_version = version_file.read().strip()
 
         system_platform = f"{platform.system()} {platform.release()} ({platform.machine()}). Cassette Version: {application_version}"
+        contact_line    = "*Contact:* Anonymous"
+
+        if resolved_contact:
+            contact_platform = self.contact_platform_selector.current_text()
+            contact_line     = f"*Contact ({contact_platform}):* {resolved_contact}"
 
         text = f"""
 *System Info:* `{system_platform}`
 *Rating:* {rating_value}
-*From:* {resolved_contact}
+{contact_line}
 
 ```{message_content}```
 """

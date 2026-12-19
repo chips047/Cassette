@@ -4,11 +4,11 @@ import os
 import math
 import random
 
-from pathlib import Path
-from loguru  import logger
+from pathlib   import Path
+from loguru    import logger
+from functools import partial
 
 from PyQt6.QtGui import (
-    QIcon,
     QKeyEvent,
     QShowEvent,
     QCloseEvent
@@ -16,7 +16,6 @@ from PyQt6.QtGui import (
 
 from PyQt6.QtCore import (
     Qt,
-    QSize,
     QEvent,
     QTimer,
     QObject,
@@ -25,14 +24,12 @@ from PyQt6.QtCore import (
 
 from PyQt6.QtWidgets import (
     QWidget,
-    QHBoxLayout,
-    QPushButton
+    QHBoxLayout
 )
 
 from System.Common import (
     Utils,
-    Styles,
-    Constants
+    Styles
 )
 
 from System.Services import (
@@ -79,11 +76,7 @@ class AudioLoadingDialog(FloatingWindowGPU):
 
     # Pipeline
 
-    def run_loading_pipeline(
-            self,
-            file_path: str
-        ) -> None:
-
+    def run_loading_pipeline(self, file_path: str) -> None:
         self.cached_wav_path = None
         self.audio_path      = file_path
 
@@ -138,19 +131,27 @@ class AudioLoadingDialog(FloatingWindowGPU):
         except RuntimeError:
             return False
 
+    def quit_running_thread(self, thread: QThread | None) -> QThread | None:
+        if not self.is_thread_running(thread):
+            return None
+
+        try:
+            thread.quit()
+            return thread
+
+        except RuntimeError:
+            return None
+
     def cleanup_threads(self, threads: list[QThread | None]) -> None:
         threads_to_wait = []
 
         for thread in threads:
-            if not self.is_thread_running(thread):
+            running_thread = self.quit_running_thread(thread)
+
+            if running_thread is None:
                 continue
 
-            try:
-                thread.quit()
-                threads_to_wait.append(thread)
-
-            except RuntimeError:
-                pass
+            threads_to_wait.append(running_thread)
 
         if not threads_to_wait:
             self.safe_delete_cache()
@@ -159,15 +160,27 @@ class AudioLoadingDialog(FloatingWindowGPU):
 
         self.wait_and_cleanup(threads_to_wait)
 
+    def wait_for_thread(self, thread: QThread) -> None:
+        try:
+            thread.wait(500)
+
+        except RuntimeError:
+            pass
+
     def wait_and_cleanup(self, threads: list[QThread]) -> None:
         for thread in threads:
-            try:
-                thread.wait(500)
-
-            except RuntimeError:
-                pass
+            self.wait_for_thread(thread)
 
         self.safe_delete_cache()
+
+    def delete_cache_file(self) -> None:
+        try:
+            os.unlink(self.cached_wav_path)
+            logger.info(f"Cache deleted: {self.cached_wav_path}")
+
+        except Exception as error:
+            logger.warning(f"Could not delete cache yet, retrying... {error}")
+            QTimer.singleShot(1000, self.safe_delete_cache)
 
     def safe_delete_cache(self) -> None:
         if not self.cached_wav_path:
@@ -179,30 +192,27 @@ class AudioLoadingDialog(FloatingWindowGPU):
         if cached_wav_normalized == audio_path_normalized:
             return
 
-        try:
-            if os.path.exists(self.cached_wav_path):
-                os.unlink(self.cached_wav_path)
-                logger.info(f"Cache deleted: {self.cached_wav_path}")
+        if not os.path.exists(self.cached_wav_path):
+            return
 
-        except Exception as error:
-            logger.warning(f"Could not delete cache yet, retrying... {error}")
-            QTimer.singleShot(1000, self.safe_delete_cache)
+        self.delete_cache_file()
 
 # Audio Editor
 
 class AudioEditorBase(AudioLoadingDialog):
     def setup_trim_section(self) -> None:
-        self.is_cleaning_up     = False
-        self.playback_connected = False
-        self.trim_widget        = Widgets.TrimmingWaveformWidget()
+        self.is_cleaning_up         = False
+        self.playback_connected     = False
+        self.outro_animation_armed  = False
+        self.trim_widget            = Widgets.TrimmingWaveformWidget()
 
-        self.start_time_textbox = make_time_textbox()
-        self.end_time_textbox   = make_time_textbox()
-        self.fade_in_textbox    = make_fade_textbox("Fade in (ms)")
-        self.fade_out_textbox   = make_fade_textbox("Fade out (ms)")
+        self.start_time_textbox     = make_time_textbox()
+        self.end_time_textbox       = make_time_textbox()
+        self.fade_in_textbox        = make_fade_textbox("Fade in (ms)")
+        self.fade_out_textbox       = make_fade_textbox("Fade out (ms)")
 
-        self.fade_in_selector   = Widgets.Selector(["Fade", "Filter", "Speed"], default_index = 0)
-        self.fade_out_selector  = Widgets.Selector(["Speed", "Filter", "Fade"], default_index = 2)
+        self.fade_in_selector       = Widgets.Selector(["Fade", "Filter", "Speed"], default_index = 0)
+        self.fade_out_selector      = Widgets.Selector(["Speed", "Filter", "Fade"], default_index = 2)
 
         self.configure_compact_selector(self.fade_in_selector)
         self.configure_compact_selector(self.fade_out_selector)
@@ -211,16 +221,8 @@ class AudioEditorBase(AudioLoadingDialog):
         self.end_time_textbox.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.fade_out_textbox.setAlignment(Qt.AlignmentFlag.AlignRight)
 
-        self.play_icon  = QIcon("System/Assets/Icons/Audio/Play.png")
-        self.pause_icon = QIcon("System/Assets/Icons/Audio/Pause.png")
-
-        self.play_button = QPushButton()
-        self.play_button.setStyleSheet("background-color: transparent; border: none;")
-        self.play_button.setIcon(self.play_icon)
-        self.play_button.setIconSize(QSize(36, 36))
-        self.play_button.setFixedSize(36, 36)
+        self.play_button = Widgets.PlayPauseButton(size_px = 36, playing = False)
         self.play_button.setEnabled(False)
-        self.play_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         self.trim_widget.regionChanged.connect(self.update_textboxes)
         self.end_time_textbox.safeTextChanged.connect(self.edit_end_time)
@@ -281,36 +283,54 @@ class AudioEditorBase(AudioLoadingDialog):
     def on_loading_failed(self, message: str) -> None:
         self.trim_widget.show_error()
 
+    def unpack_load_result(self, result: tuple) -> tuple:
+        if len(result) == 4:
+            return result
+
+        data, sample_rate, waveform_data = result
+
+        return data, sample_rate, waveform_data, None
+
+    def finish_audio_loading(
+            self,
+            data,
+            sample_rate:   int,
+            waveform_data
+        ) -> None:
+
+        Player.ui_player.play_sound("Alerts/AudioLoaded")
+        self.trim_widget.set_data(data, sample_rate, waveform_data)
+
+        duration_int = max(1, math.ceil(self.trim_widget.duration_sec))
+
+        self.end_time_textbox.max_number   = duration_int
+        self.start_time_textbox.max_number = duration_int
+
+        self.end_time_textbox.setText(duration_int)
+        self.update_textboxes(self.trim_widget.start_time_sec, self.trim_widget.end_time_sec)
+
+        self.play_button.setEnabled(True)
+        self.on_audio_ready()
+
+    def apply_loaded_audio(self, result: tuple) -> None:
+        data, sample_rate, waveform_data, peak_amplitude = self.unpack_load_result(result)
+        on_ready_callback                                = partial(
+            self.finish_audio_loading,
+            data,
+            sample_rate,
+            waveform_data
+        )
+
+        self.player.load_audio_from_data(
+            data           = data,
+            sample_rate    = sample_rate,
+            on_ready       = on_ready_callback,
+            peak_amplitude = peak_amplitude
+        )
+
     def on_load_finished(self, result: tuple) -> None:
         try:
-            if len(result) == 4:
-                data, sample_rate, waveform_data, peak_amplitude = result
-
-            else:
-                data, sample_rate, waveform_data = result
-                peak_amplitude = None
-
-            def on_audio_ready_callback() -> None:
-                Player.ui_player.play_sound("Alerts/AudioLoaded")
-                self.trim_widget.set_data(data, sample_rate, waveform_data)
-
-                duration_int = max(1, math.ceil(self.trim_widget.duration_sec))
-
-                self.end_time_textbox.max_number   = duration_int
-                self.start_time_textbox.max_number = duration_int
-
-                self.end_time_textbox.setText(duration_int)
-                self.update_textboxes(self.trim_widget.start_time_sec, self.trim_widget.end_time_sec)
-
-                self.play_button.setEnabled(True)
-                self.on_audio_ready()
-
-            self.player.load_audio_from_data(
-                data           = data,
-                sample_rate    = sample_rate,
-                on_ready       = on_audio_ready_callback,
-                peak_amplitude = peak_amplitude
-            )
+            self.apply_loaded_audio(result)
 
         except Exception as error:
             self.trim_widget.show_error()
@@ -377,76 +397,144 @@ class AudioEditorBase(AudioLoadingDialog):
         self.player.set_speed(1.0, duration_ms = 0, update_base = False)
         self.player.set_passes([], mix = 0.0, duration_ms = 0)
 
+    def get_speed_fade_threshold_ms(
+            self,
+            fade_ms:       float,
+            minimum_speed: float = 0.08
+        ) -> float:
+
+        return ((1.0 + minimum_speed) / 2.0) * fade_ms
+
+    def compute_volume_fade_factor(
+            self,
+            edge_ms:   float,
+            fade_ms:   float,
+            fade_type: str
+        ) -> float:
+
+        if fade_type != "fade" or fade_ms <= 0 or edge_ms >= fade_ms:
+            return 1.0
+
+        return edge_ms / fade_ms
+
+    def compute_filter_fade_factor(
+            self,
+            edge_ms:   float,
+            fade_ms:   float,
+            fade_type: str
+        ) -> float:
+
+        if fade_type != "filter" or fade_ms <= 0 or edge_ms >= fade_ms:
+            return 0.0
+
+        return 1.0 - (edge_ms / fade_ms)
+
+    def compute_speed_fade_factor(
+            self,
+            edge_ms:       float,
+            fade_ms:       float,
+            fade_type:     str,
+            minimum_speed: float = 0.08
+        ) -> float:
+
+        if fade_type != "speed" or fade_ms <= 0:
+            return 1.0
+
+        threshold_ms = self.get_speed_fade_threshold_ms(fade_ms, minimum_speed)
+
+        if edge_ms >= threshold_ms:
+            return 1.0
+
+        speed_ratio = edge_ms / fade_ms
+
+        return math.sqrt(minimum_speed ** 2 + 2.0 * (1.0 - minimum_speed) * speed_ratio)
+
+    def apply_preview_volume(
+            self,
+            elapsed_ms:    float,
+            remaining_ms:  float,
+            fade_in_ms:    float,
+            fade_out_ms:   float,
+            fade_in_type:  str,
+            fade_out_type: str
+        ) -> None:
+
+        volume_in     = self.compute_volume_fade_factor(elapsed_ms,   fade_in_ms,  fade_in_type)
+        volume_out    = self.compute_volume_fade_factor(remaining_ms, fade_out_ms, fade_out_type)
+        target_volume = max(0.0, min(1.0, volume_in * volume_out))
+
+        self.player.set_volume(target_volume, duration_ms = 0)
+
+    def apply_preview_filter(
+            self,
+            elapsed_ms:    float,
+            remaining_ms:  float,
+            fade_in_ms:    float,
+            fade_out_ms:   float,
+            fade_in_type:  str,
+            fade_out_type: str,
+            force:         bool
+        ) -> None:
+
+        filter_in     = self.compute_filter_fade_factor(elapsed_ms,   fade_in_ms,  fade_in_type)
+        filter_out    = self.compute_filter_fade_factor(remaining_ms, fade_out_ms, fade_out_type)
+        filter_factor = max(filter_in, filter_out)
+
+        if filter_factor > 0.01:
+            cutoff_frequency = 250.0 + (1.0 - filter_factor) * 4500.0
+            self.player.set_passes(
+                [cutoff_frequency],
+                q           = 1.2,
+                mix         = filter_factor,
+                gain        = 1.0,
+                duration_ms = 0
+            )
+
+            return
+
+        if force or self.player.pass_mix_property.value > 0.0:
+            self.player.set_passes([], mix = 0.0, duration_ms = 0)
+
+    def apply_preview_speed(
+            self,
+            elapsed_ms:    float,
+            remaining_ms:  float,
+            fade_in_ms:    float,
+            fade_out_ms:   float,
+            fade_in_type:  str,
+            fade_out_type: str,
+            force:         bool
+        ) -> None:
+
+        minimum_speed = 0.08
+        speed_in      = self.compute_speed_fade_factor(elapsed_ms,   fade_in_ms,  fade_in_type,  minimum_speed)
+        speed_out     = self.compute_speed_fade_factor(remaining_ms, fade_out_ms, fade_out_type, minimum_speed)
+        target_speed  = max(minimum_speed, min(1.0, min(speed_in, speed_out)))
+
+        if target_speed >= 0.995:
+            target_speed = 1.0
+
+        if force or abs(self.player.speed - target_speed) > 0.005:
+            self.player.set_speed(target_speed, duration_ms = 0, update_base = False)
+
     def apply_preview_effects(
             self,
             position_ms: float,
             force:       bool = False
         ) -> None:
 
-        start_ms = self.trim_widget.start_time_sec * 1000.0
-        end_ms   = self.trim_widget.end_time_sec   * 1000.0
-
-        elapsed_ms   = max(0.0, position_ms - start_ms)
-        remaining_ms = max(0.0, end_ms - position_ms)
-
-        fade_in_ms  = float(self.fade_in_textbox.text()  or 0)
-        fade_out_ms = float(self.fade_out_textbox.text() or 0)
-
+        start_ms      = self.trim_widget.start_time_sec * 1000.0
+        end_ms        = self.trim_widget.end_time_sec   * 1000.0
+        elapsed_ms    = max(0.0, position_ms - start_ms)
+        remaining_ms  = max(0.0, end_ms - position_ms)
+        fade_in_ms    = float(self.fade_in_textbox.text()  or 0)
+        fade_out_ms   = float(self.fade_out_textbox.text() or 0)
         fade_in_type  = self.fade_in_selector.current_text().lower()
         fade_out_type = self.fade_out_selector.current_text().lower()
 
-        volume = 1.0
-
-        if fade_in_type == "fade" and fade_in_ms > 0 and elapsed_ms < fade_in_ms:
-            volume *= (elapsed_ms / fade_in_ms)
-
-        if fade_out_type == "fade" and fade_out_ms > 0 and remaining_ms < fade_out_ms:
-            volume *= (remaining_ms / fade_out_ms)
-
-        target_volume = max(0.0, min(1.0, volume))
-        self.player.set_volume(target_volume, duration_ms = 0)
-
-        filter_in  = 0.0
-        filter_out = 0.0
-
-        if fade_in_type == "filter" and fade_in_ms > 0 and elapsed_ms < fade_in_ms:
-            filter_in = 1.0 - (elapsed_ms / fade_in_ms)
-
-        if fade_out_type == "filter" and fade_out_ms > 0 and remaining_ms < fade_out_ms:
-            filter_out = 1.0 - (remaining_ms / fade_out_ms)
-
-        filter_factor = max(filter_in, filter_out)
-
-        if filter_factor > 0.01:
-            cutoff_frequency = 250.0 + (1.0 - filter_factor) * 4500.0
-            self.player.set_passes([cutoff_frequency], q = 1.2, mix = filter_factor, gain = 1.0, duration_ms = 0)
-
-        elif force or self.player.pass_mix_property.value > 0.0:
-            self.player.set_passes([], mix = 0.0, duration_ms = 0)
-
-        minimum_speed = 0.08
-        speed_in      = 1.0
-        speed_out     = 1.0
-
-        if fade_in_type == "speed" and fade_in_ms > 0:
-            audio_intro_threshold = ((1.0 + minimum_speed) / 2.0) * fade_in_ms
-
-            if elapsed_ms < audio_intro_threshold:
-                speed_ratio = elapsed_ms / fade_in_ms
-                speed_in    = math.sqrt(minimum_speed ** 2 + 2.0 * (1.0 - minimum_speed) * speed_ratio)
-
-        if fade_out_type == "speed" and fade_out_ms > 0:
-            audio_outro_threshold = ((1.0 + minimum_speed) / 2.0) * fade_out_ms
-
-            if remaining_ms < audio_outro_threshold:
-                speed_ratio = remaining_ms / fade_out_ms
-                speed_out   = math.sqrt(minimum_speed ** 2 + 2.0 * (1.0 - minimum_speed) * speed_ratio)
-
-        target_speed = min(speed_in, speed_out)
-        target_speed = max(minimum_speed, min(1.0, target_speed))
-
-        if force or abs(self.player.speed - target_speed) > 0.015:
-            self.player.set_speed(target_speed, duration_ms = 0, update_base = False)
+        self.apply_preview_volume(elapsed_ms, remaining_ms, fade_in_ms, fade_out_ms, fade_in_type, fade_out_type)
+        self.apply_preview_filter(elapsed_ms, remaining_ms, fade_in_ms, fade_out_ms, fade_in_type, fade_out_type, force)
+        self.apply_preview_speed(elapsed_ms, remaining_ms, fade_in_ms, fade_out_ms, fade_in_type, fade_out_type, force)
 
     # Playback
 
@@ -462,6 +550,25 @@ class AudioEditorBase(AudioLoadingDialog):
 
         self.play_selection()
 
+    def start_play_button_animation(self, elapsed_ms: float) -> None:
+        fade_in_ms      = float(self.fade_in_textbox.text() or 0)
+        fade_in_type    = self.fade_in_selector.current_text().lower()
+        intro_threshold = self.get_speed_fade_threshold_ms(fade_in_ms)
+
+        if fade_in_type == "speed" and fade_in_ms > 0 and elapsed_ms < intro_threshold:
+            remaining_intro_ms = int(intro_threshold - elapsed_ms)
+
+            self.play_button.set_playing(
+                True,
+                animated    = True,
+                duration_ms = max(60, remaining_intro_ms),
+                easing      = LoomEngine.Easing.linear
+            )
+
+            return
+
+        self.play_button.set_playing(True, animated = True)
+
     def play_selection(self) -> None:
         current_position = self.trim_widget.playback_position
 
@@ -469,9 +576,15 @@ class AudioEditorBase(AudioLoadingDialog):
             current_position = self.trim_widget.start_time_sec
             self.trim_widget.set_playback_position(current_position, animate = False)
 
-        self.apply_preview_effects(current_position * 1000.0, force = True)
-        self.player.play(current_position * 1000.0)
-        self.play_button.setIcon(self.pause_icon)
+        position_ms = current_position * 1000.0
+        start_ms    = self.trim_widget.start_time_sec * 1000.0
+        elapsed_ms  = max(0.0, position_ms - start_ms)
+
+        self.apply_preview_effects(position_ms, force = True)
+        self.player.play(position_ms)
+        self.outro_animation_armed = False
+
+        self.start_play_button_animation(elapsed_ms)
         self.trim_widget.set_is_playing(True)
 
         if not self.playback_connected:
@@ -481,12 +594,32 @@ class AudioEditorBase(AudioLoadingDialog):
     def stop_playback(self) -> None:
         self.player.stop()
         self.reset_preview_effects()
-        self.play_button.setIcon(self.play_icon)
+        self.outro_animation_armed = False
+        self.play_button.set_playing(False)
         self.trim_widget.set_is_playing(False)
 
         if self.playback_connected:
             LoomEngine.ui_engine.updated.disconnect(self.update_playback)
             self.playback_connected = False
+
+    def maybe_start_outro_animation(self, remaining_ms: float) -> None:
+        if self.outro_animation_armed:
+            return
+
+        fade_out_ms     = float(self.fade_out_textbox.text() or 0)
+        fade_out_type   = self.fade_out_selector.current_text().lower()
+        outro_threshold = self.get_speed_fade_threshold_ms(fade_out_ms)
+
+        if fade_out_type != "speed" or fade_out_ms <= 0 or remaining_ms > outro_threshold:
+            return
+
+        self.outro_animation_armed = True
+        self.play_button.set_playing(
+            False,
+            animated    = True,
+            duration_ms = max(60, int(outro_threshold)),
+            easing      = LoomEngine.Easing.linear
+        )
 
     def update_playback(self) -> None:
         if not self.player.is_playing:
@@ -496,25 +629,26 @@ class AudioEditorBase(AudioLoadingDialog):
             return
 
         current_position_ms = self.player.get_position()
+        end_ms              = self.trim_widget.end_time_sec * 1000.0
 
-        if current_position_ms > self.trim_widget.end_time_sec * 1000:
+        if current_position_ms > end_ms:
             self.trim_widget.set_playback_position(self.trim_widget.start_time_sec, animate = True)
             self.toggle_playback()
-
             return
 
+        remaining_ms = max(0.0, end_ms - current_position_ms)
+
+        self.maybe_start_outro_animation(remaining_ms)
         self.apply_preview_effects(current_position_ms)
         self.trim_widget.set_playback_position(current_position_ms / 1000.0, animate = False)
 
     def validate_trim(self) -> bool:
         if self.end_time_textbox.is_not_valid() or not self.end_time_textbox.text():
             self.end_time_textbox.start_glitch(False)
-
             return False
 
         if self.start_time_textbox.text() is None:
             self.start_time_textbox.start_glitch(False)
-
             return False
 
         return True
@@ -554,15 +688,15 @@ class AudioEditorBase(AudioLoadingDialog):
         return True
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
-            if not self.is_closing and not self.is_cleaning_up and self.play_button.isEnabled():
-                self.toggle_playback()
-
-            event.accept()
+        if event.key() != Qt.Key.Key_Space or event.isAutoRepeat():
+            super().keyPressEvent(event)
 
             return
 
-        super().keyPressEvent(event)
+        if not self.is_closing and not self.is_cleaning_up and self.play_button.isEnabled():
+            self.toggle_playback()
+
+        event.accept()
 
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
@@ -623,9 +757,9 @@ class AudioEditorBase(AudioLoadingDialog):
 
 class BPMEditorBase(AudioEditorBase):
     def setup_bpm_section(self) -> None:
-        self.bpm_thread   = None
-        self.bpm_worker   = None
-        self.detected_bpm = None
+        self.bpm_thread            = None
+        self.bpm_worker            = None
+        self.detected_bpm          = None
 
         self.bpm_text              = ""
         self.bpm_number_string     = ""
@@ -634,7 +768,13 @@ class BPMEditorBase(AudioEditorBase):
         self.bpm_spin_active       = False
         self.snapped_times         = None
 
-        self.bpm_input = Widgets.Textbox("number", 1, 400, placeholder = "Counting BPM... 120")
+        self.bpm_input = Widgets.Textbox(
+            "number",
+            1,
+            400,
+            placeholder = "Counting BPM... 120"
+        )
+
         self.bpm_input.setMaximumWidth(176)
         self.bpm_input.setFixedHeight(Styles.Metrics.ElementHeight)
         self.bpm_input.setStyleSheet(Styles.Controls.FloatingTextBox)
@@ -698,6 +838,32 @@ class BPMEditorBase(AudioEditorBase):
         except Exception as error:
             ErrorWindow("BPM Error", str(error)).exec()
 
+    def play_bpm_remove_steps(
+            self,
+            interval_ms: int,
+            suffix:      str = ""
+        ) -> None:
+
+        steps = [
+            (interval_ms, f"{self.bpm_text[step_index:]}{suffix}")
+            for step_index in range(1, len(self.bpm_text) + 1)
+        ]
+
+        self.bpm_remove_handle.play_steps(
+            steps    = steps,
+            finished = self.on_bpm_remove_finished
+        )
+
+    def handle_bpm_failure(self) -> None:
+        self.bpm_text          = "Counting BPM FAILURE"
+        self.bpm_number_string = ""
+
+        self.bpm_input.setPlaceholderText(self.bpm_text)
+        self.play_bpm_remove_steps(100)
+
+        if random.randint(1, 500) == 500:
+            Player.ui_player.play_sound(".vault/NOK/Gambling")
+
     def bpm_ready(
             self,
             bpm:           float,
@@ -708,22 +874,7 @@ class BPMEditorBase(AudioEditorBase):
         self.stop_bpm_spin_animation()
 
         if not bpm:
-            self.bpm_text          = "Counting BPM FAILURE"
-            self.bpm_number_string = ""
-
-            self.bpm_input.setPlaceholderText(self.bpm_text)
-            steps = [
-                (100, self.bpm_text[step_index:])
-                for step_index in range(1, len(self.bpm_text) + 1)
-            ]
-            self.bpm_remove_handle.play_steps(
-                steps    = steps,
-                finished = self.on_bpm_remove_finished
-            )
-
-            if random.randint(1, 500) == 500:
-                Player.ui_player.play_sound(".vault/NOK/Gambling")
-
+            self.handle_bpm_failure()
             return
 
         bpm_value              = round(bpm)
@@ -732,16 +883,7 @@ class BPMEditorBase(AudioEditorBase):
         self.bpm_number_string = str(bpm_value)
 
         self.bpm_input.setPlaceholderText(f"{self.bpm_text}{self.bpm_number_string}")
-
-        remove_interval = round(60000 / bpm / 8)
-        steps           = [
-            (remove_interval, f"{self.bpm_text[step_index:]}{self.bpm_number_string}")
-            for step_index in range(1, len(self.bpm_text) + 1)
-        ]
-        self.bpm_remove_handle.play_steps(
-            steps    = steps,
-            finished = self.on_bpm_remove_finished
-        )
+        self.play_bpm_remove_steps(round(60000 / bpm / 8), self.bpm_number_string)
 
     def get_perfect_bpm_width(self) -> int:
         metrics    = self.bpm_input.fontMetrics()

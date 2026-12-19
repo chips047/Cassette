@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import math
-from collections import deque
-
 import numpy
+
+from collections import deque
 
 # Tile Collision Detection
 

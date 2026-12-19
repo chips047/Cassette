@@ -5,26 +5,26 @@ import numpy
 
 from OpenGL import GL
 
+from .       import Lamps
 from .GLMesh import GLMesh
-from . import Lamps
 
 # Lamp Collection and Renderer
 
 class LampRenderer:
     def __init__(self) -> None:
-        self.lamps_list:            list[Lamps.FluorescentLamp] = []
-        self.wall_height_units:     float                       = 2.8
+        self.lamps_list             = []
+        self.wall_height_units      = 2.8
 
-        self.fixtures_mesh:         GLMesh | None               = None
-        self.tubes_mesh:            GLMesh | None               = None
-        self.sparks_mesh:           GLMesh | None               = None
+        self.fixtures_mesh          = None
+        self.tubes_mesh             = None
+        self.sparks_mesh            = None
 
-        self.tubes_need_rebuild:    bool                        = False
-        self.sparks_need_rebuild:   bool                        = False
-        self.cached_spark_vertices: list[float]                 = []
-        self.cached_light_positions: numpy.ndarray              = numpy.zeros((8, 3), dtype = numpy.float32)
-        self.cached_light_colors:    numpy.ndarray              = numpy.zeros((8, 3), dtype = numpy.float32)
-        self.base_lamp_color:        numpy.ndarray              = numpy.array([1.35, 1.28, 1.05], dtype = numpy.float32)
+        self.tubes_need_rebuild     = False
+        self.sparks_need_rebuild    = False
+        self.cached_spark_vertices  = []
+        self.cached_light_positions = numpy.zeros((8, 3), dtype = numpy.float32)
+        self.cached_light_colors    = numpy.zeros((8, 3), dtype = numpy.float32)
+        self.base_lamp_color        = numpy.array([1.35, 1.28, 1.05], dtype = numpy.float32)
 
     def initialize_lamps(
             self,
@@ -80,9 +80,9 @@ class LampRenderer:
         bottom_height      = self.wall_height_units - 0.081
 
         for lamp in self.lamps_list:
-            lamp_x    = lamp.position_x
-            lamp_z    = lamp.position_z
-            wall_type = 4.0 if (lamp.is_broken or lamp.flicker_factor <= 0.05) else 3.0
+            lamp_x      = lamp.position_x
+            lamp_z      = lamp.position_z
+            wall_type   = 4.0 if (lamp.is_broken or lamp.flicker_factor <= 0.05) else 3.0
 
             point_one   = [lamp_x - half_width + 0.06, bottom_height, lamp_z + half_length - 0.06]
             point_two   = [lamp_x + half_width - 0.06, bottom_height, lamp_z + half_length - 0.06]
@@ -132,6 +132,7 @@ class LampRenderer:
         ) -> None:
 
         all_spark_vertices = []
+
         player_position_x  = float(player_camera_position[0])
         player_position_z  = float(player_camera_position[2])
 
@@ -232,13 +233,14 @@ class LampRenderer:
         if maximum_lights == 0:
             return positions_array, colors_array, 0
 
-        selected_lamps: list[tuple[float, Lamps.FluorescentLamp]] = []
+        selected_lamps = []
 
         for lamp in self.lamps_list:
             if lamp.is_broken or lamp.flicker_factor <= 0.02:
                 continue
 
             distance = math.hypot(lamp.position_x - player_x, lamp.position_z - player_z)
+            
             if len(selected_lamps) == maximum_lights and distance >= selected_lamps[-1][0]:
                 continue
 
@@ -258,11 +260,7 @@ class LampRenderer:
 
         return positions_array, colors_array, len(selected_lamps)
 
-    def get_phone_lamp_state(
-            self,
-            player_camera_position: numpy.ndarray
-        ) -> tuple[float, float, bool, float]:
-
+    def get_phone_lamp_state(self, player_camera_position: numpy.ndarray) -> tuple[float, float, bool, float]:
         nearest_lamp = None
         nearest_distance = float("inf")
         player_x = float(player_camera_position[0])

@@ -26,7 +26,6 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import (
     QPen,
     QColor,
-    QBrush,
     QCursor,
     QPainter,
     QKeyEvent,
@@ -83,8 +82,8 @@ class CursorMode(Enum):
 # Animated Cursor Overlay
 
 class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
-    instances_by_host:         weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
-    system_cursor_hide_owners: weakref.WeakSet           = weakref.WeakSet()
+    instances_by_host         = weakref.WeakKeyDictionary()
+    system_cursor_hide_owners = weakref.WeakSet()
 
     def __init__(
             self,
@@ -123,7 +122,7 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         self.drag_origin_position     = QPointF(0.0, 0.0)
         self.last_target_anchor       = QPointF(0.0, 0.0)
         self.last_target_size         = QSizeF(0.0, 0.0)
-        self.edge_widgets: list[tuple[QWidget, int]] = []
+        self.edge_widgets             = []
         self.external_glyph_target    = None
         self.active_hover_widget_ref  = None
 
@@ -664,7 +663,7 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
 
     @staticmethod
     def is_cursor_suppressed(widget: QWidget) -> bool:
-        current: QWidget | None = widget
+        current = widget
 
         while current is not None:
             if current.property("disable_custom_cursor"):
@@ -685,8 +684,8 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
             except (ValueError, TypeError):
                 pass
 
-        current: QWidget | None = widget
-        depth                   = 0
+        current = widget
+        depth   = 0
 
         while current is not None and depth < 2:
             stylesheet = current.styleSheet()
@@ -820,8 +819,8 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         return kind, None, None
 
     def detect_edge_target(self, local_pos: QPointF) -> tuple[QPointF, QSizeF] | None:
-        best_match: tuple[float, QPointF, float] | None = None
-        origin_global                                   = QPointF(self.mapToGlobal(QPoint(0, 0)))
+        best_match    = None
+        origin_global = QPointF(self.mapToGlobal(QPoint(0, 0)))
 
         for widget, margin in self.edge_widgets:
             if not widget.isVisible():
@@ -869,7 +868,7 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         if widget is None or (not self.host_window.isAncestorOf(widget) and widget is not self.host_window):
             return CursorMode.NORMAL, None
 
-        current: QWidget | None = widget
+        current = widget
 
         while current is not None and current is not self.host_window:
             if not current.isEnabled() or current.cursor().shape() == Qt.CursorShape.ForbiddenCursor:
@@ -1559,7 +1558,12 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
                 size         = QSizeF(*Constants.CURSOR_FORBIDDEN_SIZE),
                 radius       = Constants.CURSOR_FORBIDDEN_RADIUS,
                 fill_color   = QColor(*Constants.CURSOR_FORBIDDEN_COLOR),
-                stroke_color = QColor(0, 0, 0, 0),
+                stroke_color = QColor(
+                    0,
+                    0,
+                    0,
+                    0
+                ),
                 stroke_width = 0.0,
                 duration     = duration
             )
@@ -1575,7 +1579,7 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
                 tag             = "forbidden_spin"
             )
 
-    # Animation Callbacks & Effects
+    # Animation Callbacks and Effects
 
     def on_animation_tick(self, value: object) -> None:
         if self.active_hover_widget_ref is not None:
@@ -1785,7 +1789,12 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
                 local_pos           = global_pos_f - origin_global
                 self.mouse_position = local_pos
 
-                self.update_mode_at(local_pos, global_pos_f.toPoint(), event_widget = watched, allow_magnet_grace = False)
+                self.update_mode_at(
+                    local_pos,
+                    global_pos_f.toPoint(),
+                    event_widget       = watched,
+                    allow_magnet_grace = False
+                )
 
             self.request_cursor_update()
             return False
@@ -1864,7 +1873,12 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
                     local_pos           = QPointF(global_pos) - origin_global
                     self.mouse_position = local_pos
 
-                    self.update_mode_at(local_pos, global_pos, event_widget = watched, allow_magnet_grace = False)
+                    self.update_mode_at(
+                        local_pos,
+                        global_pos,
+                        event_widget       = watched,
+                        allow_magnet_grace = False
+                    )
                     self.request_cursor_update()
 
             return False
@@ -1919,7 +1933,12 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         self.set_cursor_visible(True)
 
         if event_type == QEvent.Type.MouseButtonPress:
-            self.update_mode_at(local_pos, global_pos_f.toPoint(), event_widget = watched, allow_magnet_grace = False)
+            self.update_mode_at(
+                local_pos,
+                global_pos_f.toPoint(),
+                event_widget       = watched,
+                allow_magnet_grace = False
+            )
 
             if self.mode == CursorMode.SLIDER:
                 self.locked_slider_drag = True
@@ -1985,7 +2004,12 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         distance      = abs(offset)
         pill_shift_x  = -offset * 0.14
         pill_width    = max(10.0, width - min(4.0, distance * 0.16))
-        pill_rect     = QRectF(-pill_width * 0.5 + pill_shift_x, -height * 0.5, pill_width, height)
+        pill_rect     = QRectF(
+            -pill_width * 0.5 + pill_shift_x,
+            -height * 0.5,
+            pill_width,
+            height
+        )
 
         pill_path = QPainterPath()
         pill_path.addRoundedRect(pill_rect, radius, radius)
@@ -2010,9 +2034,19 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
 
             bridge_path = QPainterPath()
             bridge_path.moveTo(pill_edge_x, -end_half_y)
-            bridge_path.quadTo(mid_x, -waist_y, dot_center_x, -dot_radius * 0.92)
+            bridge_path.quadTo(
+                mid_x,
+                -waist_y,
+                dot_center_x,
+                -dot_radius * 0.92
+            )
             bridge_path.lineTo(dot_center_x, dot_radius * 0.92)
-            bridge_path.quadTo(mid_x, waist_y, pill_edge_x, end_half_y)
+            bridge_path.quadTo(
+                mid_x,
+                waist_y,
+                pill_edge_x,
+                end_half_y
+            )
             bridge_path.closeSubpath()
 
             merged_path = pill_path.united(bridge_path).united(dot_path)
@@ -2047,12 +2081,22 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         wing_offset = width * 0.5 + 4.5 - (2.0 * grab)
 
         painter.drawRoundedRect(
-            QRectF(-wing_offset - wing_width, -wing_height * 0.5, wing_width, wing_height),
+            QRectF(
+                -wing_offset - wing_width,
+                -wing_height * 0.5,
+                wing_width,
+                wing_height
+            ),
             1.1,
             1.1
         )
         painter.drawRoundedRect(
-            QRectF(wing_offset, -wing_height * 0.5, wing_width, wing_height),
+            QRectF(
+                wing_offset,
+                -wing_height * 0.5,
+                wing_width,
+                wing_height
+            ),
             1.1,
             1.1
         )
@@ -2107,7 +2151,12 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         start_y      = -total_span * 0.5
         start_x      = -inner_width * 0.5
 
-        line_color = QColor(255, 255, 255, int(235 * fade_out))
+        line_color = QColor(
+            255,
+            255,
+            255,
+            int(235 * fade_out)
+        )
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(line_color)
 
@@ -2123,7 +2172,12 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
             line_y     = start_y + index * line_spacing
 
             painter.drawRoundedRect(
-                QRectF(start_x, line_y, line_width, line_height),
+                QRectF(
+                    start_x,
+                    line_y,
+                    line_width,
+                    line_height
+                ),
                 line_height * 0.5,
                 line_height * 0.5
             )
@@ -2176,7 +2230,12 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         painter.rotate(angle)
         painter.scale(total_scale, total_scale)
 
-        rectangle = QRectF(-width * 0.5, -height * 0.5, width, height)
+        rectangle = QRectF(
+            -width * 0.5,
+            -height * 0.5,
+            width,
+            height
+        )
 
         if stroke_width > 0.1 and stroke_color.alpha() > 2:
             pen = QPen(
@@ -2198,7 +2257,15 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
 
         if self.mode == CursorMode.DRAGGABLE_VALUE or abs(float(self.island_dot_offset_property.value)) > 0.5:
-            self.draw_dynamic_island(painter, width, height, clamped_radius, fill_color, stroke_color, stroke_width)
+            self.draw_dynamic_island(
+                painter,
+                width,
+                height,
+                clamped_radius,
+                fill_color,
+                stroke_color,
+                stroke_width
+            )
 
         else:
             painter.drawRoundedRect(rectangle, clamped_radius, clamped_radius)
@@ -2215,11 +2282,21 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         if self.mode == CursorMode.FORBIDDEN:
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(0, 0, 0, 255))
+            painter.setBrush(QColor(
+                0,
+                0,
+                0,
+                255
+            ))
 
             bar_width     = width * Constants.CURSOR_FORBIDDEN_BAR_WIDTH_RATIO
             bar_height    = height * Constants.CURSOR_FORBIDDEN_BAR_HEIGHT_RATIO
-            bar_rectangle = QRectF(-bar_width * 0.5, -bar_height * 0.5, bar_width, bar_height)
+            bar_rectangle = QRectF(
+                -bar_width * 0.5,
+                -bar_height * 0.5,
+                bar_width,
+                bar_height
+            )
 
             painter.drawRoundedRect(bar_rectangle, bar_height * 0.5, bar_height * 0.5)
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)

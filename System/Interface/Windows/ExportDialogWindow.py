@@ -1,24 +1,47 @@
 from __future__ import annotations
 
+import math
 import random
 
-from PyQt6.QtWidgets import QWidget
+from PyQt6.QtWidgets import (
+    QWidget,
+    QSizePolicy
+)
+
+from PyQt6.QtGui import (
+    QColor,
+    QPainter,
+    QHideEvent,
+    QShowEvent,
+    QPaintEvent,
+    QResizeEvent
+)
 
 from PyQt6.QtCore import (
+    Qt,
     QTimer,
     QThread,
-    pyqtSignal
+    QPointF,
+    pyqtSignal,
+    QElapsedTimer
 )
 
 from System.Common import (
     Utils,
+    Styles,
     Constants
 )
 
 from System.Services import (
     Player,
+    Encoder,
     ProjectSaver,
     RealTimeVisualizer
+)
+
+from System.Interface.Animation import (
+    Lifecycle,
+    LoomEngine
 )
 
 from System.Interface import Widgets
@@ -38,7 +61,7 @@ class ExportWorker(QThread):
             self,
             composition: ProjectSaver.Composition,
             watermark:   str,
-            model_code:  str | None,
+            model_code:  str     | None,
             export_all:  bool,
             parent:      QWidget | None = None
         ) -> None:
@@ -73,6 +96,174 @@ class ExportWorker(QThread):
         except Exception as error:
             self.export_failed.emit(str(error))
 
+# Dot Watermark Preview
+
+class DotWatermarkPreview(Lifecycle.LoomAnimationMixin, QWidget):
+    ROWS_COUNT = 5
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+
+        self.watermark_text      = ""
+        self.columns_count       = 24
+        self.target_dot_grid     = [[0.0] * 24 for _ in range(self.ROWS_COUNT)]
+        self.current_dot_grid    = [[0.0] * 24 for _ in range(self.ROWS_COUNT)]
+        self.animation_connected = False
+        self.animation_stopwatch = QElapsedTimer()
+
+        self.color_off           = QColor(Styles.Colors.GlassBorder)
+        self.color_on            = QColor(Styles.Colors.FontColor)
+
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(44)
+
+        self.rebuild_grid()
+
+    # Grid Management
+
+    def calculate_base_columns(self) -> int:
+        padding_x_px = 6.0
+        padding_y_px = 6.0
+        available_w  = max(100.0, float(self.width()) - padding_x_px * 2.0)
+        row_step_px  = max(4.0, (float(self.height()) - padding_y_px * 2.0) / float(self.ROWS_COUNT))
+
+        return max(24, int(available_w // row_step_px))
+
+    def rebuild_grid(self) -> None:
+        base_columns = self.calculate_base_columns()
+
+        if self.watermark_text:
+            matrix = Encoder.get_text_matrix(self.watermark_text, minimum_width = base_columns)
+            rows   = [[float(cell) for cell in row] for row in matrix]
+
+        else:
+            rows = [[0.0] * base_columns for _ in range(self.ROWS_COUNT)]
+
+        new_columns = len(rows[0]) if rows and rows[0] else base_columns
+
+        if new_columns != self.columns_count:
+            self.columns_count    = new_columns
+            self.current_dot_grid = [[0.0] * new_columns for _ in range(self.ROWS_COUNT)]
+
+        self.target_dot_grid = rows
+        self.start_grid_animation()
+
+    def set_text(self, text: str) -> None:
+        resolved_text = str(text or "")
+
+        if resolved_text == self.watermark_text:
+            return
+
+        self.watermark_text = resolved_text
+        self.rebuild_grid()
+
+    # Animation
+
+    def start_grid_animation(self) -> None:
+        max_difference = max(
+            abs(self.target_dot_grid[row][column] - self.current_dot_grid[row][column])
+            for row in range(self.ROWS_COUNT)
+            for column in range(self.columns_count)
+        )
+
+        if max_difference <= 0.005:
+            self.current_dot_grid = [list(row) for row in self.target_dot_grid]
+            self.update()
+            return
+
+        self.animation_stopwatch.restart()
+
+        if self.animation_connected:
+            return
+
+        LoomEngine.ui_engine.updated.connect(self.process_animation_tick)
+        self.animation_connected = True
+
+    def stop_grid_animation(self) -> None:
+        if not self.animation_connected:
+            return
+
+        LoomEngine.ui_engine.updated.disconnect(self.process_animation_tick)
+        self.animation_connected = False
+
+    def process_animation_tick(self) -> None:
+        delta_sec      = min(0.05, max(0.001, float(self.animation_stopwatch.restart()) / 1000.0))
+        blend          = 1.0 - math.exp(-delta_sec * 18.0)
+        max_difference = 0.0
+
+        for row in range(self.ROWS_COUNT):
+            for column in range(self.columns_count):
+                target  = self.target_dot_grid[row][column]
+                current = self.current_dot_grid[row][column]
+                updated = current + (target - current) * blend
+
+                self.current_dot_grid[row][column] = updated
+                difference                         = abs(target - updated)
+
+                if difference > max_difference:
+                    max_difference = difference
+
+        if max_difference <= 0.005:
+            self.current_dot_grid = [list(row) for row in self.target_dot_grid]
+            self.stop_grid_animation()
+
+        self.update()
+
+    # Painting
+
+    def blend_dot_color(self, factor: float) -> QColor:
+        clamped = max(0.0, min(1.0, factor))
+
+        return QColor(
+            int(self.color_off.red()   + (self.color_on.red()   - self.color_off.red())   * clamped),
+            int(self.color_off.green() + (self.color_on.green() - self.color_off.green()) * clamped),
+            int(self.color_off.blue()  + (self.color_on.blue()  - self.color_off.blue())  * clamped),
+            int(self.color_off.alpha() + (self.color_on.alpha() - self.color_off.alpha()) * clamped)
+        )
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        if self.columns_count <= 0:
+            return
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+
+        padding_x_px = 6.0
+        padding_y_px = 6.0
+        available_w  = max(10.0, float(self.width())  - padding_x_px * 2.0)
+        available_h  = max(10.0, float(self.height()) - padding_y_px * 2.0)
+        step_x_px    = available_w / float(self.columns_count)
+        step_y_px    = available_h / float(self.ROWS_COUNT)
+        dot_radius   = max(1.2, min(step_x_px, step_y_px) * 0.36)
+
+        for row in range(self.ROWS_COUNT):
+            center_y = padding_y_px + (float(row) + 0.5) * step_y_px
+
+            for column in range(self.columns_count):
+                center_x = padding_x_px + (float(column) + 0.5) * step_x_px
+                level    = self.current_dot_grid[row][column]
+
+                painter.setBrush(self.blend_dot_color(level))
+                painter.drawEllipse(QPointF(center_x, center_y), dot_radius, dot_radius)
+
+        painter.end()
+
+    # Events
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self.rebuild_grid()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self.rebuild_grid()
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        self.stop_grid_animation()
+        super().hideEvent(event)
+
 # Export Dialog Window
 
 class ExportDialogWindow(FloatingWindowGPU):
@@ -92,12 +283,15 @@ class ExportDialogWindow(FloatingWindowGPU):
         self.pending_export_all = False
         self.pending_ringtone   = False
 
-        original_model = Constants.DEVICES[composition.model].short_name
-        choices        = Constants.DEVICES[composition.model].port_variants + [original_model]
+        original_model          = Constants.DEVICES[composition.model].short_name
+        choices                 = Constants.DEVICES[composition.model].port_variants + [original_model]
 
-        self.combobox          = Widgets.Selector(choices, default_index = len(choices) - 1)
-        self.watermark_textbox = Widgets.Textbox("text", max_length = 12, placeholder = "Dot Watermark")
-        self.ringtone_checkbox = Widgets.Checkbox("Transfer to phone", default = False)
+        self.combobox           = Widgets.Selector(choices, default_index = len(choices) - 1)
+        self.watermark_textbox  = Widgets.Textbox("text", max_length = 12, placeholder = "Dot Watermark")
+        self.watermark_preview  = DotWatermarkPreview(self)
+        self.ringtone_checkbox  = Widgets.Checkbox("Transfer to phone", default = False)
+
+        self.watermark_textbox.safeTextChanged.connect(self.watermark_preview.set_text)
 
         self.pulse_status_widget = Widgets.PulseStatusWidget(self)
         self.pulse_status_widget.setFixedHeight(40)
@@ -114,6 +308,7 @@ class ExportDialogWindow(FloatingWindowGPU):
 
         self.content_layout.addWidget(self.combobox)
         self.content_layout.addWidget(self.watermark_textbox)
+        self.content_layout.addWidget(self.watermark_preview)
         self.content_layout.addWidget(self.ringtone_checkbox)
         self.content_layout.addWidget(self.pulse_status_widget)
         self.content_layout.addLayout(self.button_row)

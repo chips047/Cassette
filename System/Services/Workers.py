@@ -21,11 +21,7 @@ from PyQt6.QtCore import (
     pyqtSignal
 )
 
-from System.Common import (
-    Dev,
-    Utils
-)
-
+from System.Common   import Utils
 from System.Services import Audio
 
 # Tile Workers
@@ -82,7 +78,6 @@ class BaseAudioWorker(QObject):
 
         self.audio_path = file_path
 
-@Dev.track_ram
 class PrepareWorker(BaseAudioWorker):
     finished = pyqtSignal(str)
 
@@ -94,7 +89,7 @@ class PrepareWorker(BaseAudioWorker):
         except Audio.NoAudioStreams:
             self.error.emit("No audio streams found in the file.")
 
-        except Audio.PermissionError:
+        except Audio.AudioPermissionError:
             self.error.emit("Permission error while accessing the file. Please check if the file is open in another application.")
 
         except Audio.CorruptedFileError:
@@ -106,7 +101,6 @@ class PrepareWorker(BaseAudioWorker):
         except Exception:
             self.error.emit(f"Conversion failed: {traceback.format_exc()}")
 
-@Dev.track_ram
 class LoadAudioWorker(BaseAudioWorker):
     finished = pyqtSignal(object)
 
@@ -139,7 +133,6 @@ class LoadAudioWorker(BaseAudioWorker):
         except Exception:
             self.error.emit(traceback.format_exc())
 
-@Dev.track_ram
 class BPMWorker(BaseAudioWorker):
     finished = pyqtSignal(float, object)
 
@@ -151,7 +144,6 @@ class BPMWorker(BaseAudioWorker):
         except Exception:
             self.error.emit(traceback.format_exc())
 
-@Dev.track_ram
 class ReencodeAudioWorker(QObject):
     finished = pyqtSignal()
     error    = pyqtSignal(str)

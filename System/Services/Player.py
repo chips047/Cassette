@@ -11,23 +11,24 @@ import miniaudio
 import soundfile
 import threading
 
-from pathlib import Path
-from loguru  import logger
+from pathlib   import Path
+from loguru    import logger
+from functools import partial
 
 from PyQt6.QtCore import (
-    QTimer,
     QObject,
     pyqtSignal,
     QElapsedTimer
 )
+
+from PyQt6.QtWidgets import QApplication
 
 from System.Common import (
     Utils,
     Constants
 )
 
-from System.Services import Audio
-
+from System.Services            import Audio
 from System.Interface           import Timing
 from System.Accelerated         import PlayerFunctions
 from System.Interface.Animation import LoomEngine
@@ -85,7 +86,6 @@ class PlaybackManager(QObject):
         self.base_speed                     = 1.0
         self.is_stopping                    = False
         self.is_pulsing                     = False
-        self.pulse_timer                    = None
         self.property_timers                = {}
         self.loop                           = False
 
@@ -95,7 +95,6 @@ class PlaybackManager(QObject):
         self.scrub_last_target_position_ms  = 0.0
         self.scrub_last_event_time          = 0.0
         self.scrub_speed_filtered           = 0.0
-        self.supports_reverse_resampling    = False
         self.scrub_speed                    = 0.0
         self.scrub_gain                     = 0.0
 
@@ -193,11 +192,15 @@ class PlaybackManager(QObject):
             name            = item[0]
             base_value      = item[1]
             callback        = item[2] if len(item) > 2 else None
-            property_handle = LoomEngine.ui_engine.bind(self, name, base_value, on_change = callback)
+            
+            property_handle = LoomEngine.ui_engine.bind(
+                self,
+                name,
+                base_value,
+                on_change = callback
+            )
 
             setattr(self, f"{name}_property", property_handle)
-
-        self.supports_reverse_resampling = self.detect_reverse_support()
 
     def cancel_property_timer(self, property_name: str) -> None:
         if property_name not in self.property_timers:
@@ -206,7 +209,24 @@ class PlaybackManager(QObject):
         old_timer = self.property_timers.pop(property_name)
         old_timer.stop()
         old_timer.deleteLater()
+
         LoomEngine.ui_engine.release()
+
+    def finish_property_timer(
+            self,
+            property_name: str,
+            on_finish:     object = None
+        ) -> None:
+
+        timer = self.property_timers.pop(property_name, None)
+
+        if timer is not None:
+            timer.deleteLater()
+
+        LoomEngine.ui_engine.release()
+
+        if on_finish:
+            on_finish()
 
     def set_property(
             self,
@@ -232,20 +252,6 @@ class PlaybackManager(QObject):
 
         LoomEngine.ui_engine.acquire()
 
-        timer = QTimer(self)
-        timer.setSingleShot(True)
-
-        def combined_finish() -> None:
-            self.property_timers.pop(property_name, None)
-            timer.deleteLater()
-            LoomEngine.ui_engine.release()
-
-            if on_finish:
-                on_finish()
-
-        timer.timeout.connect(combined_finish)
-        self.property_timers[property_name] = timer
-
         property_handle.set_target(
             value,
             duration_ms,
@@ -254,15 +260,27 @@ class PlaybackManager(QObject):
         )
 
         if multiply_duration:
-            speed_percent    = float(Constants.current_settings.get("animation_speed_percent", 100))
-            multiplier       = speed_percent / 100.0
+            speed_percent = float(Constants.current_settings.get("animation_speed_percent", 100))
+            multiplier    = speed_percent / 100.0
 
         else:
             multiplier = 1.0
-        
-        actual_timer_duration = int(duration_ms * multiplier)
 
-        timer.start(actual_timer_duration)
+        actual_timer_duration = max(0, int(duration_ms * multiplier))
+
+        timer = Timing.Timer(
+            interval    = actual_timer_duration,
+            callback    = partial(
+                              self.finish_property_timer,
+                              property_name,
+                              on_finish
+                          ),
+            single_shot = True,
+            parent      = self
+        )
+
+        self.property_timers[property_name] = timer
+        timer.start()
 
     def apply_properties(
             self,
@@ -272,7 +290,12 @@ class PlaybackManager(QObject):
         ) -> None:
 
         for name, value in properties.items():
-            self.set_property(name, value, duration_ms, easing)
+            self.set_property(
+                name,
+                value,
+                duration_ms,
+                easing
+            )
 
     def reset_playback_state(self) -> None:
         for timer in list(self.property_timers.values()):
@@ -281,11 +304,6 @@ class PlaybackManager(QObject):
             LoomEngine.ui_engine.release()
 
         self.property_timers.clear()
-
-        if self.pulse_timer is not None:
-            self.pulse_timer.stop()
-            self.pulse_timer.deleteLater()
-            self.pulse_timer = None
 
         self.is_scrubbing                   = False
         self.was_playing_before_scrub       = False
@@ -342,24 +360,6 @@ class PlaybackManager(QObject):
 
     # Scrubbing Engine
 
-    def detect_reverse_support(self) -> bool:
-        try:
-            test_buffer = numpy.zeros((32, 2), dtype = numpy.float32)
-            zero_delays = numpy.zeros(2, dtype = numpy.float64)
-
-            result = PlayerFunctions.resample_block(
-                test_buffer,
-                numpy.float64(16.0),
-                numpy.float64(-1.0),
-                zero_delays,
-                4
-            )
-
-            return result is not None and len(result) == 4
-
-        except Exception:
-            return False
-
     def start_scrubbing(self, start_position_ms: float) -> None:
         if self.data is None:
             return
@@ -407,6 +407,7 @@ class PlaybackManager(QObject):
                     0.0,
                     min(max_sample, (target_position_ms * self.sample_rate) / 1000.0)
                 )
+                
                 self.position = target_sample
 
             self.is_scrubbing             = False
@@ -415,7 +416,8 @@ class PlaybackManager(QObject):
             self.playback_start_audio_ms  = target_position_ms
             self.playback_start_wall_time = time.time()
 
-        bpm_informer.set_speed(self.base_speed if self.was_playing_before_scrub else 1.0)
+        bpm_informer.set_speed(self.base_speed)
+        bpm_informer.sync_cursor_flash_time()
 
         if self.was_playing_before_scrub:
             self.playback_state_changed.emit(True)
@@ -448,17 +450,6 @@ class PlaybackManager(QObject):
 
         if abs(error_samples) < 4.0 and abs(self.scrub_speed) < 0.02:
             desired_speed = 0.0
-
-        if not self.supports_reverse_resampling and desired_speed < 0.0:
-            if error_samples < -(self.sample_rate * 0.05):
-                self.position    = target_sample
-                self.scrub_speed = 0.0
-                self.scrub_gain  = 0.0
-                return 0.0
-
-            desired_speed = 0.0
-
-        desired_speed = max(-4.0, min(4.0, desired_speed))
 
         alpha_speed       = 1.0 - math.exp(-chunk_duration_sec / 0.025)
         self.scrub_speed += (desired_speed - self.scrub_speed) * alpha_speed
@@ -608,7 +599,6 @@ class PlaybackManager(QObject):
     def toggle_playback(self, ms: float | None = None) -> None:
         if self.is_playing:
             self.stop()
-
             return
 
         target_ms = self.get_position() if ms is None else ms
@@ -662,6 +652,7 @@ class PlaybackManager(QObject):
             self.is_playing    = True
 
         self.playback_state_changed.emit(True)
+
         self.playback_start_audio_ms  = target_position_ms
         self.playback_start_wall_time = time.time()
 
@@ -803,7 +794,12 @@ class PlaybackManager(QObject):
             len(block)
         )
 
-        return PlayerFunctions.apply_reverb_block(block, tap_one, tap_two, float(context["reverb_mix"]))
+        return PlayerFunctions.apply_reverb_block(
+            block,
+            tap_one,
+            tap_two,
+            float(context["reverb_mix"])
+        )
 
     def apply_passes(
             self,
@@ -833,6 +829,7 @@ class PlaybackManager(QObject):
                 pass_q,
                 float(self.sample_rate)
             )
+            
             for frequency in frequencies
         ], dtype = numpy.float64)
 
@@ -1030,7 +1027,7 @@ class PlaybackManager(QObject):
     def build_processing_context(self) -> dict[str, object]:
         return {
             "position":               self.position,
-            "speed": self.scrub_speed if self.is_scrubbing else self.speed,
+            "speed":                  self.scrub_speed if self.is_scrubbing else self.speed,
             "volume":                 self.volume,
             "sample_rate":            self.sample_rate,
             "max_index":              len(self.data) - 1,
@@ -1077,11 +1074,18 @@ class PlaybackManager(QObject):
 
         if self.is_scrubbing:
             self.position = max(0.0, min(float(len(self.data) - 1), self.position))
-            gain_ramp     = numpy.linspace(start_scrub_gain, self.scrub_gain, frames, dtype = numpy.float32)[:, None]
-            block         = block * gain_ramp
+            gain_ramp     = numpy.linspace(
+                start_scrub_gain,
+                self.scrub_gain,
+                frames,
+                dtype = numpy.float32
+            )[:, None]
+            
+            block = block * gain_ramp
 
         else:
             self.process_beat_detection(block)
+
             block = self.apply_eq(block, context)
             block = self.apply_reverb_and_noise(block, context)
             block = self.apply_passes(block, context)
@@ -1175,9 +1179,14 @@ class PlaybackManager(QObject):
                     block = self.create_silence_block(frames)
 
             block = numpy.clip(block, -1.0, 1.0)
-            block = numpy.nan_to_num(block, nan = 0.0, posinf = 1.0, neginf = -1.0)
-            pcm   = (block * 32767.0).astype(numpy.int16)
-
+            block = numpy.nan_to_num(
+                block,
+                nan    = 0.0,
+                posinf = 1.0,
+                neginf = -1.0
+            )
+            
+            pcm    = (block * 32767.0).astype(numpy.int16)
             frames = yield pcm.tobytes()
 
     def create_silence_block(self, frames: int) -> numpy.ndarray:
@@ -1231,6 +1240,24 @@ class PlaybackManager(QObject):
 
         return None
 
+    def finish_speed_change(
+            self,
+            is_stopping_to_zero: bool,
+            internal_callback:   object = None,
+            on_finish:           object = None
+        ) -> None:
+
+        if is_stopping_to_zero:
+            self.stop()
+            self.is_stopping = False
+            self.speed_property.set_base(self.base_speed)
+
+        if internal_callback:
+            internal_callback()
+
+        if on_finish:
+            on_finish()
+
     def set_speed(
             self,
             new_speed:             float,
@@ -1265,18 +1292,13 @@ class PlaybackManager(QObject):
         self.update_playback_start(self.speed)
 
         internal_callback = self.get_speed_callback(cleanup_on_finish, shutdown_on_finish)
-
-        def combined_callback() -> None:
-            if is_stopping_to_zero:
-                self.stop()
-                self.is_stopping = False
-                self.speed_property.set_base(self.base_speed)
-
-            if internal_callback:
-                internal_callback()
-
-            if on_finish:
-                on_finish()
+        
+        combined_callback = partial(
+            self.finish_speed_change,
+            is_stopping_to_zero,
+            internal_callback,
+            on_finish
+        )
 
         self.set_property(
             "speed",
@@ -1328,11 +1350,6 @@ class PlaybackManager(QObject):
         )
 
     def stop(self) -> None:
-        if self.pulse_timer is not None:
-            self.pulse_timer.stop()
-            self.pulse_timer.deleteLater()
-            self.pulse_timer = None
-
         self.is_pulsing = False
 
         with self.lock:
@@ -1350,9 +1367,64 @@ class PlaybackManager(QObject):
             self.is_playing               = False
             self.is_stopping              = False
 
+        bpm_informer.set_speed(self.base_speed)
+        bpm_informer.sync_cursor_flash_time()
+
         self.playback_state_changed.emit(False)
         self.flush_stop_callbacks()
 
+    def apply_audio_load(
+            self,
+            data:           numpy.ndarray,
+            sample_rate:    int,
+            on_ready:       object | None = None,
+            peak_amplitude: float | None  = None
+        ) -> None:
+
+        if data.ndim == 1:
+            stereo_data = numpy.column_stack((data, data))
+
+        else:
+            stereo_data = data
+
+        if not stereo_data.flags.c_contiguous:
+            stereo_data = numpy.ascontiguousarray(stereo_data, dtype = numpy.float32)
+
+        channels = stereo_data.shape[1]
+
+        with self.lock:
+            self.reset_playback_state()
+
+            self.sample_rate      = sample_rate
+            self.data             = stereo_data
+            self.duration_ms      = (len(stereo_data) / sample_rate) * 1000.0
+
+            self.eq_low_states    = numpy.zeros((channels, 4), dtype = numpy.float64)
+            self.eq_mid_states    = numpy.zeros((channels, 4), dtype = numpy.float64)
+            self.eq_high_states   = numpy.zeros((channels, 4), dtype = numpy.float64)
+            self.echo_states      = numpy.zeros((channels, 4), dtype = numpy.float64)
+            self.pass_states      = numpy.zeros((len(self.pass_frequencies), channels, 4), dtype = numpy.float64)
+
+            resolved_peak         = peak_amplitude if peak_amplitude is not None else float(numpy.max(numpy.abs(stereo_data)))
+            self.track_peak_level = max(resolved_peak, 1e-6)
+
+        self.stream_needs_reopen = (
+            self.stream is None                         or
+            self.stream_sample_rate != self.sample_rate or
+            self.stream_channels != channels            or
+            self.stream_block_size != self.block_size_ms
+        )
+
+        self.audio_loaded.emit(
+            self.data,
+            self.sample_rate,
+            len(self.data) / self.sample_rate
+        )
+
+        self.ensure_stream_opened()
+
+        if on_ready:
+            on_ready()
 
     def load_audio_from_data(
             self,
@@ -1362,63 +1434,28 @@ class PlaybackManager(QObject):
             peak_amplitude: float | None  = None
         ) -> None:
 
-        def apply_load() -> None:
-            if data.ndim == 1:
-                stereo_data = numpy.column_stack((data, data))
-
-            else:
-                stereo_data = data
-
-            if not stereo_data.flags.c_contiguous:
-                stereo_data = numpy.ascontiguousarray(stereo_data, dtype = numpy.float32)
-
-            channels = stereo_data.shape[1]
-
-            with self.lock:
-                self.reset_playback_state()
-
-                self.sample_rate      = sample_rate
-                self.data             = stereo_data
-                self.duration_ms      = (len(stereo_data) / sample_rate) * 1000.0
-
-                self.eq_low_states    = numpy.zeros((channels, 4), dtype = numpy.float64)
-                self.eq_mid_states    = numpy.zeros((channels, 4), dtype = numpy.float64)
-                self.eq_high_states   = numpy.zeros((channels, 4), dtype = numpy.float64)
-                self.echo_states      = numpy.zeros((channels, 4), dtype = numpy.float64)
-                self.pass_states      = numpy.zeros((len(self.pass_frequencies), channels, 4), dtype = numpy.float64)
-
-                resolved_peak         = peak_amplitude if peak_amplitude is not None else float(numpy.max(numpy.abs(stereo_data)))
-                self.track_peak_level = max(resolved_peak, 1e-6)
-
-            self.stream_needs_reopen = (
-                self.stream is None                         or
-                self.stream_sample_rate != self.sample_rate or
-                self.stream_channels != channels            or
-                self.stream_block_size != self.block_size_ms
-            )
-
-            self.audio_loaded.emit(
-                self.data,
-                self.sample_rate,
-                len(self.data) / self.sample_rate
-            )
-
-            self.ensure_stream_opened()
-
-            if on_ready:
-                on_ready()
-
         if (self.is_playing or self.is_stopping) and self.data is not None and self.speed > 0.001:
             self.emergency_stop(
                 duration_ms = 600,
-                on_finish   = apply_load
+                on_finish   = partial(
+                                self.apply_audio_load,
+                                data,
+                                sample_rate,
+                                on_ready,
+                                peak_amplitude
+                            )
             )
             return
 
         if self.is_playing or self.is_stopping:
             self.stop()
 
-        apply_load()
+        self.apply_audio_load(
+            data,
+            sample_rate,
+            on_ready,
+            peak_amplitude
+        )
 
     def fade_out_and_stop(
         self,
@@ -1444,6 +1481,33 @@ class PlaybackManager(QObject):
             use_engine_multiplier = use_engine_multiplier
         )
 
+    def finish_pulse_speed(self) -> None:
+        self.is_pulsing = False
+
+    def return_pulse_to_base(
+            self,
+            target_base:   float,
+            duration_half: int,
+            easing:        LoomEngine.Easing
+        ) -> None:
+
+        if not self.is_playing or self.is_stopping:
+            self.is_pulsing = False
+
+            return
+
+        return_remaining = max(0.0, self.duration_ms - self.get_position())
+        return_duration  = min(duration_half, max(10, int(return_remaining))) if return_remaining > 0 else 0
+
+        self.set_speed(
+            target_base,
+            duration_ms           = return_duration,
+            easing                = easing,
+            on_finish             = self.finish_pulse_speed,
+            use_engine_multiplier = False,
+            update_base           = False
+        )
+
     def pulse_speed(
             self,
             pulse_peak_speed: float             = 1.2,
@@ -1466,32 +1530,16 @@ class PlaybackManager(QObject):
         target_base     = self.base_speed
         duration_half   = max(10, duration_ms // 2)
 
-        def on_pulse_completed() -> None:
-            self.is_pulsing = False
-
-        def return_to_base() -> None:
-            if not self.is_playing or self.is_stopping:
-                self.is_pulsing = False
-
-                return
-
-            return_remaining = max(0.0, self.duration_ms - self.get_position())
-            return_duration  = min(duration_half, max(10, int(return_remaining))) if return_remaining > 0 else 0
-
-            self.set_speed(
-                target_base,
-                duration_ms           = return_duration,
-                easing                = easing,
-                on_finish             = on_pulse_completed,
-                use_engine_multiplier = False,
-                update_base           = False
-            )
-
         self.set_speed(
             pulse_peak_speed,
             duration_ms           = duration_half,
             easing                = easing,
-            on_finish             = return_to_base,
+            on_finish             = partial(
+                                      self.return_pulse_to_base,
+                                      target_base,
+                                      duration_half,
+                                      easing
+                                  ),
             use_engine_multiplier = False,
             update_base           = False
         )
@@ -1504,7 +1552,13 @@ class PlaybackManager(QObject):
         ) -> None:
 
         clamped_volume = max(0.0, min(volume, 1.0))
-        self.set_property("volume", clamped_volume, duration_ms, easing)
+        
+        self.set_property(
+            "volume",
+            clamped_volume,
+            duration_ms,
+            easing
+        )
 
     def set_bitcrush(
             self,
@@ -1552,7 +1606,13 @@ class PlaybackManager(QObject):
         ) -> None:
 
         clamped_mix = max(0.0, min(1.0, mix))
-        self.set_property("noise_mix", clamped_mix, duration_ms, easing)
+        
+        self.set_property(
+            "noise_mix",
+            clamped_mix,
+            duration_ms,
+            easing
+        )
 
     def set_reverb(
             self,
@@ -1562,7 +1622,13 @@ class PlaybackManager(QObject):
         ) -> None:
 
         clamped_mix = max(0.0, min(1.0, mix))
-        self.set_property("reverb_mix", clamped_mix, duration_ms, easing)
+        
+        self.set_property(
+            "reverb_mix",
+            clamped_mix,
+            duration_ms,
+            easing
+        )
 
     def set_car_radio_active(
             self,
@@ -1570,7 +1636,14 @@ class PlaybackManager(QObject):
             easing:      LoomEngine.Easing
         ) -> None:
 
-        self.set_eq(low = 1.6, mid = 1.0, high = 0.7, duration_ms = duration_ms, easing = easing)
+        self.set_eq(
+            low         = 1.6,
+            mid         = 1.0,
+            high        = 0.7,
+            duration_ms = duration_ms,
+            easing      = easing
+        )
+        
         self.set_reverb(mix = 0.35, duration_ms = duration_ms, easing = easing)
         self.set_background_noise(mix = 0.04, duration_ms = duration_ms, easing = easing)
 
@@ -1580,7 +1653,14 @@ class PlaybackManager(QObject):
             easing:      LoomEngine.Easing
         ) -> None:
 
-        self.set_eq(low = 1.0, mid = 1.0, high = 1.0, duration_ms = duration_ms, easing = easing)
+        self.set_eq(
+            low         = 1.0,
+            mid         = 1.0,
+            high        = 1.0,
+            duration_ms = duration_ms,
+            easing      = easing
+        )
+        
         self.set_reverb(mix = 0.0, duration_ms = duration_ms, easing = easing)
         self.set_background_noise(mix = 0.0, duration_ms = duration_ms, easing = easing)
 
@@ -1593,7 +1673,6 @@ class PlaybackManager(QObject):
 
         if active:
             self.set_car_radio_active(duration_ms, easing)
-
             return
 
         self.set_car_radio_inactive(duration_ms, easing)
@@ -1613,6 +1692,10 @@ class PlaybackManager(QObject):
 
         return cleaned_frequencies
 
+    def clear_pass_frequencies(self) -> None:
+        with self.lock:
+            self.pass_frequencies = []
+
     def set_passes(
             self,
             frequencies: list[float] | tuple[float, ...] | None = None,
@@ -1629,12 +1712,8 @@ class PlaybackManager(QObject):
         cleaned_frequencies = self.clean_pass_frequencies(frequencies) if frequencies is not None else None
 
         if target_mix <= 0.0 or (cleaned_frequencies is not None and len(cleaned_frequencies) == 0):
-            def on_finish() -> None:
-                with self.lock:
-                    self.pass_frequencies = []
-
             if duration_ms <= 0:
-                on_finish()
+                self.clear_pass_frequencies()
                 self.set_property("pass_mix", 0.0)
 
                 return
@@ -1644,7 +1723,7 @@ class PlaybackManager(QObject):
                 0.0,
                 duration_ms,
                 easing,
-                on_finish
+                self.clear_pass_frequencies
             )
 
             return
@@ -1705,12 +1784,12 @@ class PlaybackManager(QObject):
 
     def set_echo(
             self,
-            mix:         float  = 1.0,
-            delay_ms:    float  = 180.0,
-            feedback:    float  = 0.25,
-            mode:        str    = "constant",
-            focus:       str    = "all",
-            duration_ms: int    = 0,
+            mix:         float             = 1.0,
+            delay_ms:    float             = 180.0,
+            feedback:    float             = 0.25,
+            mode:        str               = "constant",
+            focus:       str               = "all",
+            duration_ms: int               = 0,
             easing:      LoomEngine.Easing = LoomEngine.Easing.smooth
         ) -> None:
 
@@ -1740,18 +1819,51 @@ class PlaybackManager(QObject):
         if reset_volume:
             self.set_volume(1.0, duration_ms = duration_ms)
 
-        self.set_passes([], q = 1.0, mix = 0.0, gain = 1.0, duration_ms = duration_ms)
-        self.set_eq(low = 1.0, mid = 1.0, high = 1.0, duration_ms = duration_ms)
+        self.set_passes(
+            [],
+            q           = 1.0,
+            mix         = 0.0,
+            gain        = 1.0,
+            duration_ms = duration_ms
+        )
+
+        self.set_eq(
+            low         = 1.0,
+            mid         = 1.0,
+            high        = 1.0,
+            duration_ms = duration_ms
+        )
+        
         self.set_reverb(mix = 0.0, duration_ms = duration_ms)
         self.set_background_noise(mix = 0.0, duration_ms = duration_ms)
-        self.set_bitcrush(bits = 16, downsample = 1, mix = 0.0, duration_ms = duration_ms)
-        self.set_echo(mix = 0.0, delay_ms = 180.0, feedback = 0.25, duration_ms = duration_ms)
-        self.set_noise(intensity = 0.0, mix = 0.0, permanent = False, duration_ms = duration_ms)
+        
+        self.set_bitcrush(
+            bits        = 16,
+            downsample  = 1,
+            mix         = 0.0,
+            duration_ms = duration_ms
+        )
+        
+        self.set_echo(
+            mix         = 0.0,
+            delay_ms    = 180.0,
+            feedback    = 0.25,
+            duration_ms = duration_ms
+        )
+        
+        self.set_noise(
+            intensity   = 0.0,
+            mix         = 0.0,
+            permanent   = False,
+            duration_ms = duration_ms
+        )
+        
         self.set_channel_delay(left_to_ms = 0.0, right_to_ms = 0.0, duration_ms = duration_ms)
 
         if duration_ms <= 0:
             self.set_property("pass_q", 1.0)
             self.set_property("pass_gain", 1.0)
+        
             self.echo_mode          = "constant"
             self.echo_focus         = "all"
             self.radio_noise_active = False
@@ -1859,8 +1971,15 @@ class UISoundManager:
 
         ratio        = self.sample_rate / sample_rate
         num_samples  = max(1, int(len(data) * ratio + 0.5))
-        source_index = numpy.linspace(0, len(data) - 1, num_samples, endpoint = False)
-        resampled    = numpy.empty((num_samples, self.channels), dtype = numpy.float32)
+        
+        source_index = numpy.linspace(
+            0,
+            len(data) - 1,
+            num_samples,
+            endpoint = False
+        )
+        
+        resampled = numpy.empty((num_samples, self.channels), dtype = numpy.float32)
 
         for channel_index in range(self.channels):
             resampled[:, channel_index] = numpy.interp(
@@ -1876,11 +1995,9 @@ class UISoundManager:
 
         if clamped_pan <= 0.0:
             spread = -clamped_pan
-
             return 1.0 - spread * 0.3, 1.0 - spread * 0.7
 
         spread = clamped_pan
-
         return 1.0 - spread * 0.7, 1.0 - spread * 0.3
 
     def play_sound(
@@ -1924,6 +2041,9 @@ class UISoundManager:
             speed = random.uniform(1.0 - tone_spread, 1.0 + tone_spread)
 
         self.ensure_device()
+
+        if not Constants.current_settings.get("sound_pan_effects", True):
+            pan = 0.0
 
         UI_HEADROOM = 0.8
 
@@ -1995,6 +2115,9 @@ class UISoundManager:
             sound_id: int,
             pan:      float
         ) -> None:
+
+        if not Constants.current_settings.get("sound_pan_effects", True):
+            pan = 0.0
 
         left_gain, right_gain = self.pan_to_gains(pan)
 
@@ -2083,17 +2206,19 @@ class UISoundManager:
 
             master_block = numpy.tanh(master_block * 0.7)
 
-            master_block = numpy.nan_to_num(master_block, nan = 0.0, posinf = 1.0, neginf = -1.0)
-            pcm          = (master_block * 32767.0).astype(numpy.int16)
-            frames       = yield pcm.tobytes()
+            master_block = numpy.nan_to_num(
+                master_block,
+                nan    = 0.0,
+                posinf = 1.0,
+                neginf = -1.0
+            )
+
+            pcm    = (master_block * 32767.0).astype(numpy.int16)
+            frames = yield pcm.tobytes()
 
 # Byte Beat Synthesis
 
-def shift_right_unsigned(
-        value:  int | numpy.ndarray,
-        amount: int | numpy.ndarray
-    ) -> int | numpy.ndarray:
-
+def shift_right_unsigned(value: int | numpy.ndarray, amount: int | numpy.ndarray) -> int | numpy.ndarray:
     return (value % 0x100000000) >> (amount & 0x1F)
 
 class ByteBeatPlayer:
@@ -2190,7 +2315,6 @@ class ByteBeatPlayer:
 
     def generate_silence_block(self, number_of_frames: int) -> bytes:
         silence_buffer = numpy.zeros(number_of_frames, dtype = numpy.int16)
-
         return silence_buffer.tobytes()
 
     def calculate_single_sample(self, time_value: int) -> int:
@@ -2296,24 +2420,28 @@ class BPMAnimator(QObject):
         super().__init__()
 
         self.counter          = 0
-        self.current_bpm      = 120
+        self.current_bpm      = 120.0
         self.current_speed    = 1.0
 
         self.last_time        = 0
         self.time_accumulator = 0.0
 
-        self.elapsed          = QElapsedTimer()
-        self.timer            = QTimer(self)
-
-        self.timer.setInterval(Constants.POLL_INTERVAL_MS)
-        self.timer.timeout.connect(self.tick)
+        self.elapsed = QElapsedTimer()
+        self.timer   = Timing.Timer(
+            interval = Constants.POLL_INTERVAL_MS,
+            callback = self.tick,
+            parent   = self
+        )
         self.elapsed.start()
 
-    def beat16_interval(self) -> int:
-        bpm   = max(1, self.current_bpm)
+    def beat16_interval_ms(self) -> float:
+        bpm   = max(1.0, float(self.current_bpm))
         speed = max(0.01, abs(self.current_speed))
 
-        return max(1, int(60000 / (bpm * speed * 4)))
+        return max(1.0, 60000.0 / (bpm * speed * 4.0))
+
+    def beat16_interval(self) -> int:
+        return max(1, int(round(self.beat16_interval_ms())))
 
     def tick(self) -> None:
         now        = self.elapsed.elapsed()
@@ -2321,11 +2449,14 @@ class BPMAnimator(QObject):
 
         self.last_time = now
 
-        if delta_time > 500:
+        if delta_time < 0 or delta_time > 500:
             delta_time = 0
 
-        self.time_accumulator += delta_time
-        interval               = self.beat16_interval()
+        self.time_accumulator += float(delta_time)
+        interval               = self.beat16_interval_ms()
+
+        if self.time_accumulator >= interval * 2.0:
+            self.time_accumulator %= interval
 
         while self.time_accumulator >= interval:
             self.time_accumulator -= interval
@@ -2348,17 +2479,21 @@ class BPMAnimator(QObject):
 
         self.counter = (self.counter + 1) % 16
 
-    def set_bpm(self, bpm: int) -> None:
-        if not bpm:
+    def set_bpm(self, bpm: float | int) -> None:
+        if not bpm or bpm <= 0:
             return
 
-        self.current_bpm = int(bpm)
+        self.current_bpm = float(bpm)
 
         if not self.timer.isActive():
+            self.last_time        = self.elapsed.elapsed()
+            self.time_accumulator = 0.0
             self.timer.start()
 
     def set_speed(self, speed: float) -> None:
-        self.current_speed = speed
+        self.current_speed    = speed
+        interval              = self.beat16_interval_ms()
+        self.time_accumulator = min(self.time_accumulator, interval)
 
     def get_interval(self, beat: int) -> int:
         multiplier = {
@@ -2369,7 +2504,23 @@ class BPMAnimator(QObject):
             1:  16
         }
 
-        return self.beat16_interval() * multiplier.get(beat, 1)
+        return max(1, int(round(self.beat16_interval_ms() * multiplier.get(beat, 1))))
+
+    def sync_cursor_flash_time(self) -> None:
+        interval_ms = self.get_interval(4)
+
+        QApplication.setCursorFlashTime(interval_ms)
+
+    def reset_cursor_flash_time(
+            self,
+            bpm:   float = 120.0,
+            speed: float = 1.0
+        ) -> None:
+
+        self.current_bpm   = float(bpm)
+        self.current_speed = float(speed)
+
+        self.sync_cursor_flash_time()
 
 # System Initialization
 

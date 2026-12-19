@@ -5,9 +5,15 @@ import copy
 from System.Common   import Constants
 from System.Services import GlyphEffects
 
+# Base Action
+
+class BaseAction:
+    def is_noop(self) -> bool:
+        return False
+
 # Modifications
 
-class ActionModify:
+class ActionModify(BaseAction):
     FIELDS = [
         {
             "key":      "video",
@@ -179,6 +185,9 @@ class ActionModify:
 
         return "nothing"
 
+    def is_noop(self) -> bool:
+        return self.glyphs_before_modify == self.glyphs_after_modify
+
     # Execution
 
     def refresh_video_caches(self, target_state: dict[int, dict]) -> bool:
@@ -232,9 +241,23 @@ class ActionModify:
         if has_video_changes:
             self.composition.syncer.full_load(self.composition.glyphs)
 
+    def get_affected_glyphs(self, is_undo: bool) -> list[dict]:
+        changed = [
+            (self.glyphs_before_modify[glyph_id] if is_undo else self.glyphs_after_modify[glyph_id])
+            for glyph_id in (set(self.glyphs_before_modify) & set(self.glyphs_after_modify))
+            if self.glyphs_before_modify[glyph_id] != self.glyphs_after_modify[glyph_id]
+        ]
+
+        if changed:
+            return changed
+
+        source = self.glyphs_before_modify if is_undo else self.glyphs_after_modify
+
+        return list(source.values())
+
 # Additions
 
-class ActionAdd:
+class ActionAdd(BaseAction):
     def __init__(
             self,
             controller:   object,
@@ -270,9 +293,12 @@ class ActionAdd:
         finally:
             self.composition.stop_batching()
 
+    def get_affected_glyphs(self, is_undo: bool) -> list[dict]:
+        return list(self.added_glyphs.values())
+
 # Deletions
 
-class ActionDelete:
+class ActionDelete(BaseAction):
     def __init__(
             self,
             controller:     object,
@@ -302,9 +328,12 @@ class ActionDelete:
     def redo(self) -> None:
         self.controller.delete_glyphs(list(self.deleted_glyphs.keys()), push_undo = False)
 
+    def get_affected_glyphs(self, is_undo: bool) -> list[dict]:
+        return list(self.deleted_glyphs.values())
+
 # Keyframe Edits
 
-class EditFadeKeyframesCommand:
+class EditFadeKeyframesCommand(BaseAction):
     def __init__(
             self,
             controller:     object,
@@ -379,6 +408,7 @@ class EditFadeKeyframesCommand:
             new_settings  = {**glyph["effect"]["settings"], "keyframes": clean_keyframes}
             updated_glyph = GlyphEffects.apply_visual_effect(glyph, "Fade", new_settings)
             self.composition.replace_glyph(glyph_identifier, updated_glyph)
+            
             return
 
         updated_glyph = copy.deepcopy(glyph)
@@ -388,9 +418,16 @@ class EditFadeKeyframesCommand:
 
         self.composition.replace_glyph(glyph_identifier, updated_glyph)
 
+    def get_affected_glyphs(self, is_undo: bool) -> list[dict]:
+        return [
+            glyph
+            for glyph_id in self.mutations
+            if (glyph := self.composition.get_glyph(glyph_id)) is not None
+        ]
+
 # Segment Shifts
 
-class ActionSegmentShift:
+class ActionSegmentShift(BaseAction):
     def __init__(
             self,
             controller:     object,
@@ -445,3 +482,12 @@ class ActionSegmentShift:
 
         finally:
             self.composition.stop_batching()
+
+    def get_affected_glyphs(self, is_undo: bool) -> list[dict]:
+        if is_undo:
+            return list(self.before_state.values())
+
+        if self.after_state:
+            return list(self.after_state.values())
+
+        return list(self.deleted_glyphs.values())

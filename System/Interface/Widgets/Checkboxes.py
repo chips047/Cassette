@@ -20,12 +20,12 @@ from PyQt6.QtGui import (
 
 from PyQt6.QtWidgets import (
     QLabel,
+    QWidget,
     QCheckBox,
     QHBoxLayout
 )
 
 from System.Common import (
-    Dev,
     Utils,
     Styles
 )
@@ -44,21 +44,20 @@ from System.Interface import Widgets
 
 # Checkbox
 
-@Dev.track_ram
 class Checkbox(Lifecycle.LoomAnimationMixin, QCheckBox):
-    label_spacing:          int   = 6
-    resting_radius:         float = 4.0
-    default_border:         str   = "#555555"
-    overflow_padding:       int   = 4
-    indicator_visual_scale: float = 1.3
+    LABEL_SPACING    = 6
+    RESTING_RADIUS   = 4.0
+    DEFAULT_BORDER   = "#555555"
+    OVERFLOW_PADDING = 4
 
     def __init__(
             self,
             name:    str,
-            default: bool = False
+            default: bool           = False,
+            parent:  QWidget | None = None
         ) -> None:
 
-        super().__init__(name)
+        super().__init__(name, parent)
 
         self.setFont(Utils.NType(10))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -77,7 +76,7 @@ class Checkbox(Lifecycle.LoomAnimationMixin, QCheckBox):
         self.indicator_radius = LoomEngine.ui_engine.bind(
             owner      = self,
             name       = "indicator_radius",
-            base_value = self.resting_radius,
+            base_value = self.RESTING_RADIUS,
             on_change  = self.on_indicator_property_changed
         )
 
@@ -87,9 +86,13 @@ class Checkbox(Lifecycle.LoomAnimationMixin, QCheckBox):
         self.update()
 
     def content_rect(self) -> QRectF:
-        padding = self.overflow_padding
-
-        return QRectF(self.rect().adjusted(padding, padding, -padding, -padding))
+        padding = self.OVERFLOW_PADDING
+        return QRectF(self.rect().adjusted(
+            padding,
+            padding,
+            -padding,
+            -padding
+        ))
 
     def indicator_size(self) -> float:
         return Styles.Metrics.CheckboxSize
@@ -107,7 +110,7 @@ class Checkbox(Lifecycle.LoomAnimationMixin, QCheckBox):
         if self.hovered:
             return QColor(Styles.Colors.EffectMenu.Hover), QColor(Styles.Colors.NothingAccentPressed)
 
-        return QColor(Styles.Colors.EffectMenu.Hover), QColor(self.default_border)
+        return QColor(Styles.Colors.EffectMenu.Hover), QColor(self.DEFAULT_BORDER)
 
     def layout_rects(self) -> tuple[QRectF, QRectF]:
         content_rect = self.content_rect()
@@ -121,9 +124,9 @@ class Checkbox(Lifecycle.LoomAnimationMixin, QCheckBox):
         )
 
         label_rect = QRectF(
-            indicator_rect.right() + self.label_spacing,
+            indicator_rect.right() + self.LABEL_SPACING,
             content_rect.top() - 1,
-            content_rect.right() - indicator_rect.right() - self.label_spacing,
+            content_rect.right() - indicator_rect.right() - self.LABEL_SPACING,
             content_rect.height()
         )
 
@@ -133,17 +136,22 @@ class Checkbox(Lifecycle.LoomAnimationMixin, QCheckBox):
         metrics    = self.fontMetrics()
         text_width = metrics.horizontalAdvance(self.text())
         size       = int(self.indicator_size())
+        spacing = self.LABEL_SPACING if self.text() else 0
+        width   = size + spacing + text_width
+        height     = max(size, metrics.height())
 
-        width  = size + self.label_spacing + text_width
-        height = max(size, metrics.height())
-
-        return QSize(width + self.overflow_padding * 2, height + self.overflow_padding * 2)
+        return QSize(width + self.OVERFLOW_PADDING * 2, height + self.OVERFLOW_PADDING * 2)
 
     def nextCheckState(self) -> None:
         super().nextCheckState()
 
         tone = 1.1 if self.isChecked() else 0.82
-        Player.ui_player.play_sound("Controls/Checkbox/Toggle", setting_key = "checkbox_sounds", speed = tone)
+
+        Player.ui_player.play_sound(
+            name        = "Controls/Checkbox/Toggle",
+            setting_key = "checkbox_sounds",
+            speed       = tone
+        )
 
         Haptics.ui_haptics.snap()
 
@@ -159,7 +167,7 @@ class Checkbox(Lifecycle.LoomAnimationMixin, QCheckBox):
         )
 
         self.indicator_radius.set_target(
-            value           = self.resting_radius,
+            value           = self.RESTING_RADIUS,
             duration_ms     = animation_duration_ms,
             easing_function = LoomEngine.Easing.ease_out_quad
         )
@@ -168,6 +176,9 @@ class Checkbox(Lifecycle.LoomAnimationMixin, QCheckBox):
 
     def enterEvent(self, event: QEnterEvent) -> None:
         super().enterEvent(event)
+
+        if not self.isEnabled():
+            return
 
         self.hovered = True
         self.update()
@@ -183,6 +194,9 @@ class Checkbox(Lifecycle.LoomAnimationMixin, QCheckBox):
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        if not self.isEnabled():
+            painter.setOpacity(0.4)
 
         painter.setPen(QColor(Styles.Colors.FontColor))
         painter.setFont(self.font())
@@ -216,7 +230,6 @@ class Checkbox(Lifecycle.LoomAnimationMixin, QCheckBox):
 
         painter.restore()
 
-@Dev.track_ram
 class CheckboxWithLabel(Widgets.BaseControlContainer):
     stateChanged = pyqtSignal(bool)
 
@@ -241,6 +254,7 @@ class CheckboxWithLabel(Widgets.BaseControlContainer):
 
         self.checkbox = Checkbox(title)
         self.checkbox.setChecked(default)
+        self.checkbox.toggled.connect(self.stateChanged)
         self.inner_layout.addWidget(self.checkbox, 0, Qt.AlignmentFlag.AlignVCenter)
 
     def setup_description(self, description: str) -> None:
@@ -254,7 +268,6 @@ class CheckboxWithLabel(Widgets.BaseControlContainer):
 
     def setChecked(self, checked: bool) -> None:
         self.checkbox.setChecked(checked)
-        self.stateChanged.emit(checked)
 
     def setValue(self, value: bool) -> None:
         self.setChecked(value)

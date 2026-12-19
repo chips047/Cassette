@@ -28,17 +28,22 @@ class DialogInputWindow(FloatingWindowGPU):
         super().__init__(title, parent = parent)
 
         self.close_attempt_count  = 0
-        self.last_easter_egg_step = 0
+        self.last_ee_step         = 0
 
-        self.easter_egg_handle = LoomEngine.ui_engine.bind(
+        self.ee_handle = LoomEngine.ui_engine.bind(
             owner      = self,
-            name       = "easter_egg_step",
+            name       = "ee_step",
             base_value = 0,
             mix_mode   = LoomEngine.MixMode.REPLACE,
-            on_change  = self.on_easter_egg_step
+            on_change  = self.on_ee_step
         )
 
-        self.input_field = Widgets.Textbox(input_type, min_number, max_number, max_length)
+        self.input_field = Widgets.Textbox(
+            input_type,
+            min_number,
+            max_number,
+            max_length
+        )
         self.input_field.setMinimumWidth(160)
         self.input_field.setPlaceholderText(placeholder)
 
@@ -62,16 +67,17 @@ class DialogInputWindow(FloatingWindowGPU):
         if not self.input_field.text():
             self.button_row.get_button_by_number(1).start_glitch()
             self.play_disturb_animation()
-            self.process_easter_egg()
+            self.process_ee()
+
             return
 
         super().on_ok()
 
-    def on_easter_egg_step(self, step: int) -> None:
-        if not self.title_label or step == self.last_easter_egg_step:
+    def on_ee_step(self, step: int) -> None:
+        if not self.title_label or step == self.last_ee_step:
             return
 
-        self.last_easter_egg_step = step
+        self.last_ee_step = step
 
         if step == 1:
             self.title_label.setText("Dividing by zero: 2")
@@ -88,7 +94,7 @@ class DialogInputWindow(FloatingWindowGPU):
     def trigger_zero_division(self) -> None:
         _ = 1 / 0
 
-    def process_easter_egg(self) -> None:
+    def process_ee(self) -> None:
         self.close_attempt_count += 1
 
         if random.random() > 0.5:
@@ -113,7 +119,7 @@ class DialogInputWindow(FloatingWindowGPU):
             Player.ui_player.play_sound(".vault/NOK/ONYD")
             self.title_label.setText("Dividing by zero: 3")
 
-            self.easter_egg_handle.play_steps(
+            self.ee_handle.play_steps(
                 steps = [
                     (1000, 1),
                     (1000, 2),

@@ -15,21 +15,22 @@ from System.Common import Styles
 # Mouse Controller
 
 class MouseController(QObject):
-    marquee_ended              = pyqtSignal()
-    ruler_hovered              = pyqtSignal(float)
-    ruler_pressed              = pyqtSignal(float)
-    ruler_dragged              = pyqtSignal(float, QPoint)
-    ruler_released             = pyqtSignal()
-    marquee_started            = pyqtSignal(QPointF)
-    marquee_updated            = pyqtSignal(QPointF)
-    ruler_unhovered            = pyqtSignal()
-    selection_cleared          = pyqtSignal()
-    track_label_clicked        = pyqtSignal(str)
-    drag_scroll_stopped        = pyqtSignal()
-    scrub_scroll_stopped       = pyqtSignal()
-    drag_scroll_requested      = pyqtSignal(QPoint)
-    scrub_scroll_requested     = pyqtSignal(QPoint)
-    empty_area_double_clicked  = pyqtSignal(str, int)
+    marquee_ended             = pyqtSignal()
+    ruler_hovered             = pyqtSignal(float)
+    ruler_pressed             = pyqtSignal(float)
+    ruler_dragged             = pyqtSignal(float, QPoint)
+    ruler_released            = pyqtSignal()
+    marquee_started           = pyqtSignal(QPointF)
+    marquee_updated           = pyqtSignal(QPointF)
+    ruler_unhovered           = pyqtSignal()
+    selection_cleared         = pyqtSignal()
+    track_label_hovered       = pyqtSignal(object)
+    track_label_clicked       = pyqtSignal(str)
+    drag_scroll_stopped       = pyqtSignal()
+    scrub_scroll_stopped      = pyqtSignal()
+    drag_scroll_requested     = pyqtSignal(QPoint)
+    scrub_scroll_requested    = pyqtSignal(QPoint)
+    empty_area_double_clicked = pyqtSignal(str, int)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -37,15 +38,19 @@ class MouseController(QObject):
         self.is_marquee_selecting = False
         self.is_dragging_glyphs   = False
         self.is_scrubbing_ruler   = False
+        self.ruler_drag_started   = False
+        self.ruler_press_x        = 0.0
         self.is_hovering_ruler    = False
+        self.hovered_track_label  = None
 
-        self.px_per_sec          = 300.0
-        self.total_content_width = 0.0
-        self.row_height          = 40.0
-        self.box_spacing         = 3.0
-        self.track_names         = []
-        self.is_playback_active  = False
-        self.is_scrubbing        = False
+        self.px_per_sec           = 300.0
+        self.total_content_width  = 0.0
+        self.row_height           = 40.0
+        self.box_spacing          = 3.0
+        self.visible_bottom       = 0.0
+        self.track_names          = []
+        self.is_playback_active   = False
+        self.is_scrubbing         = False
 
     # Synchronized Properties
 
@@ -68,6 +73,9 @@ class MouseController(QObject):
         self.is_playback_active  = is_playback_active
         self.is_scrubbing        = is_scrubbing
 
+    def set_visible_bottom(self, visible_bottom: float) -> None:
+        self.visible_bottom = float(visible_bottom)
+
     def set_glyphs_dragging(self, is_dragging: bool) -> None:
         self.is_dragging_glyphs = is_dragging
 
@@ -78,14 +86,14 @@ class MouseController(QObject):
 
     def clamp_marquee_point(self, scene_point: QPointF) -> QPointF:
         top_header_height = float(Styles.Metrics.Tracks.RulerHeight + Styles.Metrics.Waveform.Height)
-        row_stride        = self.row_height + self.box_spacing
-        track_count       = len(self.track_names)
 
-        if track_count > 0:
-            bottom_boundary = top_header_height + float(track_count) * row_stride
+        if self.visible_bottom > 0.0:
+            bottom_boundary = max(top_header_height, self.visible_bottom - 1.0)
 
         else:
-            bottom_boundary = 1000.0
+            row_stride      = self.row_height + self.box_spacing
+            track_count     = len(self.track_names)
+            bottom_boundary = top_header_height + float(track_count) * row_stride if track_count > 0 else 1000.0
 
         right_boundary = max(0.0, float(self.total_content_width))
         clamped_x      = max(0.0, min(right_boundary, scene_point.x()))
@@ -116,6 +124,8 @@ class MouseController(QObject):
                 return True
 
             self.is_scrubbing_ruler = True
+            self.ruler_drag_started = False
+            self.ruler_press_x      = float(event.position().x())
             self.ruler_unhovered.emit()
 
             clamped_x = max(0.0, min(float(scene_pos.x()), self.total_content_width))
@@ -126,18 +136,15 @@ class MouseController(QObject):
         if has_glyph_under_mouse:
             return False
 
-        label_column_width = float(Styles.Metrics.Tracks.LabelWidth + Styles.Metrics.Tracks.BoxSpacing)
+        clicked_track = self.resolve_track_label_at(
+            event.position().x(),
+            event.position().y(),
+            scene_pos.y()
+        )
 
-        if event.position().x() <= label_column_width and event.position().y() >= top_header_height:
-            start_y    = top_header_height + self.box_spacing
-            row_stride = self.row_height + self.box_spacing
-
-            if scene_pos.y() >= start_y:
-                row_index = int((scene_pos.y() - start_y) // row_stride)
-
-                if 0 <= row_index < len(self.track_names):
-                    self.track_label_clicked.emit(self.track_names[row_index])
-                    return True
+        if clicked_track is not None:
+            self.track_label_clicked.emit(clicked_track)
+            return True
 
         if has_item_under_mouse:
             return False
@@ -159,27 +166,40 @@ class MouseController(QObject):
         ) -> None:
 
         if self.is_scrubbing_ruler:
+            if not self.ruler_drag_started:
+                if abs(float(event.position().x()) - self.ruler_press_x) < 3.0:
+                    return
+
+                self.ruler_drag_started = True
+
             clamped_x = max(0.0, min(float(scene_pos.x()), self.total_content_width))
             self.ruler_dragged.emit(clamped_x, viewport_point)
+            
             return
 
         if self.is_marquee_selecting:
             clamped_point = self.clamp_marquee_point(scene_pos)
             self.marquee_updated.emit(clamped_point)
             self.drag_scroll_requested.emit(viewport_point)
+            
             return
 
         self.handle_ruler_hover(event, scene_pos)
 
-    def process_mouse_release(
-            self,
-            event: QMouseEvent
-        ) -> None:
+        hovered_track = self.resolve_track_label_at(
+            event.position().x(),
+            event.position().y(),
+            scene_pos.y()
+        )
+        self.update_hovered_track_label(hovered_track)
 
+    def process_mouse_release(self, event: QMouseEvent) -> None:
         if self.is_scrubbing_ruler and event.button() == Qt.MouseButton.LeftButton:
             self.is_scrubbing_ruler = False
+            self.ruler_drag_started = False
             self.ruler_released.emit()
             self.scrub_scroll_stopped.emit()
+            
             return
 
         if self.is_marquee_selecting:
@@ -248,7 +268,42 @@ class MouseController(QObject):
             self.is_hovering_ruler = False
             self.ruler_unhovered.emit()
 
+    def resolve_track_label_at(
+            self,
+            viewport_x: float,
+            viewport_y: float,
+            scene_y:    float
+        ) -> str | None:
+
+        top_header_height  = float(Styles.Metrics.Tracks.RulerHeight + Styles.Metrics.Waveform.Height)
+        label_column_width = float(Styles.Metrics.Tracks.LabelWidth + Styles.Metrics.Tracks.BoxSpacing)
+
+        if viewport_x > label_column_width or viewport_y < top_header_height:
+            return None
+
+        start_y    = top_header_height + self.box_spacing
+        row_stride = self.row_height + self.box_spacing
+
+        if scene_y < start_y:
+            return None
+
+        row_index = int((scene_y - start_y) // row_stride)
+
+        if 0 <= row_index < len(self.track_names):
+            return self.track_names[row_index]
+
+        return None
+
+    def update_hovered_track_label(self, track_name: str | None) -> None:
+        if track_name == self.hovered_track_label:
+            return
+
+        self.hovered_track_label = track_name
+        self.track_label_hovered.emit(track_name)
+
     def handle_leave(self) -> None:
         if self.is_hovering_ruler:
             self.is_hovering_ruler = False
             self.ruler_unhovered.emit()
+
+        self.update_hovered_track_label(None)

@@ -128,6 +128,7 @@ class PlaybackController(QObject):
         ) -> None:
 
         target_position_px = (position_ms / 1000.0) * self.px_per_sec
+        
         self.ruler_seek_animation_pending = (
             animate_playhead and
             Constants.current_settings.get("playhead_animations", True) and
@@ -258,6 +259,7 @@ class PlaybackController(QObject):
 
             self.start_playhead_tracking()
             self.playback_started.emit()
+            
             return
 
         if not is_playing:
@@ -281,7 +283,6 @@ class PlaybackController(QObject):
         delay_ms    = self.get_audio_delay_ms()
 
         self.pending_start_position_ms = position_ms
-        self.syncer_play_requested.emit(position_ms)
 
         if delay_ms > 0:
             self.delay_timer.setInterval(int(delay_ms))
@@ -297,6 +298,7 @@ class PlaybackController(QObject):
         self.playhead_start_time = time.perf_counter()
 
         self.start_playhead_tracking()
+        self.syncer_play_requested.emit(position_ms)
         self.visualizer_play_requested.emit(position_ms)
 
     def stop_playback(self) -> None:
@@ -341,7 +343,7 @@ class PlaybackController(QObject):
         self.playback_manager.playback_state_changed.connect(self.on_playback_state_changed)
         self.playback_manager.speed_changed.connect(self.on_playback_speed_changed)
 
-    def cleanup(self) -> None:
+    def suspend_for_unload(self) -> None:
         self.is_ruler_scrubbing = False
         self.scrub_was_playing  = False
 
@@ -362,4 +364,6 @@ class PlaybackController(QObject):
         except (TypeError, RuntimeError):
             pass
 
+    def cleanup(self) -> None:
+        self.suspend_for_unload()
         self.set_playhead_position_px(0.0)

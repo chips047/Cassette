@@ -19,7 +19,6 @@ from PyQt6.QtWidgets import (
 )
 
 from System.Common import (
-    Dev,
     Utils,
     Styles
 )
@@ -33,21 +32,25 @@ from System.Interface.Windows.FloatingWindowGPU import FloatingWindowGPU
 
 # List Canvas
 
-@Dev.track_ram
 class GlyphCacheListCanvas(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
 
-        self.rows          = []
-        self.row_height_px = 24
-        self.row_font      = Utils.NType(9)
+        self.rows           = []
+        self.row_height_px  = 24
+        self.row_font       = Utils.NType(9)
 
         self.cached_color   = QColor(85, 255, 85)
         self.uncached_color = QColor(255, 170, 0)
         self.mismatch_color = QColor(255, 68, 68)
         self.occluded_color = QColor(120, 200, 255)
         self.text_color     = QColor(220, 220, 220)
-        self.divider_color  = QColor(255, 255, 255, 20)
+        self.divider_color  = QColor(
+            255,
+            255,
+            255,
+            20
+        )
 
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -70,10 +73,16 @@ class GlyphCacheListCanvas(QWidget):
         if not self.rows:
             painter.setPen(self.text_color)
             painter.drawText(
-                QRectF(4.0, 0.0, float(self.width() - 8), float(self.row_height_px)),
+                QRectF(
+                    4.0,
+                    0.0,
+                    float(self.width() - 8),
+                    float(self.row_height_px)
+                ),
                 int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                 "No glyphs match current filter."
             )
+
             painter.end()
 
             return
@@ -100,15 +109,26 @@ class GlyphCacheListCanvas(QWidget):
 
             painter.setPen(status_color)
             painter.drawText(
-                QRectF(4.0, top_px, 82.0, row_height),
+                QRectF(
+                    4.0,
+                    top_px,
+                    82.0,
+                    row_height
+                ),
                 int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                 status_text
             )
 
             glyph_header = f"#{row_data['glyph_id']}  T{row_data['track']}  {row_data['start']}ms ({row_data['duration']}ms)"
+            
             painter.setPen(self.text_color)
             painter.drawText(
-                QRectF(90.0, top_px, 220.0, row_height),
+                QRectF(
+                    90.0,
+                    top_px,
+                    220.0,
+                    row_height
+                ),
                 int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                 glyph_header
             )
@@ -118,19 +138,28 @@ class GlyphCacheListCanvas(QWidget):
 
             painter.setPen(reason_pen)
             painter.drawText(
-                QRectF(314.0, top_px, max(40.0, row_width - 318.0), row_height),
+                QRectF(
+                    314.0,
+                    top_px,
+                    max(40.0, row_width - 318.0),
+                    row_height
+                ),
                 int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                 reason_text
             )
 
             painter.setPen(QPen(self.divider_color, 1.0))
-            painter.drawLine(0, int(top_px + row_height - 1), int(row_width), int(top_px + row_height - 1))
+            painter.drawLine(
+                0,
+                int(top_px + row_height - 1),
+                int(row_width),
+                int(top_px + row_height - 1)
+            )
 
         painter.end()
 
 # Glyph Cache Debug Window
 
-@Dev.track_ram
 class GlyphCacheDebugWindow(FloatingWindowGPU):
     def __init__(
             self,
@@ -165,6 +194,7 @@ class GlyphCacheDebugWindow(FloatingWindowGPU):
             items         = ["All", "Uncached", "Cached", "Mismatch"],
             default_index = 0
         )
+        
         self.filter_selector.selectionChanged.connect(self.on_filter_changed)
 
         self.scroll_area = Widgets.ElasticScrollArea(self, Styles.Colors.Floating.Background)

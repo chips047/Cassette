@@ -4,7 +4,8 @@ from System.Devices.Base import (
     make_ranges,
     DeviceConfig,
     MasterTrackMode,
-    MASTER_TRACK_IDENTIFIER
+    MASTER_TRACK_IDENTIFIER,
+    STRIP_MASTER_TRACK_IDENTIFIER
 )
 
 from System.Devices.Models import (

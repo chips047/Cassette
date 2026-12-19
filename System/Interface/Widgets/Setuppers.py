@@ -15,25 +15,15 @@ from PyQt6.QtWidgets import (
     QApplication
 )
 
-from System.Common import (
-    Dev,
-    Constants
-)
-
 from System.Services import Player
+from System.Common   import Constants
 
 from System.Interface import (
     Timing,
     Widgets
 )
 
-@Dev.track_ram
 class DelaySetupper(Widgets.BaseControlContainer):
-    metronome_bpm:      int = 120
-
-    warmup_tap_count:   int = 3
-    required_tap_count: int = 6
-
     def __init__(
             self,
             description: str,
@@ -42,7 +32,7 @@ class DelaySetupper(Widgets.BaseControlContainer):
 
         super().__init__(inner_layout_type = QHBoxLayout)
 
-        self.beat_interval_ms   = 60000.0 / self.metronome_bpm
+        self.beat_interval_ms   = 60000.0 / Constants.METRONOME_BPM
 
         self.is_calibrating     = False
         self.tap_timestamps     = []
@@ -62,7 +52,12 @@ class DelaySetupper(Widgets.BaseControlContainer):
             default_ms:  int
         ) -> None:
 
-        self.inner_layout.setContentsMargins(10, 10, 10, 10)
+        self.inner_layout.setContentsMargins(
+            10,
+            10,
+            10,
+            10
+        )
         self.inner_layout.setSpacing(10)
 
         self.label         = Widgets.DescriptionLabel(description)
@@ -175,17 +170,7 @@ class DelaySetupper(Widgets.BaseControlContainer):
         if self.tap_timestamps and (timestamp - self.tap_timestamps[-1]) < 250:
             self.stop_calibration()
 
-            self.calibrate_button.setText(
-                random.choice(
-                    [
-                        "Too fast",
-                        "Slow down",
-                        "Too quick",
-                        "Ease up"
-                    ]
-                )
-            )
-
+            self.calibrate_button.setText(random.choice(Constants.TOO_FAST_TEXTS))
             self.calibrate_button.start_glitch()
 
             return
@@ -197,22 +182,9 @@ class DelaySetupper(Widgets.BaseControlContainer):
             self.calibrate_button.setText("Good boy.")
 
         else:
-            self.calibrate_button.setText(
-                random.choice(
-                    [
-                        "Tap",
-                        "More",
-                        "Even more",
-                        "Click",
-                        "Press",
-                        "Yo",
-                        "Good",
-                        "Perfect"
-                    ]
-                )
-            )
+            self.calibrate_button.setText(random.choice(Constants.BEAT_TEXTS))
 
-        if len(self.tap_timestamps) < self.warmup_tap_count + self.required_tap_count:
+        if len(self.tap_timestamps) < Constants.WARMUP_TAP_COUNT + Constants.REQUIRED_TAP_COUNT:
             return
 
         self.finish_calibration()
@@ -241,11 +213,11 @@ class DelaySetupper(Widgets.BaseControlContainer):
         Player.ui_player.play_sound("Alerts/AudioCalibrate/Found")
 
     def on_delay_set(self) -> None:
-        self.delay_textbox.pulse_scale(1.5, 200)
+        self.delay_textbox.pulse_scale(200)
         Player.ui_player.play_sound("Alerts/AudioCalibrate/FoundEnd")
 
     def calculate_average_offset(self) -> int | None:
-        relevant_taps = self.tap_timestamps[self.warmup_tap_count :]
+        relevant_taps = self.tap_timestamps[Constants.WARMUP_TAP_COUNT :]
 
         if not relevant_taps:
             return None
@@ -283,7 +255,6 @@ class DelaySetupper(Widgets.BaseControlContainer):
 
         return int(value)
 
-@Dev.track_ram
 class TutorialResetter(Widgets.BaseControlContainer):
     def __init__(
             self,
@@ -305,7 +276,12 @@ class TutorialResetter(Widgets.BaseControlContainer):
             button_text: str
         ) -> None:
 
-        self.inner_layout.setContentsMargins(10, 10, 10, 10)
+        self.inner_layout.setContentsMargins(
+            10,
+            10,
+            10,
+            10
+        )
         self.inner_layout.setSpacing(10)
 
         self.label        = Widgets.DescriptionLabel(description, 500)

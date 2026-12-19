@@ -6,20 +6,19 @@ from PyQt6.QtGui import (
     QIcon,
     QColor,
     QPainter,
+    QHideEvent,
     QEnterEvent,
     QMouseEvent,
     QPaintEvent,
-    QHideEvent,
     QWheelEvent,
     QFontMetrics
 )
 
 from PyQt6.QtCore import (
     Qt,
-    QEvent,
     QSize,
+    QEvent,
     QRectF,
-    QTimer,
     pyqtSignal
 )
 
@@ -34,7 +33,6 @@ from PyQt6.QtWidgets import (
 )
 
 from System.Common import (
-    Dev,
     Utils,
     Styles
 )
@@ -43,6 +41,8 @@ from System.Services import (
     Player,
     Haptics
 )
+
+from System.Interface import Timing
 
 from System.Interface.Animation import (
     Lifecycle,
@@ -60,7 +60,12 @@ class BaseControlContainer(QWidget):
 
         super().__init__(parent)
 
-        self.setContentsMargins(0, 0, 0, 0)
+        self.setContentsMargins(
+            0,
+            0,
+            0,
+            0
+        )
 
         self.setup_attributes()
         self.setup_layout(inner_layout_type)
@@ -69,16 +74,15 @@ class BaseControlContainer(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
 
-        self.setWindowFlags(
-            self.windowFlags()                |
-            Qt.WindowType.FramelessWindowHint |
-            Qt.WindowType.NoDropShadowWindowHint
-        )
-
     def setup_layout(self, inner_layout_type: type) -> None:
         main_layout = QVBoxLayout(self)
 
-        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setContentsMargins(
+            0,
+            0,
+            0,
+            0
+        )
         main_layout.setSpacing(0)
 
         self.container_background = QFrame(self)
@@ -86,7 +90,12 @@ class BaseControlContainer(QWidget):
 
         self.inner_layout = inner_layout_type(self.container_background)
 
-        self.inner_layout.setContentsMargins(12, 8, 12, 8)
+        self.inner_layout.setContentsMargins(
+            12,
+            8,
+            12,
+            8
+        )
         self.inner_layout.setSpacing(8)
 
         main_layout.addWidget(self.container_background)
@@ -98,6 +107,8 @@ class BaseControlWidget(Lifecycle.LoomAnimationMixin, QWidget):
     unhovered    = pyqtSignal()
     hovered_long = pyqtSignal()
 
+    long_hover_delay_ms = 2000
+
     def __init__(
             self,
             icon:              QIcon   | None = None,
@@ -107,16 +118,20 @@ class BaseControlWidget(Lifecycle.LoomAnimationMixin, QWidget):
 
         super().__init__(parent)
 
-        self.static_label_text = static_label_text
-        self.icon              = icon
-        self.top_label         = None
-        self.icon_label        = None
-        self.value_label       = None
-        self.keybind_text      = None
-        self.long_hover_timer = QTimer(self)
-        self.long_hover_timer.setSingleShot(True)
-        self.long_hover_timer.setInterval(2000)
-        self.long_hover_timer.timeout.connect(self.hovered_long.emit)
+        self.static_label_text          = static_label_text
+        self.icon                       = icon
+        self.top_label                  = None
+        self.icon_label                 = None
+        self.value_label                = None
+        self.keybind_text               = None
+        self.last_hover_global_position = None
+
+        self.long_hover_timer = Timing.Timer(
+            interval    = self.long_hover_delay_ms,
+            callback    = self.on_long_hover_timeout,
+            single_shot = True,
+            parent      = self
+        )
 
         self.setup_flash_animation()
         self.setup_user_interface()
@@ -157,17 +172,28 @@ class BaseControlWidget(Lifecycle.LoomAnimationMixin, QWidget):
 
     def setup_user_interface(self) -> None:
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self.setMinimumWidth(120)
 
         self.main_layout = QHBoxLayout(self)
 
-        self.main_layout.setContentsMargins(8, 0, 6, 0)
+        self.main_layout.setContentsMargins(
+            8,
+            0,
+            6,
+            0
+        )
         self.main_layout.setSpacing(6)
 
         self.labels_layout = QVBoxLayout()
 
-        self.labels_layout.setContentsMargins(0, 0, 0, 3)
+        self.labels_layout.setContentsMargins(
+            0,
+            0,
+            0,
+            3
+        )
         self.labels_layout.setSpacing(0)
         self.labels_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
@@ -189,7 +215,12 @@ class BaseControlWidget(Lifecycle.LoomAnimationMixin, QWidget):
         self.top_label.setFont(Utils.NDot(9))
         self.top_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.top_label.setStyleSheet(Styles.Other.SecondFont + Styles.Other.Transparent)
-        self.top_label.setContentsMargins(0, 0, 0, 0)
+        self.top_label.setContentsMargins(
+            0,
+            0,
+            0,
+            0
+        )
         self.top_label.setFixedHeight(18)
         self.top_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
@@ -201,7 +232,12 @@ class BaseControlWidget(Lifecycle.LoomAnimationMixin, QWidget):
         self.value_label.setFont(Utils.NDot(10))
         self.value_label.setStyleSheet(Styles.Other.Font + Styles.Other.Transparent)
         self.value_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        self.value_label.setContentsMargins(0, 0, 0, 0)
+        self.value_label.setContentsMargins(
+            0,
+            0,
+            0,
+            0
+        )
         self.value_label.setFixedHeight(18)
         self.value_label.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self.value_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -224,17 +260,69 @@ class BaseControlWidget(Lifecycle.LoomAnimationMixin, QWidget):
 
         self.main_layout.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
+    # Events
+
+    def on_long_hover_timeout(self) -> None:
+        if QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            return
+
+        self.hovered_long.emit()
+
+    def update_long_hover_state(self, event: QEvent) -> None:
+        event_type = event.type()
+
+        if event_type in (
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.MouseButtonDblClick,
+            QEvent.Type.Wheel
+        ):
+            self.long_hover_timer.stop()
+            return
+
+        if event_type not in (QEvent.Type.HoverMove, QEvent.Type.MouseMove):
+            return
+
+        current_global_position = event.globalPosition().toPoint()
+
+        if QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            self.long_hover_timer.stop()
+            self.last_hover_global_position = current_global_position
+            return
+
+        if not self.rect().contains(event.position().toPoint()):
+            self.long_hover_timer.stop()
+            return
+
+        if current_global_position == self.last_hover_global_position:
+            return
+
+        self.last_hover_global_position = current_global_position
+        self.long_hover_timer.start()
+
+    def event(self, event: QEvent) -> bool:
+        self.update_long_hover_state(event)
+        return super().event(event)
+
     def enterEvent(self, event: QEnterEvent) -> None:
         super().enterEvent(event)
+
+        self.last_hover_global_position = event.globalPosition().toPoint()
         self.hovered.emit()
-        self.long_hover_timer.start()
+
+        if QApplication.mouseButtons() == Qt.MouseButton.NoButton:
+            self.long_hover_timer.start()
 
     def leaveEvent(self, event: QEvent) -> None:
         super().leaveEvent(event)
+
+        self.last_hover_global_position = None
+
         self.long_hover_timer.stop()
         self.unhovered.emit()
 
     def hideEvent(self, event: QHideEvent) -> None:
+        self.last_hover_global_position = None
+
         self.long_hover_timer.stop()
         self.unhovered.emit()
         super().hideEvent(event)
@@ -252,9 +340,19 @@ class BaseControlWidget(Lifecycle.LoomAnimationMixin, QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(255, 255, 255, max(0, min(255, int(255.0 * flash_opacity)))))
+        painter.setBrush(QColor(
+            255,
+            255,
+            255,
+            max(0, min(255, int(255.0 * flash_opacity)))
+        ))
 
-        flash_rectangle = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
+        flash_rectangle = QRectF(self.rect()).adjusted(
+            1.0,
+            1.0,
+            -1.0,
+            -1.0
+        )
         painter.drawRoundedRect(flash_rectangle, 8.0, 8.0)
         painter.end()
 
@@ -263,7 +361,6 @@ class BaseControlWidget(Lifecycle.LoomAnimationMixin, QWidget):
 
 # Draggable Value Control
 
-@Dev.track_ram
 class DraggableValueControl(BaseControlWidget):
     valueChanged = pyqtSignal(int)
 
@@ -300,7 +397,7 @@ class DraggableValueControl(BaseControlWidget):
         self.update_value_label()
         self.setStyleSheet(Styles.Controls.ValueControl)
 
-    # Audio & Haptic Feedback
+    # Audio and Haptic Feedback
 
     def play_tick_sound(self) -> None:
         current_timestamp_seconds = monotonic()
@@ -356,7 +453,7 @@ class DraggableValueControl(BaseControlWidget):
             return
 
         self.dragging                       = True
-        self.drag_start_horizontal_position = event.pos().x()
+        self.drag_start_horizontal_position = int(event.position().x())
         self.drag_start_value               = self.current_value
         self.last_sound_timestamp_seconds   = 0.0
 
@@ -369,8 +466,8 @@ class DraggableValueControl(BaseControlWidget):
 
         effective_step      = self.resolve_effective_step()
         pixels_per_step     = 10
-        horizontal_delta_px = event.pos().x() - self.drag_start_horizontal_position
-        steps               = horizontal_delta_px // pixels_per_step
+        horizontal_delta_px = int(event.position().x()) - self.drag_start_horizontal_position
+        steps               = int(horizontal_delta_px / pixels_per_step)
 
         calculated_value    = self.drag_start_value + steps * effective_step
         rounded_value       = int(round(calculated_value / effective_step)) * effective_step
@@ -423,13 +520,19 @@ class DraggableValueControl(BaseControlWidget):
 
     # State Management
 
+    def set_value(self, value: int) -> None:
+        self.current_value = max(self.minimum_value, min(self.maximum_value, int(value)))
+        self.update_value_label()
+
+    def value(self) -> int:
+        return self.current_value
+
     def reset(self) -> None:
         self.current_value = self.initial_value
         self.update_value_label()
 
 # Rolling Text Label
 
-@Dev.track_ram
 class RollingTextLabel(Lifecycle.LoomAnimationMixin, QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -501,7 +604,12 @@ class RollingTextLabel(Lifecycle.LoomAnimationMixin, QWidget):
         text_color         = QColor(Styles.Colors.FontColor)
         vertical_offset_px = 0.0
 
-        draw_rectangle     = QRectF(0.0, vertical_offset_px, widget_width_px, widget_height_px)
+        draw_rectangle     = QRectF(
+            0.0,
+            vertical_offset_px,
+            widget_width_px,
+            widget_height_px
+        )
 
         if offset_ratio <= 0.0 or offset_ratio >= 1.0:
             painter.setPen(text_color)
@@ -510,6 +618,7 @@ class RollingTextLabel(Lifecycle.LoomAnimationMixin, QWidget):
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                 self.current_text
             )
+
             painter.end()
 
             return
@@ -522,7 +631,12 @@ class RollingTextLabel(Lifecycle.LoomAnimationMixin, QWidget):
 
         painter.setPen(previous_color)
         painter.drawText(
-            QRectF(0.0, previous_vertical_position_px + vertical_offset_px, widget_width_px, widget_height_px),
+            QRectF(
+                0.0,
+                previous_vertical_position_px + vertical_offset_px,
+                widget_width_px,
+                widget_height_px
+            ),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             self.previous_text
         )
@@ -535,7 +649,12 @@ class RollingTextLabel(Lifecycle.LoomAnimationMixin, QWidget):
 
         painter.setPen(current_color)
         painter.drawText(
-            QRectF(0.0, current_vertical_position_px + vertical_offset_px, widget_width_px, widget_height_px),
+            QRectF(
+                0.0,
+                current_vertical_position_px + vertical_offset_px,
+                widget_width_px,
+                widget_height_px
+            ),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             self.current_text
         )
@@ -544,7 +663,6 @@ class RollingTextLabel(Lifecycle.LoomAnimationMixin, QWidget):
 
 # Cycle Button
 
-@Dev.track_ram
 class CycleButton(BaseControlWidget):
     state_changed = pyqtSignal(str, object)
 
@@ -580,7 +698,10 @@ class CycleButton(BaseControlWidget):
         font_metrics = QFontMetrics(Utils.NDot(10))
 
         maximum_text_width_px = max(
-            (font_metrics.horizontalAdvance(display_text) for display_text, _ in self.states),
+            (
+                font_metrics.horizontalAdvance(display_text)
+                for display_text, _ in self.states
+            ),
             default = 40
         )
 
@@ -596,7 +717,6 @@ class CycleButton(BaseControlWidget):
         icon_width_px         = 20 if self.icon else 0
         margins_width_px      = 14
         spacing_width_px      = 6
-
         optimal_width_px      = max(margins_width_px + text_column_width_px + spacing_width_px + icon_width_px, 96)
 
         self.setFixedWidth(optimal_width_px)
@@ -640,6 +760,17 @@ class CycleButton(BaseControlWidget):
 
         if emit:
             self.state_changed.emit(display_text, value)
+
+    def set_current_index(self, index: int, animated: bool = False) -> None:
+        if 0 <= index < len(self.states):
+            self.current_state_index = index
+            self.show_state(emit = False, animated = animated)
+
+    def set_current_value(self, target_value: object, animated: bool = False) -> None:
+        for index, (_, val) in enumerate(self.states):
+            if val == target_value:
+                self.set_current_index(index, animated = animated)
+                break
 
     def reset(self) -> None:
         self.current_state_index = 0

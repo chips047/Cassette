@@ -6,7 +6,13 @@ from System.Devices.Base import (
 )
 
 ROW_COUNTS = [
-    5, 9, 11, 11, 13, 13, 13, 13, 13, 11, 11, 9, 5
+    5,
+    9,
+    11, 11,
+    13, 13, 13, 13, 13,
+    11, 11,
+    9,
+    5
 ]
 
 PHONE4APRO = DeviceConfig(

@@ -74,7 +74,7 @@ class WaveformController(QObject):
     def set_total_content_width(self, width: float) -> None:
         self.total_content_width = max(0.0, float(width))
 
-    # Visibility & Culling
+    # Visibility and Culling
 
     def set_visible_range(
             self,
@@ -108,7 +108,7 @@ class WaveformController(QObject):
 
     def request_tile(
             self,
-            tile_index:          int,
+            tile_index:        int,
             scale_anim_active: bool = False
         ) -> None:
 
@@ -123,7 +123,12 @@ class WaveformController(QObject):
         screen             = QGuiApplication.primaryScreen()
         device_pixel_ratio = screen.devicePixelRatio() if screen else 1.0
         generation         = self.tile_generation_id
-        worker             = Workers.TileWorker(self, tile_index, generation, device_pixel_ratio)
+        worker             = Workers.TileWorker(
+            self,
+            tile_index,
+            generation,
+            device_pixel_ratio
+        )
 
         worker.signals.tile_ready.connect(
             lambda index, image, gen = generation:
@@ -270,9 +275,24 @@ class WaveformController(QObject):
         path.addPolygon(QPolygonF(polygon_points))
         path.closeSubpath()
 
-        waveform_pen   = QPen(QColor(255, 255, 255, 90), 2.5)
-        waveform_brush = QBrush(QColor(255, 255, 255, 90))
-        waveform_pen2  = QPen(QColor(255, 255, 255, 160), 0.7)
+        waveform_pen   = QPen(QColor(
+            255,
+            255,
+            255,
+            90
+        ), 2.5)
+        waveform_brush = QBrush(QColor(
+            255,
+            255,
+            255,
+            90
+        ))
+        waveform_pen2  = QPen(QColor(
+            255,
+            255,
+            255,
+            160
+        ), 0.7)
 
         painter.setPen(waveform_pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)

@@ -5,10 +5,11 @@ import math
 import time
 import numpy
 import random
+
 from collections import deque
 from dataclasses import dataclass
 
-from OpenGL import GL
+from OpenGL    import GL
 from OpenGL.GL import shaders
 
 from PyQt6.QtGui import (
@@ -17,34 +18,33 @@ from PyQt6.QtGui import (
     QBrush,
     QColor,
     QImage,
-    QImageReader,
     QCursor,
     QPainter,
+    QKeyEvent,
     QShowEvent,
     QHideEvent,
-    QKeyEvent,
-    QMouseEvent
+    QMouseEvent,
+    QImageReader
 )
 
 from PyQt6.QtCore import (
     Qt,
-    QPoint,
     QSize,
     QTimer,
+    QPoint,
     QElapsedTimer
 )
 
-from PyQt6.QtWidgets import (
-    QWidget
-)
-
+from PyQt6.QtWidgets       import QWidget
 from PyQt6.QtOpenGLWidgets import QOpenGLWidget
 
 from System.Common import Constants
+
 from System.Services import (
     Player,
     RealTimeVisualizer
 )
+
 from System.Interface.Animation import (
     Lifecycle,
     LoomEngine
@@ -58,7 +58,7 @@ from . import (
     WorldBuilder
 )
 
-from .GLMesh import GLMesh
+from .GLMesh       import GLMesh
 from .WallRenderer import WallRenderer
 from .ItemRenderer import ItemRenderer
 from .LampRenderer import LampRenderer
@@ -84,141 +84,145 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
         self.setProperty("disable_custom_cursor", True)
 
-        self.cell_scale_units:         float = Constants.CELL_SCALE_UNITS
-        self.maze_dimension:           int   = Constants.MAZE_DIMENSION
-        self.wall_height_units:        float = Constants.WALL_HEIGHT_UNITS
-        self.intro_timer_seconds:      float = 2.5
-        self.intro_active:             bool  = True
-        self.simulation_terminated:    bool  = False
+        self.cell_scale_units                    = Constants.CELL_SCALE_UNITS
+        self.maze_dimension                      = Constants.MAZE_DIMENSION
+        self.wall_height_units                   = Constants.WALL_HEIGHT_UNITS
+        self.intro_timer_seconds                 = 2.5
+        self.intro_active                        = True
+        self.simulation_terminated               = False
 
-        self.camera_position:          numpy.ndarray = numpy.array([5.0, 1.4, 5.0], dtype = numpy.float32)
-        self.velocity_vector:          numpy.ndarray = numpy.zeros(3, dtype = numpy.float32)
-        self.camera_front:             numpy.ndarray = numpy.array([1.0, 0.0, 0.0], dtype = numpy.float32)
-        self.camera_up:                numpy.ndarray = numpy.array([0.0, 1.0, 0.0], dtype = numpy.float32)
+        self.camera_position                     = numpy.array([5.0, 1.4, 5.0], dtype = numpy.float32)
+        self.velocity_vector                     = numpy.zeros(3, dtype = numpy.float32)
+        self.camera_front                        = numpy.array([1.0, 0.0, 0.0], dtype = numpy.float32)
+        self.camera_up                           = numpy.array([0.0, 1.0, 0.0], dtype = numpy.float32)
 
-        self.flashlight_position:      numpy.ndarray = numpy.array([5.0, 1.4, 5.0], dtype = numpy.float32)
-        self.flashlight_front:         numpy.ndarray = numpy.array([1.0, 0.0, 0.0], dtype = numpy.float32)
-        self.flashlight_bobbing_phase: float         = 0.0
-        self.flashlight_idle_phase:    float         = 0.0
+        self.flashlight_position                 = numpy.array([5.0, 1.4, 5.0], dtype = numpy.float32)
+        self.flashlight_front                    = numpy.array([1.0, 0.0, 0.0], dtype = numpy.float32)
+        self.flashlight_bobbing_phase            = 0.0
+        self.flashlight_idle_phase               = 0.0
 
-        self.yaw_degrees:            float         = 0.0
-        self.pitch_degrees:          float         = -10.0
-        self.target_yaw_degrees:     float         = 0.0
-        self.target_pitch_degrees:   float         = -10.0
-        self.camera_turn_vector:     numpy.ndarray = numpy.zeros(2, dtype = numpy.float32)
-        self.camera_turn_blur:       float         = 0.0
-        self.roll_degrees:           float         = 0.0
-        self.walk_cycle_phase:       float         = 0.0
-        self.camera_bobbing_x:       float         = 0.0
-        self.camera_bobbing_y:       float         = 0.0
-        self.field_of_view_offset:   float         = 0.0
+        self.yaw_degrees                         = 0.0
+        self.pitch_degrees                       = -10.0
+        self.target_yaw_degrees                  = 0.0
+        self.target_pitch_degrees                = -10.0
+        self.camera_turn_vector                  = numpy.zeros(2, dtype = numpy.float32)
+        self.camera_turn_blur                    = 0.0
+        self.roll_degrees                        = 0.0
+        self.walk_cycle_phase                    = 0.0
+        self.camera_bobbing_x                    = 0.0
+        self.camera_bobbing_y                    = 0.0
+        self.field_of_view_offset                = 0.0
 
-        self.first_mouse_movement:   bool          = True
-        self.mouse_cursor_locked:    bool          = True
-        self.pressed_key_codes:      set           = set()
-        self.elapsed_time_seconds:   float         = 0.0
-        self.scary_sound_timer_seconds: float      = random.uniform(*Constants.SCARY_SOUND_DELAY_SECONDS)
+        self.first_mouse_movement                = True
+        self.mouse_cursor_locked                 = True
+        self.pressed_key_codes                   = set()
+        self.elapsed_time_seconds                = 0.0
+        self.scary_sound_timer_seconds           = random.uniform(*Constants.SCARY_SOUND_DELAY_SECONDS)
 
-        random_scenario_name:        str                = random.choice(list(Fates.AVAILABLE_FATE_REGISTRY.keys()))
-        self.run_fate_scenario:      str                = random_scenario_name
-        self.active_scenario:        Fates.FateScenario = Fates.create_fate_scenario(random_scenario_name)
-        self.gravity_tilt:           float              = 0.0
+        random_scenario_name                     = random.choice(list(Fates.AVAILABLE_FATE_REGISTRY.keys()))
+        self.run_fate_scenario                   = random_scenario_name
+        self.active_scenario                     = Fates.create_fate_scenario(random_scenario_name)
+        self.gravity_tilt                        = 0.0
 
-        self.device_picked_up:       bool          = False
-        self.device_world_position:  numpy.ndarray = numpy.zeros(3, dtype = numpy.float32)
-        self.current_waypoint_index: int           = 0
-        self.radar_refresh_timer:    float         = 0.0
-        self.scanner_texture_dirty:  bool          = False
-        self.scanner_qimage:         QImage        = QImage(
+        self.device_picked_up                    = False
+        self.device_world_position               = numpy.zeros(3, dtype = numpy.float32)
+        self.current_waypoint_index              = 0
+        self.radar_refresh_timer                 = 0.0
+        self.scanner_texture_dirty               = False
+        self.scanner_qimage                      = QImage(
             Constants.RADAR_SCANNER_TEXTURE_SIZE,
             Constants.RADAR_SCANNER_TEXTURE_SIZE,
             QImage.Format.Format_RGBA8888
         )
 
-        self.bogus_waypoint_position:      numpy.ndarray = numpy.zeros(2, dtype = numpy.float32)
-        self.radar_chase_count:            int           = 0
-        self.white_noise_proximity_glitch: float         = 0.0
+        self.bogus_waypoint_position             = numpy.zeros(2, dtype = numpy.float32)
+        self.radar_chase_count                   = 0
+        self.white_noise_proximity_glitch        = 0.0
 
-        self.madness_ratio:          float = 0.0
-        self.reality_tear_ratio:     float = 0.0
-        self.finale_sequence_active: bool  = False
-        self.finale_timer_seconds:   float = 0.0
-        self.cut_to_black_factor:    float = 0.0
+        self.madness_ratio                       = 0.0
+        self.reality_tear_ratio                  = 0.0
+        self.finale_sequence_active              = False
+        self.finale_timer_seconds                = 0.0
+        self.cut_to_black_factor                 = 0.0
 
-        self.lobotomy_intensity:     float = 0.0
-        self.heavy_eyelids_factor:   float = 0.0
-        self.white_bloom_factor:     float = 0.0
-        self.cold_desaturation:      float = 0.0
+        self.lobotomy_intensity                  = 0.0
+        self.heavy_eyelids_factor                = 0.0
+        self.white_bloom_factor                  = 0.0
+        self.cold_desaturation                   = 0.0
 
-        self.lamp_hum_sounds:        dict[int, RuntimeLampHum] = {}
+        self.lamp_hum_sounds                     = {}
 
-        self.emergency_red_intensity:    float         = 0.0
-        self.corridor_entrance_position: numpy.ndarray = numpy.zeros(3, dtype = numpy.float32)
-        self.corridor_end_position:      numpy.ndarray = numpy.zeros(3, dtype = numpy.float32)
+        self.emergency_red_intensity             = 0.0
+        self.corridor_entrance_position          = numpy.zeros(3, dtype = numpy.float32)
+        self.corridor_end_position               = numpy.zeros(3, dtype = numpy.float32)
 
-        self.sprite_entity_active:   bool          = False
-        self.sprite_entity_position: numpy.ndarray = numpy.array([0.0, -100.0, 0.0], dtype = numpy.float32)
-        self.chipsa_following_state: bool          = False
-        self.chipsa_follow_timer:    float         = 30.0
-        self.chipsa_path_waypoints:  list          = []
-        self.chipsa_repath_timer:    float         = 0.0
-        self.chipsa_already_spawned: bool          = False
+        self.sprite_entity_active                = False
+        self.sprite_entity_position              = numpy.array([0.0, -100.0, 0.0], dtype = numpy.float32)
+        self.chipsa_following_state              = False
+        self.chipsa_follow_timer                 = 30.0
+        self.chipsa_path_waypoints               = []
+        self.chipsa_repath_timer                 = 0.0
+        self.chipsa_already_spawned              = False
 
-        self.monster_entity_position: numpy.ndarray = numpy.array([0.0, -100.0, 0.0], dtype = numpy.float32)
-        self.monster_entity_active:   bool          = False
-        self.monster_movement_speed:  float         = Constants.MONSTER_MOVE_SPEED
-        self.monster_path_waypoints:  list          = []
-        self.monster_repath_timer:    float         = 0.0
-        self.jumpscare_blood_factor:  float         = 0.0
-        self.heartbeat_timer_seconds: float         = 0.0
+        self.monster_entity_position             = numpy.array([0.0, -100.0, 0.0], dtype = numpy.float32)
+        self.monster_entity_active               = False
+        self.monster_movement_speed              = Constants.MONSTER_MOVE_SPEED
+        self.monster_path_waypoints              = []
+        self.monster_repath_timer                = 0.0
+        self.jumpscare_blood_factor              = 0.0
+        self.heartbeat_timer_seconds             = 0.0
 
-        self.light_flicker_ratio:    float = 1.0
+        self.light_flicker_ratio                 = 1.0
 
-        self.scene_uniform_locations:   dict[str, int] = {}
-        self.monster_uniform_locations: dict[str, int] = {}
-        self.hud_uniform_locations:     dict[str, int] = {}
-        self.vhs_uniform_locations:     dict[str, int] = {}
+        self.scene_uniform_locations             = {}
+        self.monster_uniform_locations           = {}
+        self.hud_uniform_locations               = {}
+        self.vhs_uniform_locations               = {}
 
-        self.wall_renderer:   WallRenderer                 = WallRenderer()
-        self.item_renderer:   ItemRenderer                 = ItemRenderer()
-        self.lamp_renderer:   LampRenderer                 = LampRenderer()
-        self.anomaly_manager: Effects.AnomalyEventManager  = Effects.AnomalyEventManager()
+        self.wall_renderer                       = WallRenderer()
+        self.item_renderer                       = ItemRenderer()
+        self.lamp_renderer                       = LampRenderer()
+        self.anomaly_manager                     = Effects.AnomalyEventManager()
 
-        self.framebuffer_object_id:      int | None = None
-        self.screen_texture_id:          int | None = None
-        self.renderbuffer_depth_id:      int | None = None
-        self.identity_matrix_4:          numpy.ndarray = numpy.identity(4, dtype = numpy.float32)
-        self.projection_matrix_cache_key: tuple[float, float, float, float] | None = None
-        self.projection_matrix_cache:     numpy.ndarray | None = None
-        self.view_matrix_cache_key:       tuple[float, ...] | None = None
-        self.view_matrix_cache:           numpy.ndarray | None = None
+        self.framebuffer_object_id               = None
+        self.screen_texture_id                   = None
+        self.afterimage_texture_id               = None
+        self.afterimage_valid                    = False
+        self.overlay_shader_program              = None
+        self.overlay_uniform_locations           = {}
+        self.renderbuffer_depth_id               = None
+        self.identity_matrix_4                   = numpy.identity(4, dtype = numpy.float32)
+        self.projection_matrix_cache_key         = None
+        self.projection_matrix_cache             = None
+        self.view_matrix_cache_key               = None
+        self.view_matrix_cache                   = None
 
-        self.render_profiler_enabled: bool = os.environ.get("CASSSETTE_EDITOR_PROFILE", "0").lower() in {"1", "true", "yes", "on"}
-        self.render_profile_samples: deque[dict[str, float]] = deque(maxlen = 60)
-        self.render_profile_current: dict[str, float] = {}
-        self.render_profile_frame_index: int = 0
-        self.render_profile_previous_frame_start: float | None = None
-        self.gpu_profile_query_ids: dict[str, list[int]] = {}
-        self.gpu_profile_pending_queries: deque[tuple[str, int]] = deque()
-        self.gpu_profile_active_query: tuple[str, int] | None = None
+        self.render_profiler_enabled             = os.environ.get("CASSSETTE_EDITOR_PROFILE", "0").lower() in {"1", "true", "yes", "on"}
+        self.render_profile_samples              = deque(maxlen = 60)
+        self.render_profile_current              = {}
+        self.render_profile_frame_index          = 0
+        self.render_profile_previous_frame_start = None
+        self.gpu_profile_query_ids               = {}
+        self.gpu_profile_pending_queries         = deque()
+        self.gpu_profile_active_query            = None
 
-        self.decal_atlas_texture_id:      int | None = None
-        self.scanner_display_texture_id:  int | None = None
-        self.paintings_atlas_texture_id:  int | None = None
-        self.chips_texture_id:            int | None = None
-        self.memory_atlas_texture_id:     int | None = None
-        self.television_atlas_texture_id: int | None = None
-        self.procedural_noise_texture_id: int | None = None
-        self.available_paintings_count:   int        = 0
+        self.decal_atlas_texture_id              = None
+        self.scanner_display_texture_id          = None
+        self.paintings_atlas_texture_id          = None
+        self.chips_texture_id                    = None
+        self.memory_atlas_texture_id             = None
+        self.television_atlas_texture_id         = None
+        self.procedural_noise_texture_id         = None
+        self.available_paintings_count           = 0
 
-        self.fullscreen_quad_mesh: GLMesh | None = None
-        self.hud_quad_mesh:        GLMesh | None = None
+        self.fullscreen_quad_mesh                = None
+        self.hud_quad_mesh                       = None
 
-        self.world_grid_array:     numpy.ndarray         = numpy.ones((self.maze_dimension, self.maze_dimension), dtype = int)
-        self.solution_path_points: list[tuple[int, int]] = []
-        self.lamp_world_positions: list[tuple[float, float]] = []
+        self.world_grid_array                    = numpy.ones((self.maze_dimension, self.maze_dimension), dtype = int)
+        self.solution_path_points                = []
+        self.lamp_world_positions                = []
 
-        self.frame_stopwatch: QElapsedTimer = QElapsedTimer()
+        self.frame_stopwatch                     = QElapsedTimer()
         self.frame_stopwatch.start()
 
         self.setup_animation_handles()
@@ -295,7 +299,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                     self.world_grid_array[spawn_x, spawn_z] = 0
                     carve_corridors_recursive(spawn_x, spawn_z)
 
-        open_hall_bounds: list[tuple[int, int, int, int]] = []
+        open_hall_bounds = []
 
         for _ in range(random.randint(4, 6)):
             hall_width  = random.randint(9, 13)
@@ -307,6 +311,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                 origin_x:origin_x + hall_width,
                 origin_z:origin_z + hall_height
             ] = 0
+
             open_hall_bounds.append((origin_x, origin_z, hall_width, hall_height))
 
             for column_x in range(origin_x + 3, origin_x + hall_width - 2, 4):
@@ -321,8 +326,9 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             random.randint(2, min(3, len(open_hall_bounds)))
         )
 
-        start_coordinate = (3, 3)
+        start_coordinate                = (3, 3)
         self.world_grid_array[2:5, 2:5] = 0
+
         self.camera_position = numpy.array([(start_coordinate[0] + 0.5) * scale_unit, 1.4, (start_coordinate[1] + 0.5) * scale_unit], dtype = numpy.float32)
 
         frontier_queue = deque([start_coordinate])
@@ -423,8 +429,8 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         else:
             forward_vector = numpy.array([1.0, 0.0, 0.0], dtype = numpy.float32)
 
-        rear_direction  = -forward_vector
-        right_direction = numpy.array([-forward_vector[2], 0.0, forward_vector[0]], dtype = numpy.float32)
+        rear_direction    = -forward_vector
+        right_direction   = numpy.array([-forward_vector[2], 0.0, forward_vector[0]], dtype = numpy.float32)
 
         resolved_position = None
         angle_offsets     = [0.0, 15.0, -15.0, 30.0, -30.0, 45.0, -45.0, 60.0, -60.0]
@@ -437,10 +443,23 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                 candidate_position  = self.camera_position + candidate_direction * distance
                 candidate_position[1] = 0.0
 
-                if WorldBuilder.check_tile_collision(candidate_position[0], candidate_position[2], 0.42, self.world_grid_array, self.cell_scale_units, self.maze_dimension):
+                if WorldBuilder.check_tile_collision(
+                    candidate_position[0],
+                    candidate_position[2],
+                    0.42,
+                    self.world_grid_array,
+                    self.cell_scale_units,
+                    self.maze_dimension
+                ):
                     continue
 
-                if not WorldBuilder.test_line_of_sight(self.camera_position, candidate_position, self.world_grid_array, self.cell_scale_units, self.maze_dimension):
+                if not WorldBuilder.test_line_of_sight(
+                    self.camera_position,
+                    candidate_position,
+                    self.world_grid_array,
+                    self.cell_scale_units,
+                    self.maze_dimension
+                ):
                     continue
 
                 resolved_position = candidate_position
@@ -456,6 +475,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.sprite_entity_position = numpy.copy(resolved_position)
         self.sprite_entity_active   = True
         self.chipsa_following_state = True
+        
         self.display_message(Constants.EDITOR_UI_TEXTS["sprite_hello"])
 
     def step_entity_navigation(
@@ -473,17 +493,37 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             direction_to_player[1] = 0.0
             distance_to_player     = numpy.linalg.norm(direction_to_player)
 
-            if distance_to_player > 0.05 and WorldBuilder.test_line_of_sight(current_position, self.camera_position, self.world_grid_array, self.cell_scale_units, self.maze_dimension):
+            if distance_to_player > 0.05 and WorldBuilder.test_line_of_sight(
+                current_position,
+                self.camera_position,
+                self.world_grid_array,
+                self.cell_scale_units,
+                self.maze_dimension
+            ):
                 normalized_direction = direction_to_player / distance_to_player
                 step_vector          = normalized_direction * speed * delta_time_seconds
 
                 next_position_x = current_position[0] + step_vector[0]
                 next_position_z = current_position[2] + step_vector[2]
 
-                if not WorldBuilder.check_tile_collision(next_position_x, current_position[2], radius, self.world_grid_array, self.cell_scale_units, self.maze_dimension):
+                if not WorldBuilder.check_tile_collision(
+                    next_position_x,
+                    current_position[2],
+                    radius,
+                    self.world_grid_array,
+                    self.cell_scale_units,
+                    self.maze_dimension
+                ):
                     current_position[0] = next_position_x
 
-                if not WorldBuilder.check_tile_collision(current_position[0], next_position_z, radius, self.world_grid_array, self.cell_scale_units, self.maze_dimension):
+                if not WorldBuilder.check_tile_collision(
+                    current_position[0],
+                    next_position_z,
+                    radius,
+                    self.world_grid_array,
+                    self.cell_scale_units,
+                    self.maze_dimension
+                ):
                     current_position[2] = next_position_z
 
                 return current_position
@@ -504,8 +544,8 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             else:
                 break
 
-        target_node  = path_waypoints[0]
-        target_world = numpy.array([(target_node[0] + 0.5) * scale_unit, current_position[1], (target_node[1] + 0.5) * scale_unit], dtype = numpy.float32)
+        target_node          = path_waypoints[0]
+        target_world         = numpy.array([(target_node[0] + 0.5) * scale_unit, current_position[1], (target_node[1] + 0.5) * scale_unit], dtype = numpy.float32)
 
         offset_difference    = target_world - current_position
         offset_difference[1] = 0.0
@@ -515,18 +555,39 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             movement_direction = offset_difference / distance
             step_vector        = movement_direction * speed * delta_time_seconds
 
-            next_position_x = current_position[0] + step_vector[0]
-            next_position_z = current_position[2] + step_vector[2]
+            next_position_x    = current_position[0] + step_vector[0]
+            next_position_z    = current_position[2] + step_vector[2]
 
-            if not WorldBuilder.check_tile_collision(next_position_x, next_position_z, radius, self.world_grid_array, self.cell_scale_units, self.maze_dimension):
+            if not WorldBuilder.check_tile_collision(
+                next_position_x,
+                next_position_z,
+                radius,
+                self.world_grid_array,
+                self.cell_scale_units,
+                self.maze_dimension
+            ):
                 current_position[0] = next_position_x
                 current_position[2] = next_position_z
 
             else:
-                if not WorldBuilder.check_tile_collision(next_position_x, current_position[2], radius, self.world_grid_array, self.cell_scale_units, self.maze_dimension):
+                if not WorldBuilder.check_tile_collision(
+                    next_position_x,
+                    current_position[2],
+                    radius,
+                    self.world_grid_array,
+                    self.cell_scale_units,
+                    self.maze_dimension
+                ):
                     current_position[0] = next_position_x
 
-                if not WorldBuilder.check_tile_collision(current_position[0], next_position_z, radius, self.world_grid_array, self.cell_scale_units, self.maze_dimension):
+                if not WorldBuilder.check_tile_collision(
+                    current_position[0],
+                    next_position_z,
+                    radius,
+                    self.world_grid_array,
+                    self.cell_scale_units,
+                    self.maze_dimension
+                ):
                     current_position[2] = next_position_z
 
         return current_position
@@ -554,51 +615,122 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
             painter.setBrush(QBrush(QColor(*Constants.TV_CHANNEL_BACKGROUND_COLOR)))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawRect(0, 0, tile_dimension, tile_dimension)
+            painter.drawRect(
+                0,
+                0,
+                tile_dimension,
+                tile_dimension
+            )
 
             if channel_index in Constants.TV_FACE_CHANNELS:
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QBrush(QColor(210, 215, 205, 230)))
-                painter.drawEllipse(78, 45, 100, 140)
+                painter.setBrush(QBrush(QColor(
+                    210,
+                    215,
+                    205,
+                    230
+                )))
+                painter.drawEllipse(
+                    78,
+                    45,
+                    100,
+                    140
+                )
 
                 painter.setBrush(QBrush(QColor(0, 0, 0)))
-                painter.drawEllipse(95, 85, 26, 36)
-                painter.drawEllipse(135, 85, 26, 36)
+                painter.drawEllipse(
+                    95,
+                    85,
+                    26,
+                    36
+                )
+                painter.drawEllipse(
+                    135,
+                    85,
+                    26,
+                    36
+                )
 
                 painter.setPen(QPen(QColor(0, 0, 0), 4))
-                painter.drawArc(100, 135, 56, 35, 0, -180 * 16)
+                painter.drawArc(
+                    100,
+                    135,
+                    56,
+                    35,
+                    0,
+                    -180 * 16
+                )
 
             elif channel_index in Constants.TV_EYE_CHANNELS:
                 painter.setPen(QPen(QColor(180, 25, 25), 3))
                 painter.setBrush(QBrush(QColor(20, 0, 0)))
-                painter.drawEllipse(48, 68, 160, 100)
+                painter.drawEllipse(
+                    48,
+                    68,
+                    160,
+                    100
+                )
 
                 painter.setBrush(QBrush(QColor(215, 220, 210)))
-                painter.drawEllipse(98, 88, 60, 60)
+                painter.drawEllipse(
+                    98,
+                    88,
+                    60,
+                    60
+                )
 
                 painter.setBrush(QBrush(QColor(0, 0, 0)))
-                painter.drawEllipse(116, 106, 24, 24)
+                painter.drawEllipse(
+                    116,
+                    106,
+                    24,
+                    24
+                )
 
             elif channel_index in Constants.TV_COLOR_BAR_CHANNELS:
                 bar_width = tile_dimension // len(Constants.TV_COLOR_BARS)
 
                 for bar_index, bar_color in enumerate(Constants.TV_COLOR_BARS):
                     painter.setBrush(QBrush(QColor(*bar_color)))
-                    painter.drawRect(bar_index * bar_width, 0, bar_width, 140)
+                    painter.drawRect(
+                        bar_index * bar_width,
+                        0,
+                        bar_width,
+                        140
+                    )
 
             subtitle_text = subtitle_template.format(user_name = Constants.USER_NAME)
 
             painter.setBrush(QBrush(QColor(*Constants.TV_HEADER_BACKGROUND_COLOR)))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawRect(8, 12, tile_dimension - 16, 24)
+            painter.drawRect(
+                8,
+                12,
+                tile_dimension - 16,
+                24
+            )
 
             painter.setFont(QFont("Impact", 11))
             painter.setPen(QColor(255, 255, 255))
-            painter.drawText(10, 14, tile_dimension - 20, 20, int(Qt.AlignmentFlag.AlignCenter), title_text)
+            painter.drawText(
+                10,
+                14,
+                tile_dimension - 20,
+                20,
+                int(Qt.AlignmentFlag.AlignCenter),
+                title_text
+            )
 
             painter.setFont(QFont("Monospace", 9, QFont.Weight.Bold))
             painter.setPen(QColor(220, 225, 215))
-            painter.drawText(12, 175, tile_dimension - 24, 75, int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap), subtitle_text)
+            painter.drawText(
+                12,
+                175,
+                tile_dimension - 24,
+                75,
+                int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap),
+                subtitle_text
+            )
 
             painter.restore()
 
@@ -609,7 +741,17 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
         texture_id = GL.glGenTextures(1)
         GL.glBindTexture(GL.GL_TEXTURE_2D, texture_id)
-        GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA, atlas_dimension, atlas_dimension, 0, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, bytes(raw_bits))
+        GL.glTexImage2D(
+            GL.GL_TEXTURE_2D,
+            0,
+            GL.GL_RGBA,
+            atlas_dimension,
+            atlas_dimension,
+            0,
+            GL.GL_RGBA,
+            GL.GL_UNSIGNED_BYTE,
+            bytes(raw_bits)
+        )
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
 
@@ -620,15 +762,20 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         tile_dimension  = 512
 
         atlas_image = QImage(atlas_dimension, atlas_dimension, QImage.Format.Format_RGBA8888)
-        atlas_image.fill(QColor(0, 0, 0, 0))
+        atlas_image.fill(QColor(
+            0,
+            0,
+            0,
+            0
+        ))
 
         painter = QPainter(atlas_image)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
         source_images_directory = "System/Assets/Image"
-        supported_extensions = (".png", ".jpg", ".jpeg", ".webp")
-        source_image_paths = []
+        supported_extensions    = (".png", ".jpg", ".jpeg", ".webp")
+        source_image_paths      = []
 
         if os.path.exists(source_images_directory):
             for filename in sorted(os.listdir(source_images_directory)):
@@ -647,10 +794,12 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
             if source_size.width() > maximum_source_dimension or source_size.height() > maximum_source_dimension:
                 scale_factor = maximum_source_dimension / max(source_size.width(), source_size.height())
-                image_reader.setScaledSize(QSize(
-                    max(1, round(source_size.width() * scale_factor)),
-                    max(1, round(source_size.height() * scale_factor))
-                ))
+                image_reader.setScaledSize(
+                    QSize(
+                        max(1, round(source_size.width()  * scale_factor)),
+                        max(1, round(source_size.height() * scale_factor))
+                    )
+                )
 
             source_frame = image_reader.read()
 
@@ -664,33 +813,19 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                 Qt.TransformationMode.SmoothTransformation
             )
 
-            cropped_x = (scaled_frame.width() - tile_dimension) // 2
-            cropped_y = (scaled_frame.height() - tile_dimension) // 2
-            cropped_frame = scaled_frame.copy(cropped_x, cropped_y, tile_dimension, tile_dimension)
+            cropped_x     = (scaled_frame.width()  - tile_dimension) // 2
+            cropped_y     = (scaled_frame.height() - tile_dimension) // 2
+            cropped_frame = scaled_frame.copy(
+                cropped_x,
+                cropped_y,
+                tile_dimension,
+                tile_dimension
+            )
 
             index = self.available_paintings_count
+            
             painter.drawImage((index % 4) * tile_dimension, (index // 4) * tile_dimension, cropped_frame)
             self.available_paintings_count += 1
-
-        if self.available_paintings_count == 0:
-            for fallback_index in range(16):
-                placeholder_image = QImage(tile_dimension, tile_dimension, QImage.Format.Format_ARGB32)
-                placeholder_image.fill(QColor(35, 26, 20))
-                placeholder_painter = QPainter(placeholder_image)
-                placeholder_painter.setPen(QColor(180, 140, 80))
-                placeholder_painter.setFont(QFont("Times New Roman", 22, QFont.Weight.Bold))
-                placeholder_painter.drawText(
-                    20,
-                    180,
-                    tile_dimension - 40,
-                    80,
-                    int(Qt.AlignmentFlag.AlignCenter),
-                    Constants.EDITOR_UI_TEXTS["archive_placeholder"].format(index = fallback_index + 1)
-                )
-                placeholder_painter.end()
-                painter.drawImage((fallback_index % 4) * tile_dimension, (fallback_index // 4) * tile_dimension, placeholder_image)
-
-            self.available_paintings_count = 16
 
         painter.end()
 
@@ -698,8 +833,19 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         raw_bits.setsize(atlas_image.sizeInBytes())
 
         texture_id = GL.glGenTextures(1)
+        
         GL.glBindTexture(GL.GL_TEXTURE_2D, texture_id)
-        GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA, atlas_dimension, atlas_dimension, 0, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, bytes(raw_bits))
+        GL.glTexImage2D(
+            GL.GL_TEXTURE_2D,
+            0,
+            GL.GL_RGBA,
+            atlas_dimension,
+            atlas_dimension,
+            0,
+            GL.GL_RGBA,
+            GL.GL_UNSIGNED_BYTE,
+            bytes(raw_bits)
+        )
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
 
@@ -710,17 +856,42 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         tile_dimension  = 256
 
         atlas_image = QImage(atlas_dimension, atlas_dimension, QImage.Format.Format_RGBA8888)
-        atlas_image.fill(QColor(0, 0, 0, 0))
+        atlas_image.fill(QColor(
+            0,
+            0,
+            0,
+            0
+        ))
 
         painter = QPainter(atlas_image)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         extracted_code_lines = Constants.FALLBACK_SOURCE_CODE_LINES
         color_palette        = [
-            QColor(196, 178, 130, 230),
-            QColor(156, 163, 125, 220),
-            QColor(184, 144, 99, 225),
-            QColor(168, 130, 110, 215)
+            QColor(
+                196,
+                178,
+                130,
+                230
+            ),
+            QColor(
+                156,
+                163,
+                125,
+                220
+            ),
+            QColor(
+                184,
+                144,
+                99,
+                225
+            ),
+            QColor(
+                168,
+                130,
+                110,
+                215
+            )
         ]
 
         for index in range(16):
@@ -749,7 +920,17 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
         texture_id = GL.glGenTextures(1)
         GL.glBindTexture(GL.GL_TEXTURE_2D, texture_id)
-        GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA, atlas_dimension, atlas_dimension, 0, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, bytes(raw_bits))
+        GL.glTexImage2D(
+            GL.GL_TEXTURE_2D,
+            0,
+            GL.GL_RGBA,
+            atlas_dimension,
+            atlas_dimension,
+            0,
+            GL.GL_RGBA,
+            GL.GL_UNSIGNED_BYTE,
+            bytes(raw_bits)
+        )
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
 
@@ -760,7 +941,12 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         tile_dimension  = 256
 
         atlas_image = QImage(atlas_dimension, atlas_dimension, QImage.Format.Format_RGBA8888)
-        atlas_image.fill(QColor(0, 0, 0, 0))
+        atlas_image.fill(QColor(
+            0,
+            0,
+            0,
+            0
+        ))
 
         painter = QPainter(atlas_image)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -778,8 +964,20 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             painter.save()
             painter.translate(origin_x + 128, origin_y + 128)
             painter.rotate(random.uniform(-4.0, 4.0))
-            painter.setPen(QPen(QColor(185, 10, 10, 250), 7))
-            painter.drawText(-120, -60, 240, 120, int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap), text)
+            painter.setPen(QPen(QColor(
+                185,
+                10,
+                10,
+                250
+            ), 7))
+            painter.drawText(
+                -120,
+                -60,
+                240,
+                120,
+                int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap),
+                text
+            )
             painter.restore()
 
         painter.end()
@@ -788,8 +986,19 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         raw_bits.setsize(atlas_image.sizeInBytes())
 
         texture_id = GL.glGenTextures(1)
+
         GL.glBindTexture(GL.GL_TEXTURE_2D, texture_id)
-        GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA, atlas_dimension, atlas_dimension, 0, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, bytes(raw_bits))
+        GL.glTexImage2D(
+            GL.GL_TEXTURE_2D,
+            0,
+            GL.GL_RGBA,
+            atlas_dimension,
+            atlas_dimension,
+            0,
+            GL.GL_RGBA,
+            GL.GL_UNSIGNED_BYTE,
+            bytes(raw_bits)
+        )
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
 
@@ -798,6 +1007,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
     def create_procedural_noise_texture(self) -> int:
         texture_size = 2048
         noise_axis   = (numpy.arange(texture_size, dtype = numpy.float32) + 0.5) / texture_size
+        
         coordinate_x, coordinate_y = numpy.meshgrid(noise_axis, noise_axis)
 
         coordinate_offset = (
@@ -810,6 +1020,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         noise_values = numpy.mod(fractional_x * fractional_y, 1.0).astype(numpy.float32)
 
         texture_id = GL.glGenTextures(1)
+        
         GL.glBindTexture(GL.GL_TEXTURE_2D, texture_id)
         GL.glTexImage2D(
             GL.GL_TEXTURE_2D,
@@ -822,6 +1033,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             GL.GL_FLOAT,
             noise_values
         )
+        
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_REPEAT)
@@ -830,9 +1042,14 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         return texture_id
 
     def create_chips_texture(self) -> tuple[int, float]:
-        source_image_path = os.path.join("System", "Assets", "Image", "Chips.png")
-        image_reader = QImageReader(source_image_path)
-        source_image = image_reader.read()
+        source_image_path = os.path.join(
+            "System",
+            "Assets",
+            "Image",
+            "Chips.png"
+        )
+        image_reader      = QImageReader(source_image_path)
+        source_image      = image_reader.read()
 
         if source_image.isNull():
             raise RuntimeError(f"Failed to load sprite image {source_image_path}: {image_reader.errorString()}")
@@ -843,7 +1060,9 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         raw_bits.setsize(source_image.sizeInBytes())
 
         texture_id = GL.glGenTextures(1)
+        
         GL.glBindTexture(GL.GL_TEXTURE_2D, texture_id)
+        
         GL.glTexImage2D(
             GL.GL_TEXTURE_2D,
             0,
@@ -855,6 +1074,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             GL.GL_UNSIGNED_BYTE,
             bytes(raw_bits)
         )
+        
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
@@ -873,21 +1093,25 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                 for phase_name in ("gpu_scene", "gpu_postprocess")
             }
 
-        scene_vertex_shader       = shaders.compileShader(Constants.SCENE_VERTEX_SHADER_SOURCE, GL.GL_VERTEX_SHADER)
-        scene_fragment_shader     = shaders.compileShader(Constants.SCENE_FRAGMENT_SHADER_SOURCE, GL.GL_FRAGMENT_SHADER)
-        self.scene_shader_program = shaders.compileProgram(scene_vertex_shader, scene_fragment_shader)
+        scene_vertex_shader         = shaders.compileShader(Constants.SCENE_VERTEX_SHADER_SOURCE, GL.GL_VERTEX_SHADER)
+        scene_fragment_shader       = shaders.compileShader(Constants.SCENE_FRAGMENT_SHADER_SOURCE, GL.GL_FRAGMENT_SHADER)
+        self.scene_shader_program   = shaders.compileProgram(scene_vertex_shader, scene_fragment_shader)
 
-        hud_vertex_shader       = shaders.compileShader(Constants.HUD_VERTEX_SHADER_SOURCE, GL.GL_VERTEX_SHADER)
-        hud_fragment_shader     = shaders.compileShader(Constants.HUD_FRAGMENT_SHADER_SOURCE, GL.GL_FRAGMENT_SHADER)
-        self.hud_shader_program = shaders.compileProgram(hud_vertex_shader, hud_fragment_shader)
+        hud_vertex_shader           = shaders.compileShader(Constants.HUD_VERTEX_SHADER_SOURCE, GL.GL_VERTEX_SHADER)
+        hud_fragment_shader         = shaders.compileShader(Constants.HUD_FRAGMENT_SHADER_SOURCE, GL.GL_FRAGMENT_SHADER)
+        self.hud_shader_program     = shaders.compileProgram(hud_vertex_shader, hud_fragment_shader)
 
-        monster_vertex_shader       = shaders.compileShader(Constants.MONSTER_VERTEX_SHADER_SOURCE, GL.GL_VERTEX_SHADER)
-        monster_fragment_shader     = shaders.compileShader(Constants.MONSTER_FRAGMENT_SHADER_SOURCE, GL.GL_FRAGMENT_SHADER)
+        monster_vertex_shader       = shaders.compileShader(Constants.QQQ_VERTEX_SHADER_SOURCE, GL.GL_VERTEX_SHADER)
+        monster_fragment_shader     = shaders.compileShader(Constants.QQQ_FRAGMENT_SHADER_SOURCE, GL.GL_FRAGMENT_SHADER)
         self.monster_shader_program = shaders.compileProgram(monster_vertex_shader, monster_fragment_shader)
 
-        vhs_vertex_shader       = shaders.compileShader(Constants.QUAD_VERTEX_SHADER_SOURCE, GL.GL_VERTEX_SHADER)
-        vhs_fragment_shader     = shaders.compileShader(Constants.VHS_FRAGMENT_SHADER_SOURCE, GL.GL_FRAGMENT_SHADER)
-        self.vhs_shader_program = shaders.compileProgram(vhs_vertex_shader, vhs_fragment_shader)
+        vhs_vertex_shader           = shaders.compileShader(Constants.QUAD_VERTEX_SHADER_SOURCE, GL.GL_VERTEX_SHADER)
+        vhs_fragment_shader         = shaders.compileShader(Constants.VHS_FRAGMENT_SHADER_SOURCE, GL.GL_FRAGMENT_SHADER)
+        self.vhs_shader_program     = shaders.compileProgram(vhs_vertex_shader, vhs_fragment_shader)
+
+        overlay_vertex_shader       = shaders.compileShader(Constants.OVERLAY_QUAD_VERTEX_SHADER, GL.GL_VERTEX_SHADER)
+        overlay_fragment_shader     = shaders.compileShader(Constants.OVERLAY_QUAD_FRAGMENT_SHADER, GL.GL_FRAGMENT_SHADER)
+        self.overlay_shader_program = shaders.compileProgram(overlay_vertex_shader, overlay_fragment_shader)
 
         program_uniform_pairs = [
             (
@@ -960,28 +1184,57 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             )
         ]
 
+        program_uniform_pairs.append(
+            (
+                self.overlay_shader_program,
+                self.overlay_uniform_locations,
+                ["sourceTexture", "useTexture", "solidColor"]
+            )
+        )
+
         for program, location_dictionary, uniform_names in program_uniform_pairs:
             for uniform_name in uniform_names:
                 location_dictionary[uniform_name] = GL.glGetUniformLocation(program, uniform_name)
 
-        self.television_atlas_texture_id = self.create_broadcast_atlas_texture()
-        self.paintings_atlas_texture_id  = self.create_paintings_atlas_texture()
+        self.television_atlas_texture_id           = self.create_broadcast_atlas_texture()
+        self.paintings_atlas_texture_id            = self.create_paintings_atlas_texture()
         self.chips_texture_id, sprite_aspect_ratio = self.create_chips_texture()
-        self.memory_atlas_texture_id     = self.create_memory_atlas_texture()
-        self.decal_atlas_texture_id      = self.create_decal_atlas_texture()
-        self.procedural_noise_texture_id = self.create_procedural_noise_texture()
+        self.memory_atlas_texture_id               = self.create_memory_atlas_texture()
+        self.decal_atlas_texture_id                = self.create_decal_atlas_texture()
+        self.procedural_noise_texture_id           = self.create_procedural_noise_texture()
 
-        self.wall_renderer.build_monolithic_maze_mesh(self.cell_scale_units, self.maze_dimension, self.wall_height_units, self.world_grid_array)
+        self.wall_renderer.build_monolithic_maze_mesh(
+            self.cell_scale_units,
+            self.maze_dimension,
+            self.wall_height_units,
+            self.world_grid_array
+        )
         self.lamp_renderer.initialize_lamps(self.lamp_world_positions, self.wall_height_units)
         self.item_renderer.build_televisions_mesh(self.cell_scale_units, self.maze_dimension, self.world_grid_array)
         self.item_renderer.build_scanner_mesh(self.device_world_position)
         self.item_renderer.build_sprite_mesh(sprite_aspect_ratio)
         self.item_renderer.build_monster_mesh()
-        self.item_renderer.build_falling_paintings(self.available_paintings_count, self.maze_dimension, self.cell_scale_units, self.world_grid_array, self.camera_position)
+        self.item_renderer.build_falling_paintings(
+            self.available_paintings_count,
+            self.maze_dimension,
+            self.cell_scale_units,
+            self.world_grid_array,
+            self.camera_position
+        )
 
         self.scanner_display_texture_id = GL.glGenTextures(1)
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.scanner_display_texture_id)
-        GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA, 256, 256, 0, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, None)
+        GL.glTexImage2D(
+            GL.GL_TEXTURE_2D,
+            0,
+            GL.GL_RGBA,
+            256,
+            256,
+            0,
+            GL.GL_RGBA,
+            GL.GL_UNSIGNED_BYTE,
+            None
+        )
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
 
@@ -1000,6 +1253,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.hud_quad_mesh = GLMesh(hud_quad_vertices, [(0, 2)])
 
         pixel_ratio = self.devicePixelRatio()
+        
         self.rebuild_framebuffer(int(self.width() * pixel_ratio), int(self.height() * pixel_ratio))
         self.setCursor(Qt.CursorShape.BlankCursor)
 
@@ -1013,6 +1267,9 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         if self.screen_texture_id is not None:
             GL.glDeleteTextures(1, [self.screen_texture_id])
 
+        if self.afterimage_texture_id is not None:
+            GL.glDeleteTextures(1, [self.afterimage_texture_id])
+
         if self.renderbuffer_depth_id is not None:
             GL.glDeleteRenderbuffers(1, [self.renderbuffer_depth_id])
 
@@ -1020,16 +1277,65 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.framebuffer_object_id)
 
         self.screen_texture_id = GL.glGenTextures(1)
+        
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.screen_texture_id)
-        GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGB, pixel_width, pixel_height, 0, GL.GL_RGB, GL.GL_UNSIGNED_BYTE, None)
+        GL.glTexImage2D(
+            GL.GL_TEXTURE_2D,
+            0,
+            GL.GL_RGB,
+            pixel_width,
+            pixel_height,
+            0,
+            GL.GL_RGB,
+            GL.GL_UNSIGNED_BYTE,
+            None
+        )
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
-        GL.glFramebufferTexture2D(GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0, GL.GL_TEXTURE_2D, self.screen_texture_id, 0)
+        GL.glFramebufferTexture2D(
+            GL.GL_FRAMEBUFFER,
+            GL.GL_COLOR_ATTACHMENT0,
+            GL.GL_TEXTURE_2D,
+            self.screen_texture_id,
+            0
+        )
 
         self.renderbuffer_depth_id = GL.glGenRenderbuffers(1)
+        
         GL.glBindRenderbuffer(GL.GL_RENDERBUFFER, self.renderbuffer_depth_id)
-        GL.glRenderbufferStorage(GL.GL_RENDERBUFFER, GL.GL_DEPTH24_STENCIL8, pixel_width, pixel_height)
-        GL.glFramebufferRenderbuffer(GL.GL_FRAMEBUFFER, GL.GL_DEPTH_STENCIL_ATTACHMENT, GL.GL_RENDERBUFFER, self.renderbuffer_depth_id)
+        GL.glRenderbufferStorage(
+            GL.GL_RENDERBUFFER,
+            GL.GL_DEPTH24_STENCIL8,
+            pixel_width,
+            pixel_height
+        )
+        GL.glFramebufferRenderbuffer(
+            GL.GL_FRAMEBUFFER,
+            GL.GL_DEPTH_STENCIL_ATTACHMENT,
+            GL.GL_RENDERBUFFER,
+            self.renderbuffer_depth_id
+        )
+
+        self.afterimage_texture_id = GL.glGenTextures(1)
+        
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self.afterimage_texture_id)
+        GL.glTexImage2D(
+            GL.GL_TEXTURE_2D,
+            0,
+            GL.GL_RGB,
+            pixel_width,
+            pixel_height,
+            0,
+            GL.GL_RGB,
+            GL.GL_UNSIGNED_BYTE,
+            None
+        )
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
+        
+        self.afterimage_valid = False
 
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.defaultFramebufferObject())
 
@@ -1037,8 +1343,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         pixel_ratio = self.devicePixelRatio()
         self.rebuild_framebuffer(int(width * pixel_ratio), int(height * pixel_ratio))
 
-        if hasattr(self.parent(), "reposition_hud_message"):
-            self.parent().reposition_hud_message()
+        self.parent().reposition_hud_message()
 
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
@@ -1064,6 +1369,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         game_window = self.window()
         game_window.raise_()
         game_window.activateWindow()
+
         self.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
 
     def paintGL(self) -> None:
@@ -1072,7 +1378,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             self.render_profile_current = {}
 
             if self.render_profile_previous_frame_start is not None:
-                self._record_render_profile(
+                self.record_render_profile(
                     "frame_interval",
                     (frame_start_time - self.render_profile_previous_frame_start) * 1000.0
                 )
@@ -1087,8 +1393,8 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             return
 
         if self.render_profiler_enabled:
-            self._record_render_profile("frame_gate", (time.perf_counter() - frame_start_time) * 1000.0)
-            self._poll_gpu_profile_queries()
+            self.record_render_profile("frame_gate", (time.perf_counter() - frame_start_time) * 1000.0)
+            self.poll_gpu_profile_queries()
 
         scene_start_time = time.perf_counter() if self.render_profiler_enabled else 0.0
 
@@ -1097,24 +1403,45 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             raw_bits = self.scanner_qimage.constBits()
             raw_bits.setsize(self.scanner_qimage.sizeInBytes())
             GL.glBindTexture(GL.GL_TEXTURE_2D, self.scanner_display_texture_id)
-            GL.glTexSubImage2D(GL.GL_TEXTURE_2D, 0, 0, 0, 256, 256, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, bytes(raw_bits))
+            GL.glTexSubImage2D(
+                GL.GL_TEXTURE_2D,
+                0,
+                0,
+                0,
+                256,
+                256,
+                GL.GL_RGBA,
+                GL.GL_UNSIGNED_BYTE,
+                bytes(raw_bits)
+            )
 
         if self.render_profiler_enabled:
-            self._begin_gpu_profile_query("gpu_scene")
+            self.begin_gpu_profile_query("gpu_scene")
 
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.framebuffer_object_id)
-        GL.glViewport(0, 0, int(pixel_width), int(pixel_height))
+        GL.glViewport(
+            0,
+            0,
+            int(pixel_width),
+            int(pixel_height)
+        )
         GL.glDisable(GL.GL_BLEND)
         GL.glDepthMask(GL.GL_TRUE)
         GL.glEnable(GL.GL_DEPTH_TEST)
-        GL.glClearColor(0.002, 0.002, 0.003, 1.0)
+        GL.glClearColor(
+            0.002,
+            0.002,
+            0.003,
+            1.0
+        )
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
 
         GL.glUseProgram(self.scene_shader_program)
-        matrix_start_time = time.perf_counter() if self.render_profiler_enabled else 0.0
+
+        matrix_start_time       = time.perf_counter() if self.render_profiler_enabled else 0.0
         effective_field_of_view = 70.0 + self.field_of_view_offset + self.anomaly_manager.vertigo_fov_offset
-        aspect_ratio = pixel_width / max(1.0, pixel_height)
-        projection_key = (effective_field_of_view, aspect_ratio, 0.1, 100.0)
+        aspect_ratio            = pixel_width / max(1.0, pixel_height)
+        projection_key          = (effective_field_of_view, aspect_ratio, 0.1, 100.0)
 
         if projection_key != self.projection_matrix_cache_key:
             self.projection_matrix_cache = Geometry.perspective_matrix(*projection_key)
@@ -1123,12 +1450,39 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         projection_matrix = self.projection_matrix_cache
 
         total_roll_angle = self.roll_degrees + self.gravity_tilt + self.camera_bobbing_x * 0.4 + self.anomaly_manager.vertigo_roll_offset
+        
         up_x = math.sin(math.radians(total_roll_angle))
         up_y = math.cos(math.radians(total_roll_angle))
 
-        camera_x = float(self.camera_position[0])
-        camera_y = float(self.camera_position[1] + numpy.float32(self.camera_bobbing_y))
-        camera_z = float(self.camera_position[2])
+        dolly_offset = self.anomaly_manager.dolly_depth_offset
+        camera_x     = float(self.camera_position[0])
+        camera_y     = float(self.camera_position[1] + numpy.float32(self.camera_bobbing_y))
+        camera_z     = float(self.camera_position[2])
+
+        if abs(dolly_offset) > 1e-4:
+            candidate_x = camera_x + float(self.camera_front[0]) * dolly_offset
+            candidate_z = camera_z + float(self.camera_front[2]) * dolly_offset
+
+            if not WorldBuilder.check_tile_collision(
+                candidate_x,
+                camera_z,
+                0.24,
+                self.world_grid_array,
+                self.cell_scale_units,
+                self.maze_dimension
+            ):
+                camera_x = candidate_x
+
+            if not WorldBuilder.check_tile_collision(
+                camera_x,
+                candidate_z,
+                0.24,
+                self.world_grid_array,
+                self.cell_scale_units,
+                self.maze_dimension
+            ):
+                camera_z = candidate_z
+
         view_key = (
             camera_x,
             camera_y,
@@ -1144,54 +1498,76 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         if view_key != self.view_matrix_cache_key:
             view_camera_coordinate = numpy.array([camera_x, camera_y, camera_z], dtype = numpy.float32)
             view_target_coordinate = view_camera_coordinate + self.camera_front
+            
             up_orientation = numpy.array([up_x, up_y, 0.0], dtype = numpy.float32)
-            self.view_matrix_cache = Geometry.look_at(view_camera_coordinate, view_target_coordinate, up_orientation)
+            
+            self.view_matrix_cache     = Geometry.look_at(view_camera_coordinate, view_target_coordinate, up_orientation)
             self.view_matrix_cache_key = view_key
 
         view_matrix = self.view_matrix_cache
 
         if self.render_profiler_enabled:
-            self._record_render_profile("camera_matrices", (time.perf_counter() - matrix_start_time) * 1000.0)
+            self.record_render_profile("camera_matrices", (time.perf_counter() - matrix_start_time) * 1000.0)
 
         effective_light_flicker = 0.0 if self.anomaly_manager.blackout_active else self.light_flicker_ratio
 
         uniform_start_time = time.perf_counter() if self.render_profiler_enabled else 0.0
-        GL.glUniformMatrix4fv(self.scene_uniform_locations["projection"], 1, GL.GL_FALSE, projection_matrix)
-        GL.glUniformMatrix4fv(self.scene_uniform_locations["view"], 1, GL.GL_FALSE, view_matrix)
-        GL.glUniformMatrix4fv(self.scene_uniform_locations["model"], 1, GL.GL_FALSE, self.identity_matrix_4)
+        
+        GL.glUniformMatrix4fv(
+            self.scene_uniform_locations["projection"],
+            1,
+            GL.GL_FALSE,
+            projection_matrix
+        )
+        GL.glUniformMatrix4fv(
+            self.scene_uniform_locations["view"],
+            1,
+            GL.GL_FALSE,
+            view_matrix
+        )
+        GL.glUniformMatrix4fv(
+            self.scene_uniform_locations["model"],
+            1,
+            GL.GL_FALSE,
+            self.identity_matrix_4
+        )
         GL.glUniform3fv(self.scene_uniform_locations["viewPos"], 1, self.camera_position)
         GL.glUniform3fv(self.scene_uniform_locations["flashlightPosition"], 1, self.flashlight_position)
         GL.glUniform3fv(self.scene_uniform_locations["flashlightDirection"], 1, self.flashlight_front)
         GL.glUniform1f(self.scene_uniform_locations["time"], self.elapsed_time_seconds)
         GL.glUniform1f(self.scene_uniform_locations["lightFlicker"], effective_light_flicker)
         GL.glUniform1f(self.scene_uniform_locations["madness"], self.madness_ratio)
+        
         effective_reality_tear = max(self.reality_tear_ratio, self.anomaly_manager.reality_tear_intensity)
-        effective_lobotomy = max(self.lobotomy_intensity, self.anomaly_manager.lobotomy_intensity)
+        effective_lobotomy     = max(self.lobotomy_intensity, self.anomaly_manager.lobotomy_intensity)
+        
         GL.glUniform1f(self.scene_uniform_locations["realityTear"], effective_reality_tear)
         GL.glUniform1f(self.scene_uniform_locations["emergencyRed"], self.emergency_red_intensity)
         GL.glUniform1f(self.scene_uniform_locations["lobotomyIntensity"], effective_lobotomy)
 
         if self.render_profiler_enabled:
-            self._record_render_profile("scene_uniforms", (time.perf_counter() - uniform_start_time) * 1000.0)
+            self.record_render_profile("scene_uniforms", (time.perf_counter() - uniform_start_time) * 1000.0)
 
         lamp_selection_start_time = time.perf_counter() if self.render_profiler_enabled else 0.0
         lamp_positions, lamp_colors, active_count = self.lamp_renderer.get_active_lamp_lighting_data(self.camera_position, 8)
 
         if self.render_profiler_enabled:
-            self._record_render_profile("lamp_selection", (time.perf_counter() - lamp_selection_start_time) * 1000.0)
+            self.record_render_profile("lamp_selection", (time.perf_counter() - lamp_selection_start_time) * 1000.0)
 
         if self.anomaly_manager.blackout_active:
             active_count = 0
 
         lamp_uniform_start_time = time.perf_counter() if self.render_profiler_enabled else 0.0
+        
         GL.glUniform1i(self.scene_uniform_locations["activeLampCount"], active_count)
         GL.glUniform3fv(self.scene_uniform_locations["lampPositions"], 8, lamp_positions.ravel())
         GL.glUniform3fv(self.scene_uniform_locations["lampColors"], 8, lamp_colors.ravel())
 
         if self.render_profiler_enabled:
-            self._record_render_profile("lamp_uniforms", (time.perf_counter() - lamp_uniform_start_time) * 1000.0)
+            self.record_render_profile("lamp_uniforms", (time.perf_counter() - lamp_uniform_start_time) * 1000.0)
 
         texture_bind_start_time = time.perf_counter() if self.render_profiler_enabled else 0.0
+        
         GL.glActiveTexture(GL.GL_TEXTURE1)
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.decal_atlas_texture_id)
         GL.glUniform1i(self.scene_uniform_locations["decalAtlas"], 1)
@@ -1218,10 +1594,10 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         GL.glActiveTexture(GL.GL_TEXTURE0)
 
         if self.render_profiler_enabled:
-            self._record_render_profile("scene_textures", (time.perf_counter() - texture_bind_start_time) * 1000.0)
+            self.record_render_profile("scene_textures", (time.perf_counter() - texture_bind_start_time) * 1000.0)
 
         if self.render_profiler_enabled:
-            self._record_render_profile("scene_setup", (time.perf_counter() - scene_start_time) * 1000.0)
+            self.record_render_profile("scene_setup", (time.perf_counter() - scene_start_time) * 1000.0)
 
         scene_draw_start_time = time.perf_counter() if self.render_profiler_enabled else 0.0
 
@@ -1232,46 +1608,61 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         GL.glDisable(GL.GL_CULL_FACE)
 
         if self.render_profiler_enabled:
-            self._record_render_profile("draw_walls", (time.perf_counter() - draw_start_time) * 1000.0)
+            self.record_render_profile("draw_walls", (time.perf_counter() - draw_start_time) * 1000.0)
 
         draw_start_time = time.perf_counter() if self.render_profiler_enabled else 0.0
         self.lamp_renderer.render_fixtures()
+        
         if self.render_profiler_enabled:
-            self._record_render_profile("draw_lamp_fixtures", (time.perf_counter() - draw_start_time) * 1000.0)
+            self.record_render_profile("draw_lamp_fixtures", (time.perf_counter() - draw_start_time) * 1000.0)
 
         draw_start_time = time.perf_counter() if self.render_profiler_enabled else 0.0
         self.lamp_renderer.render_tubes()
+        
         if self.render_profiler_enabled:
-            self._record_render_profile("draw_lamp_tubes", (time.perf_counter() - draw_start_time) * 1000.0)
+            self.record_render_profile("draw_lamp_tubes", (time.perf_counter() - draw_start_time) * 1000.0)
 
         draw_start_time = time.perf_counter() if self.render_profiler_enabled else 0.0
         self.lamp_renderer.render_sparks()
+        
         if self.render_profiler_enabled:
-            self._record_render_profile("draw_lamp_sparks", (time.perf_counter() - draw_start_time) * 1000.0)
+            self.record_render_profile("draw_lamp_sparks", (time.perf_counter() - draw_start_time) * 1000.0)
 
         draw_start_time = time.perf_counter() if self.render_profiler_enabled else 0.0
         self.item_renderer.render_televisions()
+        
         if self.render_profiler_enabled:
-            self._record_render_profile("draw_static_items", (time.perf_counter() - draw_start_time) * 1000.0)
+            self.record_render_profile("draw_static_items", (time.perf_counter() - draw_start_time) * 1000.0)
 
         draw_start_time = time.perf_counter() if self.render_profiler_enabled else 0.0
         self.item_renderer.render_paintings(self.scene_uniform_locations["model"])
+        
         if self.render_profiler_enabled:
-            self._record_render_profile("draw_paintings", (time.perf_counter() - draw_start_time) * 1000.0)
+            self.record_render_profile("draw_paintings", (time.perf_counter() - draw_start_time) * 1000.0)
 
         if self.render_profiler_enabled:
-            self._record_render_profile("scene_draw", (time.perf_counter() - scene_draw_start_time) * 1000.0)
+            self.record_render_profile("scene_draw", (time.perf_counter() - scene_draw_start_time) * 1000.0)
 
         entity_hud_start_time = time.perf_counter() if self.render_profiler_enabled else 0.0
 
-        GL.glUniformMatrix4fv(self.scene_uniform_locations["model"], 1, GL.GL_FALSE, self.identity_matrix_4)
+        GL.glUniformMatrix4fv(
+            self.scene_uniform_locations["model"],
+            1,
+            GL.GL_FALSE,
+            self.identity_matrix_4
+        )
 
         if not self.device_picked_up:
             self.item_renderer.render_scanner()
 
         if self.sprite_entity_active:
             self.item_renderer.render_sprite(self.scene_uniform_locations["model"], self.sprite_entity_position, self.camera_position)
-            GL.glUniformMatrix4fv(self.scene_uniform_locations["model"], 1, GL.GL_FALSE, self.identity_matrix_4)
+            GL.glUniformMatrix4fv(
+                self.scene_uniform_locations["model"],
+                1,
+                GL.GL_FALSE,
+                self.identity_matrix_4
+            )
 
         if self.monster_entity_active:
             self.item_renderer.render_monster(
@@ -1303,7 +1694,13 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             rect_x_ndc = 1.0 - margin_x_ndc - width_ndc
             rect_y_ndc = -1.0 + margin_y_ndc
 
-            GL.glUniform4f(self.hud_uniform_locations["uRect"], rect_x_ndc, rect_y_ndc, width_ndc, height_ndc)
+            GL.glUniform4f(
+                self.hud_uniform_locations["uRect"],
+                rect_x_ndc,
+                rect_y_ndc,
+                width_ndc,
+                height_ndc
+            )
 
             GL.glActiveTexture(GL.GL_TEXTURE2)
             GL.glBindTexture(GL.GL_TEXTURE_2D, self.scanner_display_texture_id)
@@ -1314,16 +1711,24 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
             GL.glDisable(GL.GL_BLEND)
 
+        self.apply_afterimage_pass(int(pixel_width), int(pixel_height))
+
         if self.render_profiler_enabled:
-            self._record_render_profile("entities_hud", (time.perf_counter() - entity_hud_start_time) * 1000.0)
-            self._end_gpu_profile_query()
+            self.record_render_profile("entities_hud", (time.perf_counter() - entity_hud_start_time) * 1000.0)
+            self.end_gpu_profile_query()
 
         postprocess_start_time = time.perf_counter() if self.render_profiler_enabled else 0.0
+        
         if self.render_profiler_enabled:
-            self._begin_gpu_profile_query("gpu_postprocess")
+            self.begin_gpu_profile_query("gpu_postprocess")
 
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.defaultFramebufferObject())
-        GL.glViewport(0, 0, int(pixel_width), int(pixel_height))
+        GL.glViewport(
+            0,
+            0,
+            int(pixel_width),
+            int(pixel_height)
+        )
         GL.glDisable(GL.GL_DEPTH_TEST)
         GL.glDisable(GL.GL_BLEND)
 
@@ -1349,41 +1754,131 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         if self.fullscreen_quad_mesh is not None:
             self.fullscreen_quad_mesh.draw()
 
+        self.apply_subliminal_flash_pass()
+
         if self.render_profiler_enabled:
-            self._record_render_profile("postprocess", (time.perf_counter() - postprocess_start_time) * 1000.0)
-            self._end_gpu_profile_query()
-            self._record_render_profile("frame_cpu_total", (time.perf_counter() - frame_start_time) * 1000.0)
+            self.record_render_profile("postprocess", (time.perf_counter() - postprocess_start_time) * 1000.0)
+            self.end_gpu_profile_query()
+            self.record_render_profile("frame_cpu_total", (time.perf_counter() - frame_start_time) * 1000.0)
             self.render_profile_frame_index += 1
             self.render_profile_samples.append(self.render_profile_current)
 
             if self.render_profile_frame_index % 60 == 0:
-                self._emit_render_profile_summary()
+                self.emit_render_profile_summary()
+
+    # Anomaly Overlay Passes
+
+    def apply_afterimage_pass(
+            self,
+            pixel_width:  int,
+            pixel_height: int
+        ) -> None:
+
+        afterimage_blend = max(0.0, min(0.85, float(self.anomaly_manager.afterimage_intensity)))
+
+        if (
+            afterimage_blend <= 0.001     or
+            self.afterimage_texture_id is None or
+            self.overlay_shader_program is None or
+            self.fullscreen_quad_mesh is None
+        ):
+            self.afterimage_valid = False
+            return
+
+        if self.afterimage_valid:
+            GL.glDisable(GL.GL_DEPTH_TEST)
+            GL.glEnable(GL.GL_BLEND)
+            GL.glBlendFuncSeparate(
+                GL.GL_CONSTANT_ALPHA,
+                GL.GL_ONE_MINUS_CONSTANT_ALPHA,
+                GL.GL_ZERO,
+                GL.GL_ONE
+            )
+            GL.glBlendColor(
+                0.0,
+                0.0,
+                0.0,
+                afterimage_blend
+            )
+
+            GL.glUseProgram(self.overlay_shader_program)
+            GL.glActiveTexture(GL.GL_TEXTURE0)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, self.afterimage_texture_id)
+            GL.glUniform1i(self.overlay_uniform_locations["sourceTexture"], 0)
+            GL.glUniform1f(self.overlay_uniform_locations["useTexture"], 1.0)
+            self.fullscreen_quad_mesh.draw()
+
+            GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+            GL.glDisable(GL.GL_BLEND)
+
+        GL.glReadBuffer(GL.GL_COLOR_ATTACHMENT0)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self.afterimage_texture_id)
+        GL.glCopyTexSubImage2D(
+            GL.GL_TEXTURE_2D,
+            0,
+            0,
+            0,
+            0,
+            0,
+            pixel_width,
+            pixel_height
+        )
+        
+        self.afterimage_valid = True
+
+    def apply_subliminal_flash_pass(self) -> None:
+        if not self.anomaly_manager.consume_subliminal_flash():
+            return
+
+        if self.overlay_shader_program is None or self.fullscreen_quad_mesh is None:
+            return
+
+        GL.glEnable(GL.GL_BLEND)
+        GL.glBlendFuncSeparate(
+            GL.GL_ONE_MINUS_DST_COLOR,
+            GL.GL_ZERO,
+            GL.GL_ZERO,
+            GL.GL_ONE
+        )
+
+        GL.glUseProgram(self.overlay_shader_program)
+        GL.glUniform1f(self.overlay_uniform_locations["useTexture"], 0.0)
+        GL.glUniform3f(
+            self.overlay_uniform_locations["solidColor"],
+            0.56,
+            0.56,
+            0.56
+        )
+        
+        self.fullscreen_quad_mesh.draw()
+
+        GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+        GL.glDisable(GL.GL_BLEND)
 
     # Communication Helper
 
     def display_message(self, message_text: str) -> None:
-        if hasattr(self.parent(), "display_onscreen_message"):
-            self.parent().display_onscreen_message(message_text)
+        self.parent().display_onscreen_message(message_text)
 
-    def _record_render_profile(self, phase_name: str, elapsed_ms: float) -> None:
+    def record_render_profile(self, phase_name: str, elapsed_ms: float) -> None:
         if not self.render_profiler_enabled:
             return
 
         self.render_profile_current[phase_name] = float(elapsed_ms)
 
-    def _poll_gpu_profile_queries(self) -> None:
-        completed_queries: list[tuple[str, int]] = []
+    def poll_gpu_profile_queries(self) -> None:
+        completed_queries = []
 
         for phase_name, query_id in self.gpu_profile_pending_queries:
             if GL.glGetQueryObjectiv(query_id, GL.GL_QUERY_RESULT_AVAILABLE):
                 elapsed_nanoseconds = GL.glGetQueryObjectuiv(query_id, GL.GL_QUERY_RESULT)
                 completed_queries.append((phase_name, query_id))
-                self._record_render_profile(phase_name, float(elapsed_nanoseconds) / 1_000_000.0)
+                self.record_render_profile(phase_name, float(elapsed_nanoseconds) / 1_000_000.0)
 
         for completed_query in completed_queries:
             self.gpu_profile_pending_queries.remove(completed_query)
 
-    def _begin_gpu_profile_query(self, phase_name: str) -> None:
+    def begin_gpu_profile_query(self, phase_name: str) -> None:
         if self.gpu_profile_active_query is not None:
             return
 
@@ -1395,18 +1890,21 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
             GL.glBeginQuery(GL.GL_TIME_ELAPSED, query_id)
             self.gpu_profile_active_query = (phase_name, query_id)
+            
             return
 
-    def _end_gpu_profile_query(self) -> None:
+    def end_gpu_profile_query(self) -> None:
         if self.gpu_profile_active_query is None:
             return
 
         phase_name, query_id = self.gpu_profile_active_query
+        
         GL.glEndQuery(GL.GL_TIME_ELAPSED)
+        
         self.gpu_profile_pending_queries.append((phase_name, query_id))
         self.gpu_profile_active_query = None
 
-    def _emit_render_profile_summary(self) -> None:
+    def emit_render_profile_summary(self) -> None:
         if not self.render_profiler_enabled or not self.render_profile_samples:
             return
 
@@ -1416,6 +1914,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         for phase_name in phase_names:
             values = sorted(frame[phase_name] for frame in self.render_profile_samples if phase_name in frame)
             percentile_95 = values[min(len(values) - 1, int((len(values) - 1) * 0.95))]
+            
             lines.append(
                 f"  {phase_name}: avg={sum(values) / len(values):.3f}ms p95={percentile_95:.3f}ms "
                 f"min={values[0]:.3f}ms max={values[-1]:.3f}ms samples={len(values)}"
@@ -1428,7 +1927,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
     def process_game_loop_tick(self) -> None:
         global SCARY_SOUND_PLAYED_IN_SESSION
 
-        delta_time = min(0.04, max(0.001, self.frame_stopwatch.restart() / 1000.0))
+        delta_time                 = min(0.04, max(0.001, self.frame_stopwatch.restart() / 1000.0))
         self.elapsed_time_seconds += delta_time
 
         if self.intro_active:
@@ -1436,11 +1935,10 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
             if self.intro_timer_seconds <= 0.0:
                 self.intro_active = False
-
-                if hasattr(self.parent(), "hide_intro_osd"):
-                    self.parent().hide_intro_osd()
+                self.parent().hide_intro_osd()
 
             self.update()
+
             return
 
         if self.simulation_terminated:
@@ -1452,12 +1950,12 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
             if self.scary_sound_timer_seconds <= 0.0:
                 SCARY_SOUND_PLAYED_IN_SESSION = True
-                scary_sound_name = random.choice(Constants.SCARY_SOUND_NAMES)
+                scary_sound_name = f"Scary{random.randint(1, 2)}"
+                
                 Player.ui_player.play_sound(
-                    f"{Constants.ANOMALY_SOUND_DIRECTORY}/{scary_sound_name}",
-                    pan                    = random.uniform(*Constants.SCARY_SOUND_PAN_RANGE),
-                    loop                   = Constants.SCARY_SOUND_LOOP,
-                    enable_tone_randomizer = Constants.SCARY_SOUND_TONE_RANDOMIZER
+                    name                   = f"{Constants.ANOMALY_SOUND_DIRECTORY}/{scary_sound_name}",
+                    pan                    = random.uniform(-1.0, 1.0),
+                    enable_tone_randomizer = False
                 )
 
         self.anomaly_manager.update(delta_time)
@@ -1468,6 +1966,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
             if self.radar_refresh_timer <= 0.0:
                 self.radar_refresh_timer = 0.055
+                
                 (
                     lamp_glyph_intensity,
                     lamp_flicker_factor,
@@ -1554,6 +2053,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
                 else:
                     target_waypoint    = self.solution_path_points[self.current_waypoint_index]
+                    
                     distance_to_target = math.hypot(
                         self.camera_position[0] - (target_waypoint[0] + 0.5) * scale_unit,
                         self.camera_position[2] - (target_waypoint[1] + 0.5) * scale_unit
@@ -1586,6 +2086,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             math.sin(math.radians(self.pitch_degrees)),
             math.sin(math.radians(self.yaw_degrees)) * math.cos(math.radians(self.pitch_degrees))
         ], dtype = numpy.float32)
+        
         self.camera_front /= numpy.linalg.norm(self.camera_front)
 
         if not self.device_picked_up:
@@ -1645,40 +2146,54 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
         previous_position_x = float(self.camera_position[0])
         previous_position_z = float(self.camera_position[2])
-        radius          = 0.35
-        next_position_x = self.camera_position[0] + movement_step[0]
+        radius              = 0.35
+        next_position_x     = self.camera_position[0] + movement_step[0]
 
-        if not WorldBuilder.check_tile_collision(next_position_x, self.camera_position[2], radius, self.world_grid_array, self.cell_scale_units, self.maze_dimension):
+        if not WorldBuilder.check_tile_collision(
+            next_position_x,
+            self.camera_position[2],
+            radius,
+            self.world_grid_array,
+            self.cell_scale_units,
+            self.maze_dimension
+        ):
             self.camera_position[0] = next_position_x
 
         next_position_z = self.camera_position[2] + movement_step[2]
 
-        if not WorldBuilder.check_tile_collision(self.camera_position[0], next_position_z, radius, self.world_grid_array, self.cell_scale_units, self.maze_dimension):
+        if not WorldBuilder.check_tile_collision(
+            self.camera_position[0],
+            next_position_z,
+            radius,
+            self.world_grid_array,
+            self.cell_scale_units,
+            self.maze_dimension
+        ):
             self.camera_position[2] = next_position_z
 
         actual_movement_distance = math.hypot(
             float(self.camera_position[0]) - previous_position_x,
             float(self.camera_position[2]) - previous_position_z
         )
+
         speed_magnitude = numpy.linalg.norm(self.velocity_vector)
 
         if speed_magnitude > 0.1:
-            previous_step_index = int(self.walk_cycle_phase / math.pi)
-            step_rate           = Constants.SPRINT_CYCLE_RATE if is_sprinting else Constants.WALK_CYCLE_RATE
+            previous_step_index    = int(self.walk_cycle_phase / math.pi)
+            step_rate              = Constants.SPRINT_CYCLE_RATE if is_sprinting else Constants.WALK_CYCLE_RATE
             self.walk_cycle_phase += delta_time * step_rate
-            current_step_index = int(self.walk_cycle_phase / math.pi)
+            current_step_index     = int(self.walk_cycle_phase / math.pi)
             bobbing_intensity      = 0.075 if is_sprinting else 0.038
 
             self.camera_bobbing_y = math.sin(self.walk_cycle_phase) * bobbing_intensity + math.cos(self.walk_cycle_phase * 2.0) * (bobbing_intensity * 0.3)
             self.camera_bobbing_x = math.cos(self.walk_cycle_phase * 0.5) * (bobbing_intensity * 1.2)
 
             if actual_movement_distance > Constants.FOOTSTEP_MOVEMENT_THRESHOLD and current_step_index > previous_step_index:
-                step_sound = random.choice(Constants.FOOTSTEP_SOUND_NAMES)
+                step_sound = f"Step{random.randint(1, 3)}"
+                
                 Player.ui_player.play_sound(
-                    f"{Constants.ANOMALY_SOUND_DIRECTORY}/{step_sound}",
-                    volume                 = Constants.FOOTSTEP_SOUND_VOLUME,
-                    loop                   = Constants.FOOTSTEP_SOUND_LOOP,
-                    enable_tone_randomizer = Constants.FOOTSTEP_SOUND_TONE_RANDOMIZER
+                    name   = f"{Constants.ANOMALY_SOUND_DIRECTORY}/{step_sound}",
+                    volume = Constants.FOOTSTEP_SOUND_VOLUME
                 )
 
         else:
@@ -1707,6 +2222,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             numpy.array([0.0, 0.28, 0.0], dtype = numpy.float32) +
             self.camera_front * 0.14
         )
+
         total_sway_horizontal = right_horizontal * (flashlight_walk_sway_x + flashlight_idle_sway_x)
         total_bob_vertical    = numpy.array([0.0, flashlight_walk_bob_y + flashlight_idle_sway_y, 0.0], dtype = numpy.float32)
 
@@ -1716,6 +2232,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             right_horizontal * (flashlight_walk_sway_x * 0.55 + flashlight_idle_sway_x * 0.75) +
             self.camera_up * (flashlight_walk_bob_y * 0.75 + flashlight_idle_sway_y * 0.75)
         )
+        
         target_flashlight_direction /= numpy.linalg.norm(target_flashlight_direction)
 
         flashlight_position_lag_damping  = 1.0 - math.exp(-delta_time * 15.0)
@@ -1778,10 +2295,12 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             )
             for lamp_index, lamp in enumerate(self.lamp_renderer.lamps_list)
         ]
+
         nearby_lamps = [
             lamp for lamp in sorted(distances)
             if lamp[0] < audible_range and not lamp[4]
         ]
+        
         selected_lamps = {
             lamp_index: (distance, lamp_x, lamp_z, flicker_factor)
             for distance, lamp_index, lamp_x, lamp_z, is_broken, flicker_factor in nearby_lamps[:maximum_active_lamps]
@@ -1799,7 +2318,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                 continue
 
             sound = Player.ui_player.play_sound(
-                ".vault/Anomaly/Hum",
+                name                   = ".vault/Anomaly/Hum",
                 loop                   = True,
                 volume                 = 0.0,
                 pan                    = self.calculate_audio_pan(lamp_x, lamp_z),
@@ -1838,9 +2357,10 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                 state.sound.stop()
                 del self.lamp_hum_sounds[lamp_index]
 
-    def finalize_easter_egg_termination(self, message: str) -> None:
+    def finalize_ee_termination(self, message: str) -> None:
         self.simulation_terminated = True
         self.cut_to_black_factor   = 1.0
+        
         RealTimeVisualizer.rt_visualizer.clear_backrooms_lamp()
 
         for state in self.lamp_hum_sounds.values():
@@ -1900,6 +2420,7 @@ class AuditSimulationWidget(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         if self.first_mouse_movement:
             self.first_mouse_movement = False
             QCursor.setPos(self.mapToGlobal(viewport_center))
+            
             return
 
         cursor_delta = event.position().toPoint() - viewport_center

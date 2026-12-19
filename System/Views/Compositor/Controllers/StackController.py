@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import (
+    Qt,
+    QPointF,
     QObject,
     pyqtSignal
 )
 
-from System.Services            import Player
-from System.Interface.Animation import LoomEngine
+from System.Services  import Player
+from System.Interface import Widgets
 
-# Stack Controller
+from System.Interface.Animation import LoomEngine
 
 class StackController(QObject):
     stack_expanded             = pyqtSignal(object)
@@ -19,26 +21,27 @@ class StackController(QObject):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
 
+        self.conductor            = parent
         self.expanded_stack       = None
         self.expanded_stack_track = None
         self.collapsing_stack     = []
         self.expand_animations    = []
         self.collapse_animations  = []
 
-        self.composition    = None
-        self.glyph_items    = {}
-        self.box_height     = 32.0
-        self.box_spacing    = 3.0
-        self.visible_top    = 0.0
-        self.visible_bottom = 0.0
+        self.composition          = None
+        self.glyph_items          = {}
+        self.box_height           = 32.0
+        self.box_spacing          = 3.0
+        self.visible_top          = 0.0
+        self.visible_bottom       = 0.0
 
     # Stack Group Calculation
 
     def get_overlapping_group(
             self,
-            glyph_id:         int,
-            all_glyph_ids:    list[int],
-            composition:      object
+            glyph_id:      int,
+            all_glyph_ids: list[int],
+            composition:   object
         ) -> list[int]:
 
         data = composition.get_glyph(glyph_id)
@@ -103,9 +106,10 @@ class StackController(QObject):
 
             start = data["start"]
             end   = start + data["duration"]
+
             by_track.setdefault(data["track"], []).append((start, end, glyph_id))
 
-        stacks: dict[int, int] = {glyph_id: 0 for glyph_id in glyph_items}
+        stacks = {glyph_id: 0 for glyph_id in glyph_items}
 
         for entries in by_track.values():
             entries.sort()
@@ -145,11 +149,11 @@ class StackController(QObject):
         base_step_px    = box_height_px + box_spacing_px + 6.0
         boundary_margin = 20.0
 
-        space_below   = max(0.0, visible_bottom_px - (base_y_px + box_height_px) - boundary_margin)
-        space_above   = max(0.0, base_y_px - visible_top_scene_px - boundary_margin)
-        required_span = float(max(1, group_size - 1)) * base_step_px
+        space_below     = max(0.0, visible_bottom_px - (base_y_px + box_height_px) - boundary_margin)
+        space_above     = max(0.0, base_y_px - visible_top_scene_px - boundary_margin)
+        required_span   = float(max(1, group_size - 1)) * base_step_px
 
-        minimum_space = min(required_span, box_height_px * 1.5)
+        minimum_space   = min(required_span, box_height_px * 1.5)
 
         if space_below < minimum_space and space_above > space_below:
             direction      = -1.0
@@ -178,13 +182,9 @@ class StackController(QObject):
 
     def stop_running_stack_animations(self) -> None:
         for handle in self.expand_animations + self.collapse_animations:
-            try:
-                handle.stop_targeting()
-                handle.stop()
-
-            except Exception:
-                pass
-
+            handle.stop_targeting()
+            handle.stop()
+        
         self.expand_animations.clear()
         self.collapse_animations.clear()
         self.collapsing_stack.clear()
@@ -234,6 +234,7 @@ class StackController(QObject):
 
         self.stop_running_stack_animations()
         self.sort_stack_group(group, composition)
+
         first_data                = composition.get_glyph(group[0])
         self.expanded_stack       = frozenset(group)
         self.expanded_stack_track = first_data["track"] if first_data else None
@@ -271,17 +272,23 @@ class StackController(QObject):
             item.setZValue(float(group_size - index))
 
             handle = item.stack_y_offset_handle
+
             handle.set_target(
                 value                      = target_offset,
                 duration_ms                = duration_ms,
                 easing_function            = LoomEngine.Easing.ease_out_expo,
                 multiply_duration_by_speed = False
             )
-            
+
             self.expand_animations.append(handle)
 
         if play_sound:
-            Player.ui_player.play_sound("Controls/Glyphs/Expand", setting_key = "glyph_stack_sounds")
+            pan = self.calculate_group_pan(group, glyph_items)
+            Player.ui_player.play_sound(
+                name        = "Controls/Glyphs/Expand",
+                pan         = pan,
+                setting_key = "glyph_stack_sounds"
+            )
 
         self.stack_expanded.emit(self.expanded_stack)
 
@@ -293,23 +300,23 @@ class StackController(QObject):
         surviving = []
         detached  = []
 
-        for gid in self.expanded_stack:
-            if gid not in self.glyph_items:
+        for glyph_identifier in self.expanded_stack:
+            if glyph_identifier not in self.glyph_items:
                 continue
 
-            glyph_data = self.composition.get_glyph(gid)
+            glyph_data = self.composition.get_glyph(glyph_identifier)
 
             if glyph_data and (self.expanded_stack_track is None or glyph_data["track"] == self.expanded_stack_track):
-                surviving.append(gid)
+                surviving.append(glyph_identifier)
 
             else:
-                detached.append(gid)
+                detached.append(glyph_identifier)
 
         if detached:
             self.stop_running_stack_animations()
 
-            for gid in detached:
-                item = self.glyph_items.get(gid)
+            for glyph_identifier in detached:
+                item = self.glyph_items.get(glyph_identifier)
 
                 if not item:
                     continue
@@ -331,10 +338,32 @@ class StackController(QObject):
             self.stack_collapsed.emit()
             return
 
-        new_group_set: set[int] = set()
+        stack_glyphs = [
+            glyph_data
+            for glyph_identifier in surviving
+            if (glyph_data := self.composition.get_glyph(glyph_identifier)) is not None
+        ]
 
-        for gid in surviving:
-            new_group_set.update(self.get_overlapping_group(gid, all_ids, self.composition))
+        if not stack_glyphs:
+            return
+
+        stack_start   = min(glyph["start"] for glyph in stack_glyphs)
+        stack_end     = max(glyph["start"] + glyph["duration"] for glyph in stack_glyphs)
+        new_group_set = set()
+
+        for glyph_identifier in surviving:
+            for candidate_id in self.get_overlapping_group(glyph_identifier, all_ids, self.composition):
+                candidate = self.composition.get_glyph(candidate_id)
+
+                if (
+                    not candidate or
+                    candidate["track"] != self.expanded_stack_track or
+                    candidate["start"] >= stack_end or
+                    candidate["start"] + candidate["duration"] <= stack_start
+                ):
+                    continue
+
+                new_group_set.add(candidate_id)
 
         new_group = list(new_group_set)
 
@@ -355,8 +384,8 @@ class StackController(QObject):
             self.box_spacing,
             self.visible_top,
             self.visible_bottom,
-            play_sound     = False,
-            group_override = new_group
+            False,
+            new_group
         )
 
     def collapse_stack(
@@ -374,7 +403,12 @@ class StackController(QObject):
         group                 = list(self.expanded_stack)
         self.expanded_stack   = None
         self.collapsing_stack = group
-        self.restore_collapsed_stack_z_order(group, all_glyph_ids, glyph_items, composition)
+        self.restore_collapsed_stack_z_order(
+            group,
+            all_glyph_ids,
+            glyph_items,
+            composition
+        )
 
         collapse_duration = 220
         finished_assigned = False
@@ -401,12 +435,31 @@ class StackController(QObject):
                 multiply_duration_by_speed = False,
                 finished                   = finished_callback
             )
+
             self.collapse_animations.append(handle)
 
         if not finished_assigned:
             on_collapse_done()
 
-        Player.ui_player.play_sound("Controls/Glyphs/Collapse", setting_key = "glyph_stack_sounds")
+        pan = self.calculate_group_pan(group, glyph_items)
+        Player.ui_player.play_sound(
+            name        = "Controls/Glyphs/Collapse",
+            pan         = pan,
+            setting_key = "glyph_stack_sounds"
+        )
+
+    def calculate_group_pan(
+            self,
+            group:       list[int],
+            glyph_items: dict[int, object]
+        ) -> float:
+
+        items = [glyph_items[glyph_id] for glyph_id in group if glyph_id in glyph_items]
+
+        if not items or self.conductor is None:
+            return 0.0
+
+        return self.conductor.calculate_viewport_pan_for_items(items)
 
     def set_environment(
             self,
@@ -458,8 +511,54 @@ class StackController(QObject):
             self.visible_bottom
         )
 
+    def handle_double_click(
+            self,
+            event:            object,
+            scene_position:   QPointF,
+            has_glyph:        bool,
+            scene_items:      list[object],
+            glyph_controller: object,
+            composition:      object,
+            viewport_height:  float,
+            top_scene:        float,
+            bottom_scene:     float
+        ) -> bool:
+
+        if not composition or not has_glyph or event.button() != Qt.MouseButton.LeftButton:
+            return False
+
+        item = next((candidate for candidate in scene_items if isinstance(candidate, Widgets.GlyphItem) and not candidate.is_occluded), None)
+
+        if not item:
+            return False
+
+        all_ids = list(glyph_controller.glyph_items.keys())
+
+        if self.expanded_stack and item.glyph_id in self.expanded_stack:
+            self.collapse_stack(all_ids, glyph_controller.glyph_items, composition)
+            return True
+
+        group = self.get_overlapping_group(item.glyph_id, all_ids, composition)
+
+        if len(group) <= 1:
+            return False
+
+        self.expand_stack(
+            item.glyph_id,
+            all_ids,
+            glyph_controller.glyph_items,
+            composition,
+            self.box_height,
+            self.box_spacing,
+            top_scene,
+            bottom_scene
+        )
+
+        return True
+
     def cleanup(self) -> None:
         self.stop_running_stack_animations()
+        
         self.expanded_stack = None
         self.composition    = None
         self.glyph_items    = {}

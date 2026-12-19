@@ -6,7 +6,6 @@ from PyQt6.QtCore import (
     Qt,
     QLineF,
     QRectF,
-    QTimer,
     QPointF,
     pyqtSignal
 )
@@ -32,23 +31,20 @@ from PyQt6.QtWidgets import (
     QSizePolicy
 )
 
-from loguru import logger
-
 from System.Common import (
-    Dev,
     Utils,
     Styles,
     Constants
 )
 
-from System.Interface           import Timing
+from System.Interface import Timing
 
 from System.Interface.Animation import (
     Lifecycle,
     LoomEngine
 )
 
-from System.Interface.Widgets   import (
+from System.Interface.Widgets import (
     WaveMode,
     PulseStatusWidget
 )
@@ -67,23 +63,23 @@ def create_waveform_polygon_path(
     if sample_count == 0:
         return QPainterPath()
 
-    x_step_px    = float(width_px) / float(sample_count)
-    x_positions  = (numpy.arange(sample_count, dtype = numpy.float32) * x_step_px)
-    y_top        = numpy.clip(top_coordinates.astype(numpy.float32),    0.0, float(height_px))
-    y_bottom     = numpy.clip(bottom_coordinates.astype(numpy.float32), 0.0, float(height_px))
+    x_step_px         = float(width_px) / float(sample_count)
+    x_positions       = (numpy.arange(sample_count, dtype = numpy.float32) * x_step_px)
+    top_clamped       = numpy.clip(top_coordinates.astype(numpy.float32),    0.0, float(height_px))
+    bottom_clamped    = numpy.clip(bottom_coordinates.astype(numpy.float32), 0.0, float(height_px))
+    all_x_coordinates = numpy.concatenate([x_positions, x_positions[::-1]])
+    all_y_coordinates = numpy.concatenate([top_clamped, bottom_clamped[::-1]])
 
-    all_x = numpy.concatenate([x_positions, x_positions[::-1]])
-    all_y = numpy.concatenate([y_top, y_bottom[::-1]])
+    polygon_points    = [QPointF(float(x), float(y)) for x, y in zip(all_x_coordinates, all_y_coordinates)]
+    painter_path      = QPainterPath()
 
-    path = QPainterPath()
-    path.addPolygon(QPolygonF([QPointF(float(x), float(y)) for x, y in zip(all_x, all_y)]))
-    path.closeSubpath()
+    painter_path.addPolygon(QPolygonF(polygon_points))
+    painter_path.closeSubpath()
 
-    return path
+    return painter_path
 
 # Mini Waveform Preview
 
-@Dev.track_ram
 class MiniWaveformPreview(QWidget):
     preview_clicked = pyqtSignal(float)
 
@@ -106,8 +102,24 @@ class MiniWaveformPreview(QWidget):
         self.setStyleSheet(Styles.Controls.MiniWaveformPreview)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
-        self.cached_wave_pen                  = QPen(QColor(170, 170, 170, 255), 2.0)
-        self.cached_wave_brush                = QBrush(QColor(255, 255, 255, 100))
+        self.cached_wave_pen = QPen(
+            QColor(
+                170,
+                170,
+                170,
+                255
+            ), 2.0
+        )
+
+        self.cached_wave_brush = QBrush(
+            QColor(
+                255,
+                255,
+                255,
+                100
+            )
+        )
+
         self.cached_playhead_pen              = QPen(QColor(255, 0, 0), 2.0)
         self.cached_gradient_fade_opaque      = QColor(0, 0, 0, 255)
         self.cached_gradient_fade_transparent = QColor(0, 0, 0, 0)
@@ -120,11 +132,12 @@ class MiniWaveformPreview(QWidget):
 
     # Data
 
-    def set_audio_data(self, audio: numpy.ndarray) -> None:
-        self.audio = audio
+    def set_audio_data(self, audio_data: numpy.ndarray) -> None:
+        self.audio = audio_data
 
         self.prepare_audio_data()
         self.regenerate_pixmap()
+
         self.update()
 
     def set_playhead_position(self, value: float) -> None:
@@ -151,7 +164,6 @@ class MiniWaveformPreview(QWidget):
     def apply_pending_playhead_position(self) -> None:
         if self.pending_playhead_position is None and self.playhead_update_timer.isActive() and self.painted_playhead_position == self.playhead_position:
             self.playhead_update_timer.stop()
-
             return
 
         target_position                = self.pending_playhead_position if self.pending_playhead_position is not None else self.playhead_position
@@ -169,7 +181,12 @@ class MiniWaveformPreview(QWidget):
         left_coordinate_px  = min(old_x_px, new_x_px) - half_pen_width_px
         right_coordinate_px = max(old_x_px, new_x_px) + half_pen_width_px
 
-        dirty_rectangle = QRectF(left_coordinate_px, 0.0, right_coordinate_px - left_coordinate_px, float(self.height())).toAlignedRect()
+        dirty_rectangle = QRectF(
+            left_coordinate_px,
+            0.0,
+            right_coordinate_px - left_coordinate_px,
+            float(self.height())
+        ).toAlignedRect()
 
         self.update(dirty_rectangle)
 
@@ -196,41 +213,40 @@ class MiniWaveformPreview(QWidget):
 
     # Rendering
 
-    def generate_pixmap(self) -> QPixmap | None:
-        width_px     = max(1, self.width() - 4)
-        height_px    = max(1, self.height() - 10)
-        min_samples  = self.min_samples
-        max_samples  = self.max_samples
-        waveform_max = self.waveform_max
+    def calculate_envelope_coordinates(
+            self,
+            width_px:  float,
+            height_px: float
+        ) -> tuple[numpy.ndarray, numpy.ndarray] | None:
 
-        if min_samples.size == 0:
+        if self.min_samples.size == 0:
             return None
 
-        sample_count      = len(min_samples)
+        sample_count      = len(self.min_samples)
         samples_per_pixel = max(1, int(numpy.ceil(sample_count / float(width_px))))
         padding_needed    = (-sample_count) % samples_per_pixel
 
         if padding_needed:
-            padded_min = numpy.pad(min_samples, (0, padding_needed), mode = 'constant')
-            padded_max = numpy.pad(max_samples, (0, padding_needed), mode = 'constant')
+            padded_min = numpy.pad(self.min_samples, (0, padding_needed), mode = "constant")
+            padded_max = numpy.pad(self.max_samples, (0, padding_needed), mode = "constant")
 
         else:
-            padded_min = min_samples
-            padded_max = max_samples
+            padded_min = self.min_samples
+            padded_max = self.max_samples
 
-        tile_min = numpy.min(padded_min.reshape(-1, samples_per_pixel), axis = 1).astype(numpy.float32)
-        tile_max = numpy.max(padded_max.reshape(-1, samples_per_pixel), axis = 1).astype(numpy.float32)
+        tile_min    = numpy.min(padded_min.reshape(-1, samples_per_pixel), axis = 1).astype(numpy.float32)
+        tile_max    = numpy.max(padded_max.reshape(-1, samples_per_pixel), axis = 1).astype(numpy.float32)
 
         center_y_px = height_px / 2.0
-        top         = center_y_px - (tile_max / waveform_max * center_y_px)
-        bottom      = center_y_px - (tile_min / waveform_max * center_y_px)
+        top         = center_y_px - (tile_max / self.waveform_max * center_y_px)
+        bottom      = center_y_px - (tile_min / self.waveform_max * center_y_px)
 
         smoothing_sigma = 1.7 * (Constants.current_settings["waveform_smoothing_percent"] / 100.0)
 
         if smoothing_sigma > 0.0 and top.size > 1:
             padding_amount = min(int(numpy.ceil(smoothing_sigma * 3.0)), top.size - 1)
-            top            = Utils.gaussian_filter1d_np(numpy.pad(top,    (padding_amount, padding_amount), 'reflect'), smoothing_sigma)[padding_amount:padding_amount + top.size]
-            bottom         = Utils.gaussian_filter1d_np(numpy.pad(bottom, (padding_amount, padding_amount), 'reflect'), smoothing_sigma)[padding_amount:padding_amount + bottom.size]
+            top            = Utils.gaussian_filter1d_np(numpy.pad(top,    (padding_amount, padding_amount), "reflect"), smoothing_sigma)[padding_amount:padding_amount + top.size]
+            bottom         = Utils.gaussian_filter1d_np(numpy.pad(bottom, (padding_amount, padding_amount), "reflect"), smoothing_sigma)[padding_amount:padding_amount + bottom.size]
 
         if top.size == bottom.size:
             inverted_mask = top > bottom
@@ -243,6 +259,48 @@ class MiniWaveformPreview(QWidget):
         if top.size == 0:
             return None
 
+        return top, bottom
+
+    def apply_gradient_fade(
+            self,
+            painter:   QPainter,
+            width_px:  float,
+            height_px: float
+        ) -> None:
+
+        fade_width_px = width_px * 0.05
+        gradient      = QLinearGradient(
+            0.0,
+            0.0,
+            float(width_px),
+            0.0
+        )
+
+        gradient.setColorAt(0.0,                            self.cached_gradient_fade_transparent)
+        gradient.setColorAt(fade_width_px / width_px,       self.cached_gradient_fade_opaque)
+        gradient.setColorAt(1.0 - fade_width_px / width_px, self.cached_gradient_fade_opaque)
+        gradient.setColorAt(1.0,                            self.cached_gradient_fade_transparent)
+
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+        painter.fillRect(
+            0,
+            0,
+            int(width_px),
+            int(height_px),
+            QBrush(gradient)
+        )
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+
+    def generate_pixmap(self) -> QPixmap | None:
+        width_px  = max(1, self.width() - 4)
+        height_px = max(1, self.height() - 10)
+
+        coordinates = self.calculate_envelope_coordinates(width_px, height_px)
+
+        if coordinates is None:
+            return None
+
+        top, bottom        = coordinates
         device_pixel_ratio = QGuiApplication.primaryScreen().devicePixelRatio()
 
         pixmap = QPixmap(int(width_px * device_pixel_ratio), int(height_px * device_pixel_ratio))
@@ -254,23 +312,18 @@ class MiniWaveformPreview(QWidget):
         if Constants.current_settings.get("antialiasing"):
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        path = create_waveform_polygon_path(top, bottom, width_px, height_px)
+        path = create_waveform_polygon_path(
+            top,
+            bottom,
+            width_px,
+            height_px
+        )
 
         painter.setPen(self.cached_wave_pen)
         painter.setBrush(self.cached_wave_brush)
         painter.drawPath(path)
 
-        fade_width_px = width_px * 0.05
-
-        gradient = QLinearGradient(0.0, 0.0, float(width_px), 0.0)
-        gradient.setColorAt(0.0,                                 self.cached_gradient_fade_transparent)
-        gradient.setColorAt(fade_width_px / width_px,            self.cached_gradient_fade_opaque)
-        gradient.setColorAt(1.0 - fade_width_px / width_px,      self.cached_gradient_fade_opaque)
-        gradient.setColorAt(1.0,                                 self.cached_gradient_fade_transparent)
-
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
-        painter.fillRect(0, 0, width_px, height_px, QBrush(gradient))
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        self.apply_gradient_fade(painter, width_px, height_px)
         painter.end()
 
         return pixmap
@@ -292,13 +345,21 @@ class MiniWaveformPreview(QWidget):
 
         painter.setPen(self.cached_playhead_pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawLine(QLineF(x_coordinate_px, 0.0, x_coordinate_px, float(self.height())))
+        
+        painter.drawLine(
+            QLineF(
+                x_coordinate_px,
+                0.0,
+                x_coordinate_px,
+                float(self.height())
+            )
+        )
+        
         painter.end()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if not self.pixmap or event.button() != Qt.MouseButton.LeftButton:
             super().mousePressEvent(event)
-
             return
 
         self.mouse_pressed = True
@@ -339,9 +400,9 @@ class MiniWaveformPreview(QWidget):
 
 # Trimming Waveform Widget
 
-@Dev.track_ram
 class TrimmingWaveformWidget(Lifecycle.LoomAnimationMixin, QWidget):
-    regionChanged = pyqtSignal(float, float)
+    region_changed = pyqtSignal(float, float)
+    regionChanged  = region_changed
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -361,10 +422,18 @@ class TrimmingWaveformWidget(Lifecycle.LoomAnimationMixin, QWidget):
 
         wave_color = QColor(Styles.Colors.Waveform.MainColor)
 
-        self.cached_wave_pen     = QPen(wave_color, 2.5)
-        self.cached_accent_pen   = QPen(QColor(Styles.Colors.NothingAccent), 2)
-        self.cached_wave_brush   = QBrush(wave_color)
-        self.cached_trim_brush   = QBrush(QColor(255, 255, 255, 30))
+        self.cached_wave_pen   = QPen(wave_color, 2.5)
+        self.cached_accent_pen = QPen(QColor(Styles.Colors.NothingAccent), 2)
+        self.cached_wave_brush = QBrush(wave_color)
+        self.cached_trim_brush = QBrush(
+            QColor(
+                255,
+                255,
+                255,
+                30
+            )
+        )
+
         self.cached_accent_brush = QBrush(QColor(Styles.Colors.NothingAccent))
 
         self.pulse_status_widget = PulseStatusWidget(self)
@@ -397,10 +466,26 @@ class TrimmingWaveformWidget(Lifecycle.LoomAnimationMixin, QWidget):
             mix_mode   = LoomEngine.MixMode.REPLACE
         )
 
-    def on_property_update(self, value: object):
-        self.update()
+    # Geometry And Metrics
 
-    # State
+    def time_to_pixel(self, time_sec: float) -> float:
+        if self.duration_sec <= 0.0:
+            return 0.0
+
+        return (time_sec / self.duration_sec) * float(self.width())
+
+    def pixel_to_time(self, pixel_x: float) -> float:
+        if self.width() <= 0:
+            return 0.0
+
+        clamped_x = max(0.0, min(float(self.width()), pixel_x))
+
+        return (clamped_x / float(self.width())) * self.duration_sec
+
+    # State Management
+
+    def on_property_update(self, value: object) -> None:
+        self.update()
 
     def start_loading(self) -> None:
         self.is_loading          = True
@@ -509,9 +594,8 @@ class TrimmingWaveformWidget(Lifecycle.LoomAnimationMixin, QWidget):
 
         self.pulse_status_widget.reset_contour()
         self.pulse_status_widget.hide()
-        self.update()
 
-    # State
+        self.update()
 
     def set_times(
             self,
@@ -543,8 +627,6 @@ class TrimmingWaveformWidget(Lifecycle.LoomAnimationMixin, QWidget):
     def set_end_time(self, end_sec: float) -> None:
         self.set_times(self.start_time_sec, end_sec)
 
-    # State
-
     def set_playback_position(
             self,
             position_sec: float,
@@ -554,16 +636,20 @@ class TrimmingWaveformWidget(Lifecycle.LoomAnimationMixin, QWidget):
         clamped_position_sec   = max(0.0, min(self.duration_sec, float(position_sec)))
         self.playback_position = clamped_position_sec
 
-        if animate and Constants.current_settings.get("playhead_animations", True):
+        raw_dosage = Constants.current_settings.get("playhead_animations", 10)
+        dosage     = (10 if raw_dosage else 0) if isinstance(raw_dosage, bool) else int(raw_dosage)
+
+        if animate and dosage >= 10:
             current_visual_sec = float(self.playback_position_handle.value)
             distance_sec       = abs(clamped_position_sec - current_visual_sec)
             distance_ratio     = (distance_sec / self.duration_sec) if self.duration_sec > 0 else 0.5
             duration_ms        = int(min(500, max(100, 100 + distance_ratio * 180)))
+            easing             = LoomEngine.Easing.ease_out_back if dosage >= 15 else LoomEngine.Easing.ease_out_cubic
 
             self.playback_position_handle.set_target(
                 value           = clamped_position_sec,
                 duration_ms     = duration_ms,
-                easing_function = LoomEngine.Easing.ease_out_cubic
+                easing_function = easing
             )
 
             return
@@ -578,15 +664,18 @@ class TrimmingWaveformWidget(Lifecycle.LoomAnimationMixin, QWidget):
     # Rendering
 
     def generate_pixmap(self) -> None:
-        width_px        = self.width()
-        height_px       = self.height()
+        width_px        = max(1, self.width())
+        height_px       = max(1, self.height())
         center_y_px     = height_px * 0.5
         amplitude_array = numpy.array(self.waveform_amplitudes, dtype = numpy.float32)
 
         if amplitude_array.size == 0:
             return
 
-        pixmap = QPixmap(width_px, height_px)
+        device_pixel_ratio = QGuiApplication.primaryScreen().devicePixelRatio()
+
+        pixmap = QPixmap(int(width_px * device_pixel_ratio), int(height_px * device_pixel_ratio))
+        pixmap.setDevicePixelRatio(device_pixel_ratio)
         pixmap.fill(Qt.GlobalColor.transparent)
 
         painter = QPainter(pixmap)
@@ -597,20 +686,81 @@ class TrimmingWaveformWidget(Lifecycle.LoomAnimationMixin, QWidget):
         top_coordinates    = center_y_px - amplitude_array * center_y_px
         bottom_coordinates = center_y_px + amplitude_array * center_y_px
 
-        path = create_waveform_polygon_path(top_coordinates, bottom_coordinates, width_px, height_px)
+        path = create_waveform_polygon_path(
+            top_coordinates,
+            bottom_coordinates,
+            width_px,
+            height_px
+        )
 
         painter.setPen(self.cached_wave_pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
 
         painter.setBrush(self.cached_wave_brush)
-        painter.setPen(QPen(QColor(255, 255, 255, 160), 0.7))
+        painter.setPen(
+            QPen(
+                QColor(
+                    255,
+                    255,
+                    255,
+                    160
+                ), 0.7
+            )
+        )
+        
         painter.drawPath(path)
         painter.end()
 
         self.waveform_pixmap = pixmap
 
-    # Events
+    def draw_trim_overlay(
+            self,
+            painter:  QPainter,
+            start_px: float,
+            end_px:   float
+        ) -> None:
+
+        painter.setBrush(self.cached_trim_brush)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRoundedRect(
+            QRectF(QPointF(start_px, 0.0), QPointF(end_px, float(self.height()))),
+            10.0,
+            10.0
+        )
+
+        painter.setPen(self.cached_accent_pen)
+        
+        painter.drawLine(
+            int(start_px),
+            10,
+            int(start_px),
+            self.height() - 10
+        )
+        
+        painter.drawLine(
+            int(end_px),
+            10,
+            int(end_px),
+            self.height() - 10
+        )
+
+    def draw_playhead(
+            self,
+            painter:     QPainter,
+            playhead_px: float
+        ) -> None:
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self.cached_accent_brush)
+        painter.drawRect(
+            QRectF(
+                playhead_px - 1.0,
+                0.0,
+                2.0,
+                float(self.height())
+            )
+        )
 
     # Events
 
@@ -633,73 +783,57 @@ class TrimmingWaveformWidget(Lifecycle.LoomAnimationMixin, QWidget):
         if self.waveform_pixmap:
             painter.drawPixmap(0, 0, self.waveform_pixmap)
 
-        width_px = self.width()
+        start_x_px = self.time_to_pixel(self.start_time_sec)
+        end_x_px   = self.time_to_pixel(self.end_time_sec)
 
-        start_x_px = (self.start_time_sec / self.duration_sec) * width_px if self.duration_sec > 0 else 0.0
-        end_x_px   = (self.end_time_sec   / self.duration_sec) * width_px if self.duration_sec > 0 else 0.0
-
-        painter.setBrush(self.cached_trim_brush)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawRoundedRect(
-            QRectF(QPointF(start_x_px, 0), QPointF(end_x_px, self.height())),
-            10,
-            10
-        )
-
-        painter.setPen(self.cached_accent_pen)
-        painter.drawLine(int(start_x_px), 10, int(start_x_px), self.height() - 10)
-        painter.drawLine(int(end_x_px),   10, int(end_x_px),   self.height() - 10)
+        self.draw_trim_overlay(painter, start_x_px, end_x_px)
 
         visual_position_sec = float(self.playback_position_handle.value)
-        playhead_x_px       = (visual_position_sec / self.duration_sec) * width_px if self.duration_sec > 0 else 0.0
+        playhead_x_px       = self.time_to_pixel(visual_position_sec)
 
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(self.cached_accent_brush)
-        painter.drawRect(QRectF(playhead_x_px - 1.0, 0, 2.0, self.height()))
+        self.draw_playhead(painter, playhead_x_px)
+        painter.end()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if self.is_loading or self.is_transitioning:
             return
 
         click_x_px = event.position().x()
-        start_x_px = (self.start_time_sec / self.duration_sec) * self.width() if self.duration_sec > 0 else 0.0
-        end_x_px   = (self.end_time_sec   / self.duration_sec) * self.width() if self.duration_sec > 0 else 0.0
+        start_x_px = self.time_to_pixel(self.start_time_sec)
+        end_x_px   = self.time_to_pixel(self.end_time_sec)
 
-        if abs(click_x_px - start_x_px) < 10:
+        if abs(click_x_px - start_x_px) < 10.0:
             self.dragging_handle = "start"
 
-        elif abs(click_x_px - end_x_px) < 10:
+        elif abs(click_x_px - end_x_px) < 10.0:
             self.dragging_handle = "end"
 
         else:
             self.dragging_handle = None
 
             if not self.is_playing:
-                time_position_sec = (click_x_px / self.width()) * self.duration_sec
-
+                time_position_sec = self.pixel_to_time(click_x_px)
                 self.set_playback_position(time_position_sec, animate = True)
-                logger.info(f"Placed playback on {time_position_sec}")
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self.is_loading or self.is_transitioning or not self.dragging_handle:
             return
 
-        clamped_x_px      = max(0, min(self.width(), event.position().x()))
-        time_position_sec = max(0.0, min(self.duration_sec, (clamped_x_px / self.width()) * self.duration_sec if self.duration_sec > 0 else 0.0))
+        time_position_sec = self.pixel_to_time(event.position().x())
 
-        if self.dragging_handle == 'start':
+        if self.dragging_handle == "start":
             self.start_time_sec = min(time_position_sec, self.end_time_sec - 0.1)
 
             if not self.is_playing:
                 self.set_playback_position(self.start_time_sec)
 
-        elif self.dragging_handle == 'end':
+        elif self.dragging_handle == "end":
             self.end_time_sec = min(max(time_position_sec, self.start_time_sec + 0.1), self.duration_sec or time_position_sec)
 
             if self.playback_position > self.end_time_sec:
                 self.set_playback_position(self.end_time_sec)
 
-        self.regionChanged.emit(self.start_time_sec, self.end_time_sec)
+        self.region_changed.emit(self.start_time_sec, self.end_time_sec)
         self.update()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
