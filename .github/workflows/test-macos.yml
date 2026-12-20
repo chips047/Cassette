@@ -11,6 +11,12 @@ jobs:
     runs-on: macos-latest
 
     steps:
+      - name: Downloading
+        uses: actions/download-artifact@v4
+        with:
+          run-id: 50666400379
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ./downloaded_build
       - name: Unpacking
         run: |
           cd downloaded_build
