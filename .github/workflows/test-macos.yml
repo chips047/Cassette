@@ -2,12 +2,50 @@ name: Test Both macOS Builds (Screenshot Series)
 
 on:
   workflow_dispatch:
-
+    inputs:
+      run_id:
+        description: 'Build ID'
+        required: false
+        type: string
 permissions:
   actions: read
 
 jobs:
+  find-build:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    outputs:
+      run_id: ${{ steps.resolve.outputs.run_id }}
+    steps:
+      - name: Resolve build run-id
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+          BUILD_WORKFLOW: build-cassette.yml
+        run: |
+          if [ -n "$INPUT_RUN_ID" ]; then
+            RUN_ID="$INPUT_RUN_ID"
+          else
+            RUN_ID=$(gh run list \
+              --repo "${{ github.repository }}" \
+              --workflow "$BUILD_WORKFLOW" \
+              --status success \
+              --limit 1 \
+              --json databaseId \
+              --jq '.[0].databaseId // empty')
+          fi
+
+          if [ -z "$RUN_ID" ]; then
+            echo "::error::Not found $BUILD_WORKFLOW"
+            exit 1
+          fi
+
+          echo "Using run-id: $RUN_ID"
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+
   test-artifact:
+    needs: find-build
     strategy:
       fail-fast: false
       matrix:
@@ -25,7 +63,7 @@ jobs:
       - name: Downloading (${{ matrix.arch }})
         uses: actions/download-artifact@v4
         with:
-          run-id: 50666400379
+          run-id: ${{ needs.find-build.outputs.run_id }}
           name: ${{ matrix.artifact_name }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ./downloaded_build
