@@ -26,6 +26,7 @@ from System.Common import (
     CrashHandler
 )
 
+from System.Common           import Utils
 from System.Services         import RealTimeVisualizer
 from System.Views.MainWindow import ApplicationWindow
 
@@ -69,8 +70,8 @@ def main() -> None:
     RealTimeVisualizer.rt_visualizer.start_scanning_loop()
 
     font_paths = [
-        "System/Assets/Fonts/NDot57.otf",
-        "System/Assets/Fonts/NType82.otf"
+        Utils.get_resource_path("System/Assets/Fonts/NDot57.otf"),
+        Utils.get_resource_path("System/Assets/Fonts/NType82.otf")
     ]
 
     for font_path in font_paths:
