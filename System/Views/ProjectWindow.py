@@ -56,8 +56,6 @@ from System.Interface import (
     Windows
 )
 
-from System.Interface.Animation import WindowAnimator
-
 from System.Interface.Windows.Helpers    import DropFeedbackMixin
 from System.Interface.Widgets.ScrollArea import ElasticScrollArea
 
@@ -152,7 +150,6 @@ class MainMenu(DropFeedbackMixin, QWidget):
         self.grid_spacing_px         = 12
 
         self.init_drop_feedback()
-        self.window_animator = WindowAnimator.animator
 
         self.container = QFrame(self)
         self.container.setStyleSheet(Styles.Controls.TitleCard)
@@ -666,8 +663,6 @@ class MainMenu(DropFeedbackMixin, QWidget):
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         self.begin_drag_feedback(drop_speed = 1.1)
-        self.window_animator.scale_handle.set_target(0.97, 200)
-
         event.acceptProposedAction()
 
     def dragMoveEvent(self, event: QDragMoveEvent) -> None:
@@ -675,13 +670,10 @@ class MainMenu(DropFeedbackMixin, QWidget):
 
     def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
         self.end_drag_feedback(drop_speed = 0.9, play_drop = True)
-        self.window_animator.scale_handle.set_target(1.0, 200)
-
         event.accept()
 
     def dropEvent(self, event: QDropEvent) -> None:
         self.stop_drag_loop_sound()
-        self.window_animator.scale_handle.set_target(1.0, 160)
 
         file_to_process  = None
         audio_extensions = (".wav", ".mp3", ".ogg", ".flac", ".opus", ".mp4", ".mkv", ".mov", ".avi", ".webm")

@@ -2948,7 +2948,7 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
             "User Experience": [
                 {
                     "type":        "tutorial_reset",
-                    "description": f"Interactive Tutorial.\n{'Show again on the next project load.' if current_settings['_tutorial_shown'] else 'You haven\'t seen the tutorial yet.'}",
+                    "description": f"Interactive Tutorial.\n{'Show again on the next project load.' if current_settings['_tutorial_shown'] else '''You haven't seen the tutorial yet.'''}",
                     "key":         "_tutorial_shown",
                     "button_text": "Reset",
                     "default":     False

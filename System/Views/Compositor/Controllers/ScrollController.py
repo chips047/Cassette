@@ -91,6 +91,7 @@ class ScrollController(QObject):
         self.edge_bump_offset             = 0.0
         self.edge_bump_side               = 0
         self.edge_bump_alpha              = 0.0
+        self.is_holding_edge              = False
 
         self.is_auto_scroll_active        = False
         self.is_flying                    = False
@@ -505,6 +506,15 @@ class ScrollController(QObject):
             ratio               = max(0.0, min(1.0, distance_from_right / self.drag_scroll_margin))
             target_velocity     = self.drag_max_speed * (ratio ** self.drag_acceleration_curve)
 
+        is_near_edge = abs(target_velocity) > 0.02
+
+        if is_near_edge:
+            self.is_holding_edge = True
+            self.notify_user_scroll()
+
+        else:
+            self.is_holding_edge = False
+
         at_left_limit  = target_velocity < -0.02 and self.current_scroll_x_px <= self.minimum_scroll_x_px
         at_right_limit = target_velocity > 0.02  and self.current_scroll_x_px >= self.maximum_scroll_x_px
         is_at_limit    = at_left_limit or at_right_limit
@@ -552,8 +562,6 @@ class ScrollController(QObject):
                 self.rewind_sound.set_speed(sound_speed)
                 self.last_rewind_sound_speed = sound_speed
 
-            self.notify_user_scroll()
-
         else:
             self.drag_velocity = 0.0
 
@@ -568,6 +576,9 @@ class ScrollController(QObject):
             silent:            bool = False,
             preserve_velocity: bool = True
         ) -> None:
+
+        if not silent:
+            self.is_holding_edge = False
 
         self.drag_is_active          = False
         self.drag_has_scrolled       = False
@@ -867,6 +878,10 @@ class ScrollController(QObject):
         if not self.is_playback_active:
             return
 
+        if self.is_holding_edge:
+            self.inactivity_timer.start(3000)
+            return
+
         self.start_camera_flight()
 
     def on_playback_started(self) -> None:
@@ -1076,6 +1091,7 @@ class ScrollController(QObject):
         if self.bang_mode_timer.isActive():
             self.bang_mode_timer.stop()
 
+        self.is_holding_edge         = False
         self.bang_mode_active        = False
         self.drag_has_scrolled       = False
         self.wheel_has_scrolled      = False

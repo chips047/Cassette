@@ -673,6 +673,8 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             easing_function = LoomEngine.Easing.ease_out_cubic
         )
 
+        self.scale_property.set_max_value(self.maximum_scale())
+
     def bpm_tick_animation(self) -> None:
         if not self.player.is_playing or self.player.is_scrubbing:
             return
@@ -1397,6 +1399,9 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         super().resizeEvent(event)
         self.tilt_permitted_cached = self.is_tilt_permitted()
 
+        if self.animations_active:
+            self.scale_property.set_max_value(self.maximum_scale())
+
     def log_settled_debug_geometry(self) -> None:
         if not self.isVisible():
             return
@@ -1519,30 +1524,48 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
         if self.content_layout:
             self.content_layout.activate()
-        
+
         if self.layout():
             self.layout().activate()
 
         self.content_widget.adjustSize()
 
         content_size   = self.content_widget.sizeHint()
-        content_width  = max(content_size.width(), self.content_widget.minimumWidth())
-        content_height = max(content_size.height(), self.content_widget.minimumHeight())
+        content_width  = max(float(content_size.width()), float(self.content_widget.minimumWidth()))
+        content_height = max(float(content_size.height()), float(self.content_widget.minimumHeight()))
 
         if self.is_ready:
-            self.animate_resize(content_width, content_height)
+            self.animate_resize(int(content_width), int(content_height))
             return
 
-        screen_geometry  = QApplication.primaryScreen().availableGeometry()
+        screen = self.screen() or QApplication.primaryScreen()
+        screen_geometry = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
 
-        available_width  = screen_geometry.width()
-        available_height = screen_geometry.height()
+        available_width  = float(screen_geometry.width())
+        available_height = float(screen_geometry.height())
 
-        max_margin_x     = max(20, (available_width - 46 * 2 - content_width) // 2)
-        max_margin_y     = max(20, (available_height - 46 * 2 - content_height) // 2)
-        
-        self.margin_x    = min(max_margin_x, self.target_margin)
-        self.margin_y    = min(max_margin_y, self.target_margin)
+        screen_padding = 40.0
+        max_margin_x = max(20.0, (available_width - screen_padding * 2.0 - content_width) * 0.5)
+        max_margin_y = max(20.0, (available_height - screen_padding * 2.0 - content_height) * 0.5)
+
+        estimated_window_h = content_height + (self.target_margin * 2.0)
+        factor_x, factor_y = self.get_projection_expansion_factors(
+            content_width, 
+            content_height, 
+            estimated_window_h
+        )
+
+        desired_scale = 1.25
+        safety_px     = 16.0
+
+        needed_margin_x = (content_width * 0.5) * (factor_x * desired_scale - 1.0) + safety_px
+        needed_margin_y = (content_height * 0.5) * (factor_y * desired_scale - 1.0) + safety_px
+
+        chosen_margin_x = max(float(self.target_margin), needed_margin_x)
+        chosen_margin_y = max(float(self.target_margin), needed_margin_y)
+
+        self.margin_x = int(min(max_margin_x, chosen_margin_x))
+        self.margin_y = int(min(max_margin_y, chosen_margin_y))
 
         self.layout().setContentsMargins(
             self.margin_x,
@@ -1551,10 +1574,14 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             self.margin_y
         )
 
-        final_width  = content_width + (self.margin_x * 2)
-        final_height = content_height + (self.margin_y * 2)
+        final_width  = int(content_width + (self.margin_x * 2))
+        final_height = int(content_height + (self.margin_y * 2))
 
         self.center_window(final_width, final_height)
+
+        self.tilt_permitted_cached = self.is_tilt_permitted()
+        if self.animations_active:
+            self.scale_property.set_max_value(self.maximum_scale())
 
     def set_bpm_peak_size(self, coefficient: float) -> None:
         self.bpm_peak_scale = coefficient
@@ -1640,41 +1667,72 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         
         return 0.075 * (value ** power)
 
+    def get_projection_expansion_factors(
+            self,
+            content_width: float,
+            content_height: float,
+            viewport_height: float
+        ) -> tuple[float, float]:
+
+        if content_width <= 0 or content_height <= 0 or viewport_height <= 0:
+            return 1.0, 1.0
+
+        field_of_view       = 45.0
+        z_distance          = 3.0
+        visible_height_at_z = 2.0 * math.tan(math.radians(field_of_view / 2.0)) * z_distance
+        pixel_unit          = visible_height_at_z / viewport_height
+
+        tilt_rad            = math.radians(self.max_tilt_angle) if self.enable_tilt else 0.0
+        rot_z_rad           = math.radians(10.0)
+
+        cos_z               = math.cos(rot_z_rad)
+        sin_z               = math.sin(rot_z_rad)
+
+        half_w              = (content_width * 0.5) * cos_z + (content_height * 0.5) * sin_z
+        half_h              = (content_width * 0.5) * sin_z + (content_height * 0.5) * cos_z
+
+        corner_radius_3d    = math.hypot(half_w, half_h) * pixel_unit
+        delta_z             = corner_radius_3d * math.sin(tilt_rad)
+
+        clamped_delta_z     = min(delta_z, z_distance * 0.55)
+        perspective_factor  = z_distance / (z_distance - clamped_delta_z)
+
+        factor_x            = (half_w * perspective_factor) / (content_width * 0.5)
+        factor_y            = (half_h * perspective_factor) / (content_height * 0.5)
+
+        return factor_x, factor_y
+
     def maximum_scale(self) -> float:
-        content_width  = self.content_widget.width()
-        content_height = self.content_widget.height()
+        content_width  = float(self.content_widget.width() or self.content_widget.sizeHint().width())
+        content_height = float(self.content_widget.height() or self.content_widget.sizeHint().height())
 
         if content_width <= 0 or content_height <= 0:
-            return 1.0
+            return 1.25
 
-        real_width         = self.geometry().width()
-        real_height        = self.geometry().height()
+        real_width  = float(self.width())
+        real_height = float(self.height())
 
-        screen_geometry    = QApplication.primaryScreen().availableGeometry()
-        available_width    = screen_geometry.width()
-        available_height   = screen_geometry.height()
+        if real_width <= 0 or real_height <= 0:
+            return 1.25
 
-        is_full_width      = real_width >= (available_width - 92)
-        is_full_height     = real_height >= (available_height - 92)
+        factor_x, factor_y = self.get_projection_expansion_factors(
+            content_width,
+            content_height,
+            real_height
+        )
 
-        tilt_angle_radians = math.radians(self.max_tilt_angle) if self.is_tilt_permitted() else 0.0
-        cos_tilt           = math.cos(tilt_angle_radians)
-        sin_tilt           = math.sin(tilt_angle_radians)
+        projected_half_w = (content_width * 0.5) * factor_x
+        projected_half_h = (content_height * 0.5) * factor_y
 
-        bounding_width     = content_width * cos_tilt + content_height * sin_tilt
-        bounding_height    = content_width * sin_tilt + content_height * cos_tilt
+        allowed_half_w = max(1.0, (real_width * 0.5))
+        allowed_half_h = max(1.0, (real_height * 0.5))
 
-        max_scale_x        = float("inf") if is_full_width else real_width / bounding_width
-        max_scale_y        = float("inf") if is_full_height else real_height / bounding_height
+        max_scale_x = allowed_half_w / projected_half_w
+        max_scale_y = allowed_half_h / projected_half_h
 
-        scale              = min(max_scale_x, max_scale_y)
-        final_scale        = scale - 0.1
+        final_scale = min(max_scale_x, max_scale_y)
 
-        if final_scale == float("inf"):
-            final_scale = 2.0
-
-        logger.debug(f"Scale property was restricted to {final_scale}")
-
+        logger.debug(f"Scale property restricted to {final_scale:.3f}")
         return max(1.05, final_scale)
 
     def really_close(self) -> None:

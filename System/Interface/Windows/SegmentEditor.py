@@ -42,7 +42,6 @@ class SegmentEditor(LayerEditorHostMixin, SegmentEditorKeybindMixin, FloatingWin
         super().__init__(
             title,
             parent      = parent,
-            margin      = 100,
             enable_tilt = False
         )
 

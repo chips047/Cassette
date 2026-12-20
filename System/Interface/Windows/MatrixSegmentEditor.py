@@ -113,7 +113,6 @@ class MatrixSegmentEditor(LayerEditorHostMixin, SegmentEditorKeybindMixin, Float
         super().__init__(
             title,
             parent                     = parent,
-            margin                     = 300,
             enable_tilt                = False,
             enable_audioplayer_effects = False
         )
