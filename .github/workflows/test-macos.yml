@@ -1,4 +1,4 @@
-name: Test Built macOS Artifact
+name: Test Both macOS Builds
 
 on:
   workflow_dispatch:
@@ -8,49 +8,49 @@ permissions:
 
 jobs:
   test-artifact:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: silicon
+            runner: macos-latest
+            artifact_name: cassette-macos-silicon
+          - arch: intel
+            runner: macos-15-intel
+            artifact_name: cassette-macos-intel
+
+    runs-on: ${{ matrix.runner }}
 
     steps:
-      - name: Downloading
+      - name: Downloading (${{ matrix.arch }})
         uses: actions/download-artifact@v4
         with:
           run-id: 50666400379
+          name: ${{ matrix.artifact_name }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ./downloaded_build
-      - name: Unpacking
+
+      - name: Check structure & permissions
         run: |
           cd downloaded_build
           ls -la
-          find . -name "*.zip" -exec unzip -q {} \;
-          find . -name "*.tar.gz" -exec tar -xzf {} \;
-          
-          APP_PATH=$(find . -name "*.app" -type d -exec realpath {} \; | head -n 1)
-          echo "Found APP: $APP_PATH"
-          echo "APP_PATH=$APP_PATH" >> $GITHUB_ENV
+          find . -type f ! -name "*.*" -exec chmod +x {} \;
 
-      - name: Blah blah
+      - name: Testing PyQt6 GUI & Screenshot
         run: |
-          chmod -R +x "$APP_PATH/Contents/MacOS/"
-          echo "Arch:"
-          file "$APP_PATH/Contents/MacOS/"*
-          echo "Libs:"
-          otool -L "$APP_PATH/Contents/MacOS/"*
-
-      - name: Testing & Screenshot
-        run: |
-          echo "Starting GUI app: $APP_PATH"
-          open "$APP_PATH"
-          sleep 5
-          
-          APP_NAME=$(basename "$APP_PATH" .app)
-          if pgrep -f "$APP_NAME" > /dev/null; then
-            echo "✅ Fuk yeah"
-            screencapture -x screenshot.png
-            pkill -f "$APP_NAME" || true
+          cd downloaded_build
+          chmod +x ./Cassette
+          file ./Cassette
+          ./Cassette &
+          PID=$!
+          sleep 6
+          if ps -p $PID > /dev/null; then
+            echo "SUCCESS: ${{ matrix.arch }}"
+            screencapture -x ../screenshot-${{ matrix.arch }}.png
+            kill $PID || true
           else
-            echo "❌ Fuk no"
-            BIN_PATH=$(find "$APP_PATH/Contents/MacOS" -type f -maxdepth 1 | head -n 1)
-            "$BIN_PATH"
+            echo "FAILED: ${{ matrix.arch }}"
+            wait $PID
             exit 1
           fi
 
@@ -58,6 +58,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: macos-gui-screenshot
-          path: screenshot.png
+          name: screenshot-${{ matrix.arch }}
+          path: screenshot-${{ matrix.arch }}.png
           if-no-files-found: ignore
