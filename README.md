@@ -1,171 +1,113 @@
 # Cassette
 
-> An over - engineered, Glyph Composer for Nothing Phones.
+**The best glyphtone composer.**
 
-## Overview
-
-Most lighting editors treat LEDs like binary on / off states in a spreadsheet...
-
+Most lighting editors treat LEDs like binary on / off states in a spreadsheet...  
 Meet **Cassette.** An editor built from the ground up to feel like a tactile hardware instrument.
 
-<img src=".github/compositor.png" style="border-radius: 20px;" alt="Wow!!! A! A.. A WindowwwwwwwwAH!!!!!">
+### Briefly about functions
 
-## Core Features
+- **Animations**
+    - **Insane** animations throughout the entire interface.
+    - Customizable animation "dosage" levels to tune motion from minimal to extra bouncy.
+    - Unique signature visual identity across all windows and controls.
 
-### Available Phones
-* Phone (1)
-* Phone (2)
-* Phone (2a)
-* Phone (3a)
-* Phone (4a)
-* Phone (4b)
+- **Export**
+    - Automatic wireless or wired export directly to your connected phone.
+    - Export with an embedded dot matrix watermark previewed live before saving. Supports Cyrillic and Latin.
+    - Clean, lossless export encoded in 48kHz Opus audio.
 
-### Interactive Onboarding
-* **"Do to Continue" Tutorial** - A hands - on onboarding sequence that guides you through real interactions before letting you into the workspace. Fully skippable if you already know the ropes.
+- **Projects**
+    - Convenient project manager with informative cards and completion percentages.
+    - Import existing compositions from BNGC files or Audacity label tracks.
+    - Reverse engineer and import compiled .ogg ringtones back into editable glyphs.
+    - Full support for audio files in .wav, .ogg, .m4a, .mp3, .flac, and .opus formats.
+    - Direct audio extraction from videos: .mp4, .mov, .mkv, .avi, and .webm.
+    - Instant background autosave whenever you make any edit.
+    - Automatic BPM and rhythm grid detection on project setup.
+    - Non destructive audio re - trimming at any point during project editing.
+    - Trimmer with volume fade, filter sweeps, and tape speed spin - up or slow - down effects.
+    - Fast fuzzy search to locate projects by device model, title, or artist.
+    - Dedicated standalone trimmer tool for compiled .ogg ringtones.
+    - Cross - device porting engine to convert ringtones between all supported models.
 
-<img src=".github/tutorial.png" style="border-radius: 20px;" alt="Wow! A tutorial!!!">
+- **Powerful Editor**
+    - Extensive hotkeys for fast workflow without touching the mouse (or, welp, touchpad).
+    - Layering and stacking multiple visual effects on the same track in the same place.
+    - Precise 1 ms placement accuracy on the timeline.
+    - Full clipboard support to copy, cut, paste, or duplicate glyphs anywhere.
+    - Glyph stacks: easily expand and inspect overlapping glyphs on a single track.
+    - Real - time live visualization on your physical phone while composing.
+    - Smooth horizontal timeline zoom and vertical track height scaling.
+    - Interactive onboarding tutorial.
+    - Matrix and segment editor supporting drawing, vector text, pictures, and video clips.
+    - Granular settings for scroll inertia, spring stiffness, and interface behavior.
+    - Dynamic brightness keyframe automation curves on any glyph.
+    - Built - in customizable procedural effects for both LED strips and 2D matrices.
+    - 1000 - step Undo and Redo history.
+    - Variable audio playback speed for precise editing.
 
-### The Timeline & Lighting Engine
-* **Keyframe Lighting Curves** - Switch any glyph into Keyframes mode (`Alt` + Click) to plot precise brightness envelopes over time. Adjust nodes across axes with smooth easing curves.
+- **Matrix Editor**
+    - Photoshop grade blend modes: Combine layers with Normal, Max, Add, Subtract, and Multiply blending options.
+    - Multilingual dot typography: Custom pixel font with support for Latin, Cyrillic, Ukrainian, and Kazakh alphabets.
+    - Interactive media cropper: Dedicated crop and transform tool.
 
-https://github.com/user-attachments/assets/4ea0798d-023e-48c5-a447-ee7fdab68367
+- **Rendering**
+    - Occlusion culling: completely covered glyphs skip rendering to save system resources.
+    - Proprietary Loom Engine delivering smooth animations even at high refresh rates.
+    - Potato mode settings and optimizations for low - end hardware.
 
-* **Stacking & Peak Dominance Blending** - Glyphs can be placed directly on top of each other. The engine applies peak dominance logic - the highest brightness layer always takes visual priority, allowing multi - layer light blending on a single channel.
+- **Quality of Life**
+    - Built - in OTA updates with changelog preview and seamless installation.
+    - Deep customization options for visuals, haptics, and spatial audio feedback.
 
-* **Stack Inspection** - Double - click any stacked cluster to fan it out and inspect or edit each glyph individually.
+### Supported Models
 
-https://github.com/user-attachments/assets/cf447040-db70-4b8a-a2d0-eb63b59a6f66
+**All.**
 
-* **Sub - Millisecond Waveform Slicing** - Fast ~0.5 s automatic BPM detection on import, sub - millisecond audio trimming, and customizable fade - in / fade - out envelopes. You can also load a videofile, Cassette will automatically extract the audio.
+- Phone (1)
+- Phone (2)
+- Phone (3)
+- Phone (2a)
+- Phone (3a)
+- Phone (4a)
+- Phone (4b)
+- Phone (2a) Plus
+- Phone (3a) Pro
+- Phone (4a) Pro
 
-<img src=".github/audiosetup.png" style="border-radius: 20px;" alt="Wow!!! A! A.. A Window!!!!!">
+### System Requirements
 
-* **Channel "A" (Global Track)** - A dedicated universal channel that triggers all phone zones simultaneously, allowing you to animate the entire device as one unified light source.
+- **RAM:** 4+ GB
+- **CPU:** 2+ Cores, 1.2+ GHz
+- **ROM:** 500+ MB of free space
+- **Graphics:** OpenGL 3.3+ capable hardware
+- **OS:** **Any.** Windows (ARM / x64), Linux (ARM / x64), macOS (ARM / x64)
 
-<img src=".github/mastertrack.png" style="border-radius: 20px;" alt="Master track. Aaaah~">
+### Installation
+- Download the latest precompiled binaries from the **[Releases Page](https://github.com/chips047/Cassette/releases)**.
 
-* **Effects. Tons of effects.**
+**Windows**
+- Unpack the archive and launch the .exe file.
 
-<img src=".github/effect.png" style="border-radius: 20px;" alt="Wow! So uch eff e cths!">
-
-### Interface & Tactile Physics
-* **Animations. They're everywhere. You will see it.**
-
-https://github.com/user-attachments/assets/e820d6e8-95ae-497e-b845-95d4bab22bd4
-
-https://github.com/user-attachments/assets/179374fe-b88d-482d-bf03-78d4f9be015b
-
-https://github.com/user-attachments/assets/b83f87e4-1bbe-4ab4-89c8-c59ca864f451
-
-## Nothing Phone Integration
-
-* **Live USB Hardware Mirroring** - Connect your Nothing Phone via USB to mirror timeline playback straight onto the physical back panel in real time.
-
-* **Cross - Model Porting** - Projects authored for one phone can be automatically compiled and adapted across supported models: Phone (1), Phone (2), Phone (2a), Phone (3a), Phone (4a), and Phone (4b).
-
-* **The Dot - Matrix Signature** - When Nothing's system Composer renders preview dots, Cassette's compiler allows you to encode custom text (Latin, Cyrillic, numbers, and symbols) directly into that dot matrix as an author signature.
-
-<img src=".github/export.png" style="border-radius: 20px;" alt="Export Menu!!!">
-<img src=".github/nothingcomposer.png" style="border-radius: 20px;" alt="Hi, Sebi.">
-
-* **Standalone Glyphtone Trimmer** - Trim and re - export already - compiled `.ogg` glyphtone files directly without needing to rebuild project files.
-
-<img src=".github/trimmer.png" style="border-radius: 20px;" alt="Trim yo ringtones!">
-
-* **Universal Importer** - Native project import from BNGC and Audacity Label File formats.
-
-<img src=".github/import.png" style="border-radius: 20px;" alt="Yes.">
-
----
-
-## Engine & Performance
-
-Under the hood runs **LoomEngine** - an internal animation driver:
-
-* Handles overlapping state interruptions smoothly (e.g., aborting an action mid - transition)
-
-* Complete offscreen and occlusion culling: glyphs concealed behind dominant layers or outside the viewport consume zero render passes.
-
-* Hardware - accelerated OpenGL rendering with configurable MSAA (up to 8x) and NumPy / Pythran - optimized audio math.
-
-* Built to maintain high frame rates even on entry - level hardware (tested on dual - core AMD 3020e configurations).
-
-Just to say... You will enjoy the animations.
-
-<video src=".github/playback.mp4" controls autoplay muted style="border-radius: 20px; overflow: hidden;"></video>
-
-## Keyboard Shortcuts
-
-| Shortcut | Action |
-| :--- | :--- |
-| `Space` | Play / Pause playback |
-| `S` | Cycle playback speed (`1.0x` -> `0.5x` -> `0.2x`) |
-| `E` | Cycle the default effect for new glyphs |
-| `D` | Quick duration editor for selected glyphs |
-| `B` | Quick brightness editor |
-| `[` / `]` | Nudge brightness (or shift keyframe envelopes up / down) |
-| `Alt + Left` / `Alt + Right` | Shift selected glyph segments; out - of - range segments are removed, and glyphs with no remaining segments are deleted |
-| `Ctrl + Left` / `Ctrl + Right` | Select previous / next glyph and move the playhead to its start |
-| `Ctrl + D` | Duplicate selection |
-| `Ctrl + E` | Align selected glyph ends to the playhead |
-| `Ctrl + S` | Align selected glyph starts to the playhead |
-| `Shift + S` | Open the segment editor for selected glyphs |
-| `Alt + Click` | Insert keyframe node on selected glyph |
-| `Alt + RMB` | Remove keyframe node |
-| `Eject` | Decelerate audio tape and return to project hub |
-
-More in the tutorial.
-
-## Real - Time Phone Setup (USB Preview)
-
-To preview light sequences directly on your device:
-
-1. **Enable Developer Options & USB Debugging:**
-   * Open `Settings` -> `About phone` -> tap `Build number` **7 times**.
-   * Open `System` -> `Developer options` -> enable **USB debugging**.
-2. **Connect via USB:**
-   * Plug your phone into your computer using a data - capable USB cable.
-   * When prompted on your phone screen, authorize the computer connection (select *"Always allow from this computer"*).
-3. **Install the Cassette Receiver:**
-   * Download Cassette Receiver from GitHub releases, install it on your phone.
-4. **Automatic Link:**
-   * Launch Cassette. The app detects the connected device automatically.
-   * Play the timeline to view synced lighting on the physical phone back.
-
-## Audio Latency Calibration
-
-Different operating systems and audio drivers introduce distinct latency buffers. 
-
-To calibrate sync:
-* Open `Settings` -> `Audio` -> **Audio Latency Calibration**.
-* Tap `Space` to the rhythmic beat prompt.
-
----
-
-## Installation
-
-Download the latest precompiled binaries from the **[Releases Page](https://github.com/chips047/Cassette/releases)**.
-
-### Windows
-Unpack the archive and launch the .exe file.
-
-### Linux
-Unpack the archive, ensure execution permissions, and run:
+**Linux**
+- Unpack the archive, ensure execution permissions, and run:
 ```bash
 chmod +x Cassette
 ./Cassette
 ```
 
-## System Requirements
+**macOS**
+- Unpack the archive and double click the app.
 
-* **Operating System:** Windows 10 / 11 (64 - bit / ARM), macOS (Silicon / Intel), Linux (64 - bit / ARM)
-* **Memory:** 4 GB (Consumes up to 400MB)
-* **CPU:** 2+ cores, 1.2+ GHz
-* **Graphics:** OpenGL 3.3+ capable hardware
-* **Disk Space:** 400+ MB free space
+### Cassette Receiver
+- Companion app for real-time ringtone visualization on your physical phone while composing, as well as remote export. Supports both wired USB and wireless Wi-Fi connections. Grab it from the [secondary repository](https://github.com/chips047/Cassette-Receiver)
 
-## Community & Feedback
+### Additional Info
+- Use the Feedback button inside the About menu. If an error occurs, Cassette will automatically prompt you to submit a crash report.
+- Join the conversation or reach out directly on Discord: **@chips047**
+- Cassette is primarily tested on Linux and Windows. If you encounter critical issues on macOS where the app cannot even display an error window, please open a [GitHub Issue](https://github.com/chips047/Cassette/issues).
 
-* **Author:** `chips047` on Discord
-* **Bugs & Feature Requests:** Please open an issue via the GitHub tracker.
-* **Use the feedback button in About menu.**
+### Looking For
+- macOS testers.
+- Nothing Phone (3) and (4a) Pro users to test the Cassette Receiver.
