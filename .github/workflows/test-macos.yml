@@ -1,4 +1,4 @@
-name: Test Both macOS Builds
+name: Test Both macOS Builds (Screenshot Series)
 
 on:
   workflow_dispatch:
@@ -33,20 +33,28 @@ jobs:
       - name: Check structure & permissions
         run: |
           cd downloaded_build
-          ls -la
           find . -type f ! -name "*.*" -exec chmod +x {} \;
 
-      - name: Testing PyQt6 GUI & Screenshot
+      - name: Testing PyQt6 GUI & Series of Screenshots
         run: |
+          mkdir -p screenshots_${{ matrix.arch }}
           cd downloaded_build
           chmod +x ./Cassette
-          file ./Cassette
           ./Cassette &
           PID=$!
-          sleep 6
+
+          for i in 1 2 3 4 5 6; do
+            sleep 2
+            if ps -p $PID > /dev/null; then
+              screencapture -x ../screenshots_${{ matrix.arch }}/shot_${i}_$(($i * 2))s.png
+            else
+              echo "Process exited early at step $i"
+              break
+            fi
+          done
+
           if ps -p $PID > /dev/null; then
             echo "SUCCESS: ${{ matrix.arch }}"
-            screencapture -x ../screenshot-${{ matrix.arch }}.png
             kill $PID || true
           else
             echo "FAILED: ${{ matrix.arch }}"
@@ -54,10 +62,10 @@ jobs:
             exit 1
           fi
 
-      - name: Upload Screenshot
+      - name: Upload Screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: screenshot-${{ matrix.arch }}
-          path: screenshot-${{ matrix.arch }}.png
+          name: screenshots-${{ matrix.arch }}
+          path: screenshots_${{ matrix.arch }}/
           if-no-files-found: ignore
