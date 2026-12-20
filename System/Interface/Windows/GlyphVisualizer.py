@@ -772,9 +772,7 @@ class GlyphVisualizer(FloatingWindowGPU):
     def really_close(self) -> None:
         self.stop_highlight_animation()
 
-        if self.isValid() and self.context() is not None:
-            self.makeCurrent()
-
+        if self.can_use_gl_context():
             try:
                 for glyph in self.glyphs_gpu:
                     if "vao" in glyph and glyph["vao"]:
@@ -796,6 +794,7 @@ class GlyphVisualizer(FloatingWindowGPU):
             except Exception:
                 pass
 
-            self.doneCurrent()
+            finally:
+                self.doneCurrent()
 
         super().really_close()

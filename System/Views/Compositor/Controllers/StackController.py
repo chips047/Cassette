@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from PyQt6 import sip
+
 from PyQt6.QtCore import (
     Qt,
     QPointF,
@@ -261,7 +263,7 @@ class StackController(QObject):
         for index, target_id in enumerate(group):
             item = glyph_items.get(target_id)
 
-            if not item:
+            if not item or sip.isdeleted(item):
                 continue
 
             target_offset  = direction * float(index * step)
@@ -318,11 +320,13 @@ class StackController(QObject):
             for glyph_identifier in detached:
                 item = self.glyph_items.get(glyph_identifier)
 
-                if not item:
+                if not item or sip.isdeleted(item):
                     continue
 
                 item.setZValue(1.0)
+                
                 handle = item.stack_y_offset_handle
+
                 handle.stop_targeting()
                 handle.stop()
                 handle.set_target(
@@ -421,7 +425,7 @@ class StackController(QObject):
         for target_id in group:
             item = glyph_items.get(target_id)
 
-            if not item:
+            if not item or sip.isdeleted(item):
                 continue
 
             handle            = item.stack_y_offset_handle

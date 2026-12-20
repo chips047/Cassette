@@ -98,7 +98,7 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
         self.selectionChanged.connect(self.on_selection_changed)
 
         Player.bpm_informer.beat_4.connect(self.on_bpm_beat)
-        self.destroyed.connect(self.cleanup_bpm_connection)
+        self.destroyed_bpm_connection = self.destroyed.connect(self.cleanup_bpm_connection)
 
         self.setup_animations()
 
@@ -212,6 +212,11 @@ class Textbox(Lifecycle.LoomAnimationMixin, QLineEdit):
         self.setPalette(palette)
 
     def cleanup_bpm_connection(self) -> None:
+        if self.destroyed_bpm_connection is not None:
+            connection                    = self.destroyed_bpm_connection
+            self.destroyed_bpm_connection = None
+            QObject.disconnect(connection)
+
         try:
             Player.bpm_informer.beat_4.disconnect(self.on_bpm_beat)
 

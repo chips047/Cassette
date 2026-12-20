@@ -80,8 +80,6 @@ class Checkbox(Lifecycle.LoomAnimationMixin, QCheckBox):
             on_change  = self.on_indicator_property_changed
         )
 
-        self.destroyed.connect(lambda: LoomEngine.ui_engine.unbind_owner(self))
-
     def on_indicator_property_changed(self, value: float) -> None:
         self.update()
 

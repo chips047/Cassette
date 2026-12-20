@@ -5,6 +5,8 @@ import copy
 import math
 import random
 
+from PyQt6 import sip
+
 from PyQt6.QtCore import (
     QObject,
     pyqtSignal
@@ -49,7 +51,8 @@ class GlyphEditController(QObject):
         self.composition = composition
 
     def cleanup(self) -> None:
-        self.reset_vertical_refusal_lock()
+        self.vertical_refusal_direction = None
+        self.vertical_refusal_items.clear()
         self.composition = None
 
     # Track Adaptation
@@ -1424,8 +1427,15 @@ class GlyphEditController(QObject):
         self.vertical_refusal_direction = None
 
         for item in self.vertical_refusal_items:
-            if item.scene() is not None:
-                item.end_vertical_refusal()
+            if sip.isdeleted(item):
+                continue
+
+            try:
+                if item.scene() is not None:
+                    item.end_vertical_refusal()
+
+            except RuntimeError:
+                pass
 
         self.vertical_refusal_items.clear()
 

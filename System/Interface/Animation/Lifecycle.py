@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import weakref
 
+from PyQt6.QtCore import QObject
+
 from PyQt6.QtGui import (
     QHideEvent,
     QShowEvent
@@ -10,6 +12,20 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import QGraphicsItem
 
 from System.Interface.Animation import LoomEngine
+
+# Lifecycle Cleanup
+
+def release_animation_owner(target_object: object) -> None:
+    if target_object.destroyed_connection is not None:
+        connection                         = target_object.destroyed_connection
+        target_object.destroyed_connection = None
+        QObject.disconnect(connection)
+
+    if target_object.engine_acquired:
+        LoomEngine.ui_engine.release()
+        target_object.engine_acquired = False
+
+    LoomEngine.ui_engine.unbind_owner(target_object)
 
 # Widget Animation Mixin
 
@@ -24,10 +40,9 @@ class LoomAnimationMixin:
 
         super().__init__(*arguments, **keywords)
 
-        self.engine_acquired = False
-        weak_self            = weakref.ref(self)
-
-        self.destroyed.connect(lambda: LoomAnimationMixin.safe_cleanup(weak_self))
+        self.engine_acquired      = False
+        weak_self                 = weakref.ref(self)
+        self.destroyed_connection = self.destroyed.connect(lambda: LoomAnimationMixin.safe_cleanup(weak_self))
 
     # Events
 
@@ -48,17 +63,17 @@ class LoomAnimationMixin:
     # Cleanup
 
     @staticmethod
+    def cleanup_object(target_object: LoomAnimationMixin) -> None:
+        release_animation_owner(target_object)
+
+    @staticmethod
     def safe_cleanup(weak_self: weakref.ReferenceType[LoomAnimationMixin]) -> None:
         target_object = weak_self()
 
         if target_object is None:
             return
 
-        if target_object.engine_acquired:
-            LoomEngine.ui_engine.release()
-            target_object.engine_acquired = False
-
-        LoomEngine.ui_engine.unbind_owner(target_object)
+        release_animation_owner(target_object)
 
 # Graphics Item Animation Mixin
 
@@ -73,10 +88,9 @@ class LoomGraphicsAnimationMixin:
 
         super().__init__(*arguments, **keywords)
 
-        self.engine_acquired = False
-        weak_self            = weakref.ref(self)
-        
-        self.destroyed.connect(lambda: LoomGraphicsAnimationMixin.safe_cleanup(weak_self))
+        self.engine_acquired      = False
+        weak_self                 = weakref.ref(self)
+        self.destroyed_connection = self.destroyed.connect(lambda: LoomGraphicsAnimationMixin.safe_cleanup(weak_self))
 
     # Lease Synchronization
 
@@ -110,14 +124,14 @@ class LoomGraphicsAnimationMixin:
     # Cleanup
 
     @staticmethod
+    def cleanup_object(target_object: LoomGraphicsAnimationMixin) -> None:
+        release_animation_owner(target_object)
+
+    @staticmethod
     def safe_cleanup(weak_self: weakref.ReferenceType[LoomGraphicsAnimationMixin]) -> None:
         target_object = weak_self()
 
         if target_object is None:
             return
 
-        if target_object.engine_acquired:
-            LoomEngine.ui_engine.release()
-            target_object.engine_acquired = False
-
-        LoomEngine.ui_engine.unbind_owner(target_object)
+        release_animation_owner(target_object)

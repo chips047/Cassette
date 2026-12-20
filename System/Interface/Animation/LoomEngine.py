@@ -2032,7 +2032,6 @@ class AnimationEngine:
         ) -> None:
 
         if key not in self.tracks:
-            logger.error(f"Property {key} not found.")
             return
 
         track = self.tracks[key]

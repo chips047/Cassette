@@ -123,6 +123,8 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         self.is_cleaned_up               = False
         self.signals_connected           = False
         self.engine_update_callback      = None
+        self.host_destroyed_connection   = None
+        self.self_destroyed_connection   = None
 
         self.is_update_scheduled         = False
         self.last_dirty_rectangle        = QRect()
@@ -291,8 +293,8 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         self.engine_update_callback = on_engine_updated
 
         LoomEngine.ui_engine.updated.connect(on_engine_updated)
-        self.host_window.destroyed.connect(on_host_destroyed)
-        self.destroyed.connect(on_destroyed)
+        self.host_destroyed_connection = self.host_window.destroyed.connect(on_host_destroyed)
+        self.self_destroyed_connection = self.destroyed.connect(on_destroyed)
 
         Constants.current_settings.setting_changed.connect(self.on_setting_changed)
         Constants.current_settings.settings_reloaded.connect(self.apply_settings)
@@ -562,16 +564,29 @@ class AnimatedCursorOverlay(Lifecycle.LoomAnimationMixin, QWidget):
 
         self.signals_connected = False
 
-        signals_to_disconnect = [
-            (Constants.current_settings.setting_changed,   self.on_setting_changed),
-            (Constants.current_settings.settings_reloaded, self.apply_settings),
-            (Player.bpm_informer.beat_4,                   self.on_bpm_beat),
-            (Player.player.playback_state_changed,         self.on_playback_state_changed)
-        ]
+        signals_to_disconnect = []
+
+        if not (isinstance(Constants.current_settings, QObject) and sip.isdeleted(Constants.current_settings)):
+            signals_to_disconnect.append((Constants.current_settings.setting_changed,   self.on_setting_changed))
+            signals_to_disconnect.append((Constants.current_settings.settings_reloaded, self.apply_settings))
+
+        if not (isinstance(Player.bpm_informer, QObject) and sip.isdeleted(Player.bpm_informer)):
+            signals_to_disconnect.append((Player.bpm_informer.beat_4, self.on_bpm_beat))
+
+        if not (isinstance(Player.player, QObject) and sip.isdeleted(Player.player)):
+            signals_to_disconnect.append((Player.player.playback_state_changed, self.on_playback_state_changed))
 
         if self.engine_update_callback is not None:
             signals_to_disconnect.append((LoomEngine.ui_engine.updated, self.engine_update_callback))
             self.engine_update_callback = None
+
+        if self.host_destroyed_connection is not None:
+            QObject.disconnect(self.host_destroyed_connection)
+            self.host_destroyed_connection = None
+
+        if self.self_destroyed_connection is not None:
+            QObject.disconnect(self.self_destroyed_connection)
+            self.self_destroyed_connection = None
 
         for signal, slot in signals_to_disconnect:
             try:

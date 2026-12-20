@@ -201,18 +201,7 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
     # Setup
 
     def prepare_format(self) -> None:
-        surface_format = QSurfaceFormat(QSurfaceFormat.defaultFormat())
-
-        surface_format.setVersion(4, 1)
-        surface_format.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
-        surface_format.setOption(QSurfaceFormat.FormatOption.DeprecatedFunctions, False)
-        surface_format.setAlphaBufferSize(8)
-
-        if msaa_samples := Constants.current_settings.get("msaa"):
-            logger.debug(f"Enabling MSAA with {msaa_samples} samples")
-            surface_format.setSamples(msaa_samples)
-
-        self.setFormat(surface_format)
+        self.setFormat(QSurfaceFormat(QSurfaceFormat.defaultFormat()))
 
     def apply_attributes(
             self,
@@ -1006,6 +995,16 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.location_mvp          = GL.glGetUniformLocation(self.shared_shader_program, "u_curr_mvp")
         self.gl_initialized        = True
 
+    def can_use_gl_context(self) -> bool:
+        context = self.context()
+
+        if not self.isValid() or context is None or not context.isValid():
+            return False
+
+        self.makeCurrent()
+
+        return QOpenGLContext.currentContext() is context and context.isValid()
+
     def paintEvent(self, event: QPaintEvent) -> None:
         if self.allow_exit or not self.isVisible():
             return
@@ -1013,16 +1012,30 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         if self.width() <= 0 or self.height() <= 0:
             return
 
-        if self.gl_initialized:
-            context = self.context()
+        window_handle = self.windowHandle()
 
-            if not self.isValid() or context is None or not context.isValid():
-                return
+        if window_handle is None or not window_handle.isExposed():
+            return
 
-            self.makeCurrent()
+        context = self.context()
 
-            if QOpenGLContext.currentContext() is None:
-                return
+        if not self.isValid() or context is None or not context.isValid():
+            if self.gl_initialized:
+                logger.warning(f"Skipping paintEvent for {self.__class__.__name__}: OpenGL context is invalid")
+
+            return
+
+        if not self.gl_initialized:
+            logger.debug(
+                f"Pre-init paintEvent for {self.__class__.__name__}: "
+                f"isValid={self.isValid()} context={context is not None} "
+                f"context_valid={context.isValid()} exposed={window_handle.isExposed()}"
+            )
+
+        elif not self.can_use_gl_context():
+            # i hope i wont get that log im scared
+            logger.warning(f"Skipping paintEvent for {self.__class__.__name__}: makeCurrent failed")
+            return
 
         super().paintEvent(event)
 
@@ -1668,9 +1681,7 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         self.allow_exit     = True
         self.gl_initialized = False
 
-        if self.isValid() and self.context() is not None:
-            self.makeCurrent()
-
+        if self.can_use_gl_context():
             try:
                 if self.vao:
                     GL.glDeleteVertexArrays(1, [self.vao])
@@ -1687,7 +1698,8 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             except Exception:
                 pass
 
-            self.doneCurrent()
+            finally:
+                self.doneCurrent()
 
         if self.animations_active:
             LoomEngine.ui_engine.updated.disconnect(self.on_engine_updated)
@@ -1703,11 +1715,27 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         if self.cursor_overlay is not None:
             self.cursor_overlay.shutdown()
 
-        LoomEngine.ui_engine.unbind_owner(self)
         self.close()
+        self.cleanup_child_widgets()
+        
+        Lifecycle.LoomAnimationMixin.cleanup_object(self)
 
         if self.event_loop:
             self.event_loop.quit()
+
+    def cleanup_child_widgets(self) -> None:
+        for child in self.findChildren(QWidget):
+            if sip.isdeleted(child):
+                continue
+
+            if isinstance(child, Widgets.Textbox):
+                child.cleanup_bpm_connection()
+
+            if isinstance(child, Lifecycle.LoomAnimationMixin):
+                Lifecycle.LoomAnimationMixin.cleanup_object(child)
+
+            else:
+                LoomEngine.ui_engine.unbind_owner(child)
 
     def exec(self) -> bool:
         self.setWindowModality(Qt.WindowModality.ApplicationModal)

@@ -4,7 +4,10 @@ import time
 import math
 import random
 
-from weakref import WeakSet
+from weakref import (
+    ref,
+    WeakSet
+)
 
 from PyQt6 import sip
 
@@ -802,8 +805,18 @@ class KeybindPopupWidget(PopupAnimationMixin, Lifecycle.LoomAnimationMixin, QWid
         if unhovered_signal is not None:
             unhovered_signal.connect(self.handle_unhover)
 
+        weak_self   = ref(self)
+        weak_target = ref(target_widget)
+
+        def on_target_destroyed() -> None:
+            popup  = weak_self()
+            target = weak_target()
+
+            if popup is not None and target is not None:
+                popup.on_tracked_widget_destroyed(target)
+
         target_widget.installEventFilter(self)
-        target_widget.destroyed.connect(lambda: self.on_tracked_widget_destroyed(target_widget))
+        target_widget.destroyed.connect(on_target_destroyed)
 
     def eventFilter(
             self,

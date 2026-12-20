@@ -1355,23 +1355,29 @@ class AboutWindow(FloatingWindowGPU):
         if self.is_downloading:
             self.cancel_download()
 
-        self.makeCurrent()
+        if self.can_use_gl_context():
+            try:
+                for batch in self.model_batches:
+                    batch.cleanup()
 
-        for batch in self.model_batches:
-            batch.cleanup()
+                for texture_id in self.model_texture_ids:
+                    if texture_id > 0:
+                        GL.glDeleteTextures(1, [texture_id])
 
-        for texture_id in self.model_texture_ids:
-            if texture_id > 0:
-                GL.glDeleteTextures(1, [texture_id])
+                if self.cassette_shader_program is not None:
+                    GL.glDeleteProgram(self.cassette_shader_program)
+                    self.cassette_shader_program = None
+
+            except Exception:
+                pass
+
+            finally:
+                self.doneCurrent()
 
         self.model_texture_ids.clear()
         self.model_batches.clear()
+        self.cassette_shader_program = None
 
-        if self.cassette_shader_program is not None:
-            GL.glDeleteProgram(self.cassette_shader_program)
-            self.cassette_shader_program = None
-
-        self.doneCurrent()
         super().really_close()
 
     def on_credits(self) -> None:

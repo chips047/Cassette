@@ -582,37 +582,46 @@ class ScrollableContent(QGraphicsView):
         self.waveform_controller.thread_pool.waitForDone(300)
         self.renderer.cleanup()
 
-        for controller in (
-            self.nudge_controller,
-            self.media_import_controller,
-            self.glyph_drag_controller,
-            self.glyph_edit_controller,
-            self.glyph_fade_controller,
-            self.glyph_controller
-        ):
-            controller.cleanup()
+        try:
+            for controller in (
+                self.nudge_controller,
+                self.media_import_controller,
+                self.glyph_drag_controller,
+                self.glyph_edit_controller,
+                self.glyph_fade_controller,
+                self.glyph_controller
+            ):
+                controller.cleanup()
 
-        if self.composition:
-            self.composition.cleanup()
-            self.composition = None
+        finally:
+            if self.composition:
+                self.composition.cleanup()
+                self.composition = None
 
-        self.track_names = []
+            self.track_names = []
 
         viewport = self.viewport()
 
-        if isinstance(viewport, QOpenGLWidget) and viewport.isValid():
-            viewport.makeCurrent()
-            GL.glClearColor(
-                0.0,
-                0.0,
-                0.0,
-                1.0
-            )
-            GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
-            viewport.doneCurrent()
+        if isinstance(viewport, QOpenGLWidget) and viewport.isValid() and viewport.isVisible():
+            try:
+                viewport.makeCurrent()
+                GL.glClearColor(
+                    0.0,
+                    0.0,
+                    0.0,
+                    1.0
+                )
+                GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
+                viewport.doneCurrent()
+
+            except Exception:
+                pass
 
         self.scene.update()
         viewport.update()
+
+        import gc
+        gc.collect()
 
     # Synchronization Helpers
 
