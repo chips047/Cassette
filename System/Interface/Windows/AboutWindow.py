@@ -263,7 +263,8 @@ class CassetteCanvasWidget(Lifecycle.LoomAnimationMixin, QWidget):
 
         if self.haptic_accumulator >= haptic_threshold_px:
             self.haptic_accumulator %= haptic_threshold_px
-            Haptics.ui_haptics.step()
+            pitch_ratio = (self.target_manual_pitch + 40.0) / 80.0
+            Haptics.ui_haptics.model_rotate_tick(pitch_ratio = pitch_ratio)
 
         if delta_x != 0.0 or delta_y != 0.0:
             self.model_dragged.emit()

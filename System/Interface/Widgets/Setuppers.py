@@ -15,8 +15,12 @@ from PyQt6.QtWidgets import (
     QApplication
 )
 
-from System.Services import Player
-from System.Common   import Constants
+from System.Services import (
+    Player,
+    Haptics
+)
+
+from System.Common import Constants
 
 from System.Interface import (
     Timing,
@@ -96,6 +100,7 @@ class DelaySetupper(Widgets.BaseControlContainer):
         if self.current_value() == 0:
             self.reset_button.start_glitch()
             self.delay_textbox.start_glitch(sound = False)
+            Haptics.ui_haptics.error(strength = 0.75)
 
             return
 
@@ -106,6 +111,11 @@ class DelaySetupper(Widgets.BaseControlContainer):
             sound       = False
         )
 
+        Haptics.ui_haptics.glitch(
+            duration_ms = 580.0,
+            intensity   = 0.65,
+            strength    = 0.55
+        )
         QTimer.singleShot(580, self.on_delay_reset)
         Player.ui_player.play_sound("Alerts/AudioCalibrate/Found")
 
@@ -172,11 +182,17 @@ class DelaySetupper(Widgets.BaseControlContainer):
 
             self.calibrate_button.setText(random.choice(Constants.TOO_FAST_TEXTS))
             self.calibrate_button.start_glitch()
+            Haptics.ui_haptics.error(strength = 0.85)
 
             return
 
         self.tap_timestamps.append(timestamp)
         self.calibrate_button.animate_punch()
+        Haptics.ui_haptics.tick(
+            frequency_hz = 175.0,
+            duration_ms  = 7.0,
+            strength     = 0.4
+        )
 
         if random.random() > 0.995:
             self.calibrate_button.setText("Good boy.")
@@ -209,11 +225,17 @@ class DelaySetupper(Widgets.BaseControlContainer):
 
         self.calibrate_button.setText("Calibrated")
 
+        Haptics.ui_haptics.glitch(
+            duration_ms = 580.0,
+            intensity   = 0.7,
+            strength    = 0.6
+        )
         QTimer.singleShot(580, self.on_delay_set)
         Player.ui_player.play_sound("Alerts/AudioCalibrate/Found")
 
     def on_delay_set(self) -> None:
         self.delay_textbox.pulse_scale(200)
+        Haptics.ui_haptics.success()
         Player.ui_player.play_sound("Alerts/AudioCalibrate/FoundEnd")
 
     def calculate_average_offset(self) -> int | None:
@@ -301,6 +323,7 @@ class TutorialResetter(Widgets.BaseControlContainer):
     def handle_reset_clicked(self) -> None:
         if not Constants.current_settings.get("_tutorial_shown"):
             self.reset_button.start_glitch()
+            Haptics.ui_haptics.error(strength = 0.75)
 
             return
 
@@ -310,6 +333,7 @@ class TutorialResetter(Widgets.BaseControlContainer):
 
         self.reset_button.setText("Scheduled")
         self.reset_button.animate_punch()
+        Haptics.ui_haptics.success(strength = 0.85)
 
         Player.ui_player.play_sound("Controls/Selector/Select", speed = 1.1)
 

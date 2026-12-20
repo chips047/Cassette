@@ -239,7 +239,10 @@ class GlyphFadeController(QObject):
             pan   = pan
         )
 
-        Haptics.ui_haptics.step()
+        Haptics.ui_haptics.keyframe_snap(
+            adding      = True,
+            setting_key = "keyframe_haptics"
+        )
         self.glyph_keyframe_action.emit("add")
 
     def handle_fade_press(
@@ -320,7 +323,11 @@ class GlyphFadeController(QObject):
             pan   = pan
         )
 
-        Haptics.ui_haptics.step()
+        Haptics.ui_haptics.keyframe_tick(
+            height_ratio = float(current_brightness) / 100.0,
+            strength     = 1.25,
+            setting_key  = "keyframe_haptics"
+        )
         source_item.update()
 
     @staticmethod
@@ -501,7 +508,10 @@ class GlyphFadeController(QObject):
             enable_tone_randomizer = False,
             setting_key            = "other_glyph_sounds"
         )
-        Haptics.ui_haptics.step()
+        Haptics.ui_haptics.keyframe_tick(
+            height_ratio = float(brightness) / 100.0,
+            setting_key  = "keyframe_haptics"
+        )
 
     def delete_entire_fade_effect(self, source_item: Widgets.GlyphItem) -> None:
         target_items = self.get_target_items(source_item)
@@ -633,7 +643,10 @@ class GlyphFadeController(QObject):
             pan   = pan
         )
         
-        Haptics.ui_haptics.step()
+        Haptics.ui_haptics.keyframe_snap(
+            adding      = False,
+            setting_key = "keyframe_haptics"
+        )
 
     # Composition Mutations
 
@@ -733,7 +746,10 @@ class GlyphFadeController(QObject):
             speed = 1.15,
             pan   = pan
         )
-        Haptics.ui_haptics.step()
+        Haptics.ui_haptics.keyframe_snap(
+            adding      = True,
+            setting_key = "keyframe_haptics"
+        )
 
         self.glyph_keyframe_action.emit("add")
 

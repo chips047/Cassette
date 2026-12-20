@@ -241,12 +241,14 @@ class PlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             painter.translate(0.0, -center_y)
 
         painter.setPen(self.cached_pen)
-        painter.drawLine(QLineF(
-            0.0,
-            0.0,
-            0.0,
-            height_px
-        ))
+        painter.drawLine(
+            QLineF(
+                0.0,
+                0.0,
+                0.0,
+                height_px
+            )
+        )
 
         if opacity < 0.999 or has_transform:
             painter.restore()
@@ -284,6 +286,7 @@ class PlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             self.tilt_handle.set_base(0.0)
             self.scale_y_handle.stop()
             self.scale_y_handle.set_base(1.0)
+            self.on_playhead_arrived(token)
 
             return
 
@@ -296,7 +299,8 @@ class PlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             self.opacity_handle.play_curve(
                 keyframes       = [(0.0, 0.25), (1.0, 1.0)],
                 duration_ms     = 180,
-                easing_function = LoomEngine.Easing.ease_out_cubic
+                easing_function = LoomEngine.Easing.ease_out_cubic,
+                finished        = lambda: self.on_playhead_arrived(token)
             )
 
             return
@@ -331,10 +335,11 @@ class PlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             duration_ms = int(min(320, max(140, 140 + distance_px * 0.18)))
 
             self.opacity_handle.set_base(1.0)
-            self.horizontal_animation.set_target(
-                value           = target_x_px,
+            self.horizontal_animation.play_curve(
+                keyframes       = [(0.0, current_x_px), (1.0, target_x_px)],
                 duration_ms     = duration_ms,
-                easing_function = LoomEngine.Easing.ease_out_cubic
+                easing_function = LoomEngine.Easing.ease_out_cubic,
+                finished        = lambda: self.on_playhead_arrived(token)
             )
 
             if distance_px >= 35.0:
@@ -366,11 +371,18 @@ class PlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.opacity_handle.set_base(1.0)
         self.tilt_handle.set_base(0.0)
         self.scale_y_handle.set_base(1.0)
-        self.horizontal_animation.set_target(
-            value           = target_x_px,
+        self.horizontal_animation.play_curve(
+            keyframes       = [(0.0, current_x_px), (1.0, target_x_px)],
             duration_ms     = duration_ms,
-            easing_function = LoomEngine.Easing.ease_out_expo
+            easing_function = LoomEngine.Easing.ease_out_expo,
+            finished        = lambda: self.on_playhead_arrived(token)
         )
+
+    def on_playhead_arrived(self, token: int) -> None:
+        if token != self.jump_animation_token:
+            return
+
+        Haptics.ui_haptics.playhead_arrive(setting_key = "playhead_haptics")
 
     def begin_height_unfold(
             self,
@@ -391,10 +403,11 @@ class PlayheadItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         growth_easing   = LoomEngine.Easing.ease_out_back if dosage >= 15 else LoomEngine.Easing.ease_out_cubic
         growth_duration = 340 if dosage >= 15 else 300
 
-        self.scale_y_handle.set_target(
-            value           = 1.0,
+        self.scale_y_handle.play_curve(
+            keyframes       = [(0.0, 0.0), (1.0, 1.0)],
             duration_ms     = growth_duration,
-            easing_function = growth_easing
+            easing_function = growth_easing,
+            finished        = lambda: self.on_playhead_arrived(token)
         )
 
         self.opacity_handle.set_target(
@@ -790,12 +803,13 @@ class MarqueeTickController(QObject):
         if not self.player or not self.player.is_playing:
             return
 
+        current_step       = self.bpm_tick_step
         speed_factor       = self.player.speed
-        pitch_modulation   = 1.2 if self.bpm_tick_step % 2 == 0 else 0.94
+        pitch_modulation   = 1.2 if current_step % 2 == 0 else 0.94
         tone_speed         = pitch_modulation * (0.8 + 0.2 * speed_factor)
-        self.bpm_tick_step = (self.bpm_tick_step + 1) % 16
+        self.bpm_tick_step = (current_step + 1) % 16
 
-        self.play_sound(tone_speed)
+        self.play_sound(tone_speed, True, current_step % 4 == 0)
 
     def start(self, start_point: QPointF) -> None:
         self.last_point    = QPointF(start_point)
@@ -811,7 +825,13 @@ class MarqueeTickController(QObject):
 
         return interval_ms, tone_speed
 
-    def play_sound(self, tone_speed: float) -> None:
+    def play_sound(
+            self,
+            tone_speed:  float,
+            is_beat:     bool = False,
+            is_downbeat: bool = False
+        ) -> None:
+
         self.last_play_sec = time.perf_counter()
 
         Player.ui_player.play_sound(
@@ -821,7 +841,14 @@ class MarqueeTickController(QObject):
             enable_tone_randomizer = False
         )
 
-        Haptics.ui_haptics.step()
+        speed_ratio = max(0.0, min(1.0, self.speed_px_sec / 1100.0))
+
+        Haptics.ui_haptics.marquee_tick(
+            intensity   = speed_ratio,
+            is_beat     = is_beat,
+            is_downbeat = is_downbeat,
+            setting_key = "marquee_haptics"
+        )
 
     def process_drag(self, point: QPointF) -> None:
         if self.player and self.player.is_playing:
@@ -1166,6 +1193,7 @@ class MarqueeItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
     def start_marquee(self, start_point: QPointF) -> None:
         self.is_selecting = True
         self.area_tick.start(start_point)
+        Haptics.ui_haptics.marquee_start(setting_key = "marquee_haptics")
         dosage            = self.marquee_animation_dosage()
 
         if self.isVisible() and dosage >= 10:
@@ -1330,6 +1358,9 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.pending_spawn_delay_ms     = 0
         self.last_hover_local_pos       = None
         self.last_drag_scene_x          = 0.0
+        self.last_haptic_scene_x        = 0.0
+        self.last_haptic_tick_sec       = 0.0
+        self.last_keyframe_haptic_pos   = QPointF()
         self.drag_smoothed_velocity     = 0.0
         self.resize_smoothed_delta      = 0.0
         self.cached_clip_key            = None
@@ -4564,6 +4595,10 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
         if alt_pressed and (self.keyframes or self.pending_fade_keyframes):
             self.push_glyph_cursor_kind("aim")
+            Haptics.ui_haptics.keyframe_snap(
+                adding      = False,
+                setting_key = "keyframe_haptics"
+            )
             fade_controller.glyph_keyframe_edited.emit()
             
             fade_controller.handle_fade_delete(
@@ -4604,12 +4639,22 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
                 return
 
             self.push_glyph_cursor_kind("aim")
+            Haptics.ui_haptics.keyframe_snap(
+                adding      = True,
+                setting_key = "keyframe_haptics"
+            )
             fade_controller.glyph_keyframe_edited.emit()
             fade_controller.apply_default_fade_at_click(self)
             
             return
 
         self.push_glyph_cursor_kind("aim")
+
+        Haptics.ui_haptics.keyframe_snap(
+            adding      = True,
+            setting_key = "keyframe_haptics"
+        )
+
         fade_controller.glyph_keyframe_edited.emit()
         fade_controller.handle_fade_press(
             self,
@@ -4657,14 +4702,17 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             return
 
         if self.keyframes and self.fade_is_dragging and self.fade_dragged_index is not None:
+            local_position = event.pos()
             self.conductor.glyph_fade_controller.handle_fade_move(
                 self,
-                event.pos(),
+                local_position,
                 self.visual_width_px,
                 self.conductor.box_height,
                 self.border_width_px,
                 self.keyframe_line_padding
             )
+            
+            self.trigger_keyframe_haptic_tick(local_position)
             
             event.accept()
             return
@@ -4676,7 +4724,8 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         global_drag_position = event.screenPos()
         self.conductor.mouse_controller.drag_scroll_requested.emit(global_drag_position)
 
-        delta_px = event.scenePos().x() - self.drag_start_position.x()
+        scene_x  = event.scenePos().x()
+        delta_px = scene_x - self.drag_start_position.x()
 
         self.conductor.glyph_drag_controller.update_drag_state(
             self.px_to_ms(delta_px),
@@ -4684,6 +4733,8 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
             self,
             self.conductor.playback_manager.duration_ms
         )
+        
+        self.trigger_drag_haptic_tick(scene_x)
 
         if self.interaction_mode in ("resize_left", "resize_right"):
             self.sync_edge_cursor_from_interaction()
@@ -4804,6 +4855,8 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
     def standard_press(self, event: QGraphicsSceneMouseEvent) -> None:
         self.drag_start_position    = event.scenePos()
         self.last_drag_scene_x      = self.drag_start_position.x()
+        self.last_haptic_scene_x    = self.drag_start_position.x()
+        self.last_haptic_tick_sec   = 0.0
         self.interaction_mode       = None
         self.drag_smoothed_velocity = 0.0
         self.resize_smoothed_delta  = 0.0
@@ -4817,6 +4870,60 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.conductor.glyph_drag_controller.start_drag()
 
         event.accept()
+
+    def trigger_drag_haptic_tick(self, scene_x: float) -> None:
+        delta_px = abs(scene_x - self.last_haptic_scene_x)
+
+        if delta_px < 4.0:
+            return
+
+        current_time_sec = time.perf_counter()
+        elapsed_ms       = (current_time_sec - self.last_haptic_tick_sec) * 1000.0
+        is_resize        = self.interaction_mode in ("resize_left", "resize_right")
+        min_interval_ms  = 42.0 if is_resize else 52.0
+
+        if elapsed_ms < min_interval_ms:
+            return
+
+        self.last_haptic_scene_x  = scene_x
+        self.last_haptic_tick_sec = current_time_sec
+        speed_ratio               = max(0.0, min(1.0, delta_px / 40.0))
+
+        if is_resize:
+            Haptics.ui_haptics.glyph_resize_tick(
+                speed_ratio = speed_ratio,
+                setting_key = "glyph_resize_haptics"
+            )
+            return
+
+        Haptics.ui_haptics.glyph_move_tick(
+            speed_ratio = speed_ratio,
+            setting_key = "glyph_move_haptics"
+        )
+
+    def trigger_keyframe_haptic_tick(self, local_position: QPointF) -> None:
+        delta_px = math.hypot(
+            local_position.x() - self.last_keyframe_haptic_pos.x(),
+            local_position.y() - self.last_keyframe_haptic_pos.y()
+        )
+
+        if delta_px < 3.5:
+            return
+
+        current_time_sec = time.perf_counter()
+        elapsed_ms       = (current_time_sec - self.last_haptic_tick_sec) * 1000.0
+
+        if elapsed_ms < 48.0:
+            return
+
+        self.last_keyframe_haptic_pos = QPointF(local_position)
+        self.last_haptic_tick_sec     = current_time_sec
+        height_ratio                  = max(0.0, min(1.0, 1.0 - (local_position.y() / max(1.0, float(self.conductor.box_height)))))
+
+        Haptics.ui_haptics.keyframe_tick(
+            height_ratio = height_ratio,
+            setting_key  = "keyframe_haptics"
+        )
 
     def determine_interaction_mode(self, x_position_px: float) -> None:
         visual_width_px = self.visual_width_px

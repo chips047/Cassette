@@ -1107,7 +1107,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
         Player.ui_player.play_sound(".vault/NOK/Glass1")
         Player.ui_player.play_sound("Alerts/Errors/MegaCritical", volume = 1.0)
-        Haptics.ui_haptics.snap()
+        Haptics.ui_haptics.shatter()
 
         self.recoil_offset_x = float(random.choice([-100.0, 100.0]))
         self.recoil_offset_y = 75.0
@@ -1141,7 +1141,12 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                     Player.ui_player.play_sound(".vault/NOK/GunDrop")
                     self.drop_played = True
 
-                Haptics.ui_haptics.step()
+                bounce_strength = max(0.2, min(0.85, abs(self.gun_velocity_y) / 18.0))
+                Haptics.ui_haptics.thump(
+                    frequency_hz = 95.0,
+                    duration_ms  = 18.0,
+                    strength     = bounce_strength
+                )
 
             else:
                 self.gun_velocity_y     = 0.0
@@ -1196,7 +1201,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
             snap_to_start              = True
         )
 
-        Haptics.ui_haptics.snap()
+        Haptics.ui_haptics.portal_fire()
 
         rotation_matrix = QMatrix4x4()
 
@@ -1328,7 +1333,10 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
         )
 
         Player.ui_player.play_sound("Alerts/Errors/MegaCritical", volume = 0.7)
-        Haptics.ui_haptics.snap()
+        Haptics.ui_haptics.portal(
+            duration_ms = 600.0,
+            strength    = 0.95
+        )
 
     def on_projectile_impact(self) -> None:
         impact_x = self.projectile_end.x()
@@ -1802,7 +1810,7 @@ class PortalGunOverlay(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
                 self.gun_is_falling  = False
 
                 Player.ui_player.play_sound("Alerts/Clicks/Toggle1", speed = 1.3)
-                Haptics.ui_haptics.snap()
+                Haptics.ui_haptics.heavy_click(strength = 0.72)
                 
                 event.accept()
                 

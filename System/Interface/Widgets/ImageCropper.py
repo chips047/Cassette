@@ -91,7 +91,12 @@ class AreaTickController(QObject):
             enable_tone_randomizer = False
         )
 
-        Haptics.ui_haptics.step()
+        speed_ratio = max(0.0, min(1.0, self.speed_px_sec / 1100.0))
+
+        Haptics.ui_haptics.crop_drag_tick(
+            speed_ratio = speed_ratio,
+            setting_key = "cropper_haptics"
+        )
 
     def process_drag(self, delta_px: float) -> None:
         if delta_px < 0.35:
@@ -545,7 +550,7 @@ class ImageCropWidget(Lifecycle.LoomAnimationMixin, QWidget):
             self.camera_rect_handle.set_base(full_rect)
 
         Player.ui_player.play_sound("Alerts/Clicks/Toggle3", speed = 0.9)
-        Haptics.ui_haptics.step()
+        Haptics.ui_haptics.crop_reset(setting_key = "cropper_haptics")
 
     def current_crop_rect(self) -> QRectF:
         if self.source_image is None:
@@ -916,7 +921,10 @@ class ImageCropWidget(Lifecycle.LoomAnimationMixin, QWidget):
         self.update_cursor_for_handle(hit_handle)
 
         Player.ui_player.play_sound("Alerts/Clicks/Toggle3", speed = 1.1)
-        Haptics.ui_haptics.step()
+        Haptics.ui_haptics.crop_handle_grab(
+            is_center   = hit_handle == "center",
+            setting_key = "cropper_haptics"
+        )
         event.accept()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
@@ -1013,7 +1021,10 @@ class ImageCropWidget(Lifecycle.LoomAnimationMixin, QWidget):
         self.update_handle_hover(self.hit_test_handle(event.position()))
 
         Player.ui_player.play_sound("Alerts/Clicks/Toggle1", speed = 1.0)
-        Haptics.ui_haptics.snap()
+        Haptics.ui_haptics.button_release(
+            strength    = 0.72,
+            setting_key = "cropper_haptics"
+        )
 
         event.accept()
 

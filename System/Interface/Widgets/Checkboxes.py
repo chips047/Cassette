@@ -5,7 +5,6 @@ from PyQt6.QtCore import (
     QSize,
     QRectF,
     QEvent,
-    QTimer,
     pyqtSignal
 )
 
@@ -151,12 +150,16 @@ class Checkbox(Lifecycle.LoomAnimationMixin, QCheckBox):
             speed       = tone
         )
 
-        Haptics.ui_haptics.snap()
+        animation_duration_ms = 180
+
+        Haptics.ui_haptics.checkbox_toggle(
+            checked     = self.isChecked(),
+            duration_ms = animation_duration_ms,
+            setting_key = "checkbox_haptics"
+        )
 
         self.indicator_scale.set_base(1.5)
         self.indicator_radius.set_base(0.0)
-
-        animation_duration_ms = 180
 
         self.indicator_scale.set_target(
             value           = 1.0,
@@ -169,8 +172,6 @@ class Checkbox(Lifecycle.LoomAnimationMixin, QCheckBox):
             duration_ms     = animation_duration_ms,
             easing_function = LoomEngine.Easing.ease_out_quad
         )
-
-        QTimer.singleShot(animation_duration_ms, Haptics.ui_haptics.step)
 
     def enterEvent(self, event: QEnterEvent) -> None:
         super().enterEvent(event)

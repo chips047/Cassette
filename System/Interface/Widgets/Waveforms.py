@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 import numpy
 
 from PyQt6.QtCore import (
@@ -36,6 +37,8 @@ from System.Common import (
     Styles,
     Constants
 )
+
+from System.Services import Haptics
 
 from System.Interface import Timing
 
@@ -415,8 +418,12 @@ class TrimmingWaveformWidget(Lifecycle.LoomAnimationMixin, QWidget):
         self.playback_position   = 0.0
         self.start_time_sec      = 0.0
         self.end_time_sec        = 0.0
-        self.waveform_amplitudes = []
-        self.dragging_handle     = None
+        self.waveform_amplitudes   = []
+        self.dragging_handle       = None
+        self.last_trim_haptic_sec  = 0.0
+        self.last_trim_haptic_x_px = 0.0
+        self.trim_limit_hit        = False
+        self.playhead_jump_token   = 0
 
         self.setMinimumHeight(80)
 
@@ -548,6 +555,8 @@ class TrimmingWaveformWidget(Lifecycle.LoomAnimationMixin, QWidget):
         self.pulse_status_widget.flatten(duration_ms = 400)
         self.pulse_status_widget.transition_to_red(duration_ms = 400)
 
+        Haptics.ui_haptics.error(setting_key = "trimming_haptics")
+
         self.update()
 
     def set_data(
@@ -595,6 +604,8 @@ class TrimmingWaveformWidget(Lifecycle.LoomAnimationMixin, QWidget):
         self.pulse_status_widget.reset_contour()
         self.pulse_status_widget.hide()
 
+        Haptics.ui_haptics.trimming_ready(setting_key = "trimming_haptics")
+
         self.update()
 
     def set_times(
@@ -639,6 +650,9 @@ class TrimmingWaveformWidget(Lifecycle.LoomAnimationMixin, QWidget):
         raw_dosage = Constants.current_settings.get("playhead_animations", 10)
         dosage     = (10 if raw_dosage else 0) if isinstance(raw_dosage, bool) else int(raw_dosage)
 
+        self.playhead_jump_token += 1
+        token                     = self.playhead_jump_token
+
         if animate and dosage >= 10:
             current_visual_sec = float(self.playback_position_handle.value)
             distance_sec       = abs(clamped_position_sec - current_visual_sec)
@@ -646,10 +660,11 @@ class TrimmingWaveformWidget(Lifecycle.LoomAnimationMixin, QWidget):
             duration_ms        = int(min(500, max(100, 100 + distance_ratio * 180)))
             easing             = LoomEngine.Easing.ease_out_back if dosage >= 15 else LoomEngine.Easing.ease_out_cubic
 
-            self.playback_position_handle.set_target(
-                value           = clamped_position_sec,
+            self.playback_position_handle.play_curve(
+                keyframes       = [(0.0, current_visual_sec), (1.0, clamped_position_sec)],
                 duration_ms     = duration_ms,
-                easing_function = easing
+                easing_function = easing,
+                finished        = lambda: self.on_playhead_arrived(token)
             )
 
             return
@@ -657,6 +672,12 @@ class TrimmingWaveformWidget(Lifecycle.LoomAnimationMixin, QWidget):
         self.playback_position_handle.stop_targeting()
         self.playback_position_handle.set_base(clamped_position_sec)
         self.update()
+
+    def on_playhead_arrived(self, token: int) -> None:
+        if token != self.playhead_jump_token:
+            return
+
+        Haptics.ui_haptics.playhead_arrive(setting_key = "trimming_haptics")
 
     def set_is_playing(self, is_playing: bool) -> None:
         self.is_playing = is_playing
@@ -794,6 +815,50 @@ class TrimmingWaveformWidget(Lifecycle.LoomAnimationMixin, QWidget):
         self.draw_playhead(painter, playhead_x_px)
         painter.end()
 
+    def sample_amplitude_at_pixel(self, pixel_x: float) -> float:
+        sample_count = len(self.waveform_amplitudes)
+
+        if sample_count == 0 or self.width() <= 0:
+            return 0.5
+
+        normalized_x = max(0.0, min(1.0, pixel_x / float(self.width())))
+        sample_index = min(sample_count - 1, int(normalized_x * sample_count))
+
+        return max(0.0, min(1.0, float(self.waveform_amplitudes[sample_index])))
+
+    def trigger_trim_haptic(
+            self,
+            pixel_x:   float,
+            hit_limit: bool
+        ) -> None:
+
+        if hit_limit:
+            if not self.trim_limit_hit:
+                self.trim_limit_hit = True
+                Haptics.ui_haptics.trim_limit_bump(setting_key = "trimming_haptics")
+            return
+
+        self.trim_limit_hit = False
+        delta_px            = abs(pixel_x - self.last_trim_haptic_x_px)
+
+        if delta_px < 3.5:
+            return
+
+        current_time_sec = time.perf_counter()
+        elapsed_ms       = (current_time_sec - self.last_trim_haptic_sec) * 1000.0
+
+        if elapsed_ms < 35.0:
+            return
+
+        self.last_trim_haptic_x_px = pixel_x
+        self.last_trim_haptic_sec  = current_time_sec
+        amplitude_ratio            = self.sample_amplitude_at_pixel(pixel_x)
+
+        Haptics.ui_haptics.trim_handle_tick(
+            amplitude_ratio = amplitude_ratio,
+            setting_key     = "trimming_haptics"
+        )
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if self.is_loading or self.is_transitioning:
             return
@@ -803,10 +868,24 @@ class TrimmingWaveformWidget(Lifecycle.LoomAnimationMixin, QWidget):
         end_x_px   = self.time_to_pixel(self.end_time_sec)
 
         if abs(click_x_px - start_x_px) < 10.0:
-            self.dragging_handle = "start"
+            self.dragging_handle       = "start"
+            self.last_trim_haptic_x_px = click_x_px
+            self.last_trim_haptic_sec  = time.perf_counter()
+            self.trim_limit_hit        = False
+            Haptics.ui_haptics.trim_handle_grab(
+                is_start    = True,
+                setting_key = "trimming_haptics"
+            )
 
         elif abs(click_x_px - end_x_px) < 10.0:
-            self.dragging_handle = "end"
+            self.dragging_handle       = "end"
+            self.last_trim_haptic_x_px = click_x_px
+            self.last_trim_haptic_sec  = time.perf_counter()
+            self.trim_limit_hit        = False
+            Haptics.ui_haptics.trim_handle_grab(
+                is_start    = False,
+                setting_key = "trimming_haptics"
+            )
 
         else:
             self.dragging_handle = None
@@ -819,25 +898,40 @@ class TrimmingWaveformWidget(Lifecycle.LoomAnimationMixin, QWidget):
         if self.is_loading or self.is_transitioning or not self.dragging_handle:
             return
 
-        time_position_sec = self.pixel_to_time(event.position().x())
+        pixel_x           = event.position().x()
+        time_position_sec = self.pixel_to_time(pixel_x)
+        hit_limit         = False
 
         if self.dragging_handle == "start":
-            self.start_time_sec = min(time_position_sec, self.end_time_sec - 0.1)
+            clamped_start       = min(time_position_sec, self.end_time_sec - 0.1)
+            hit_limit           = clamped_start <= 0.0 or time_position_sec > self.end_time_sec - 0.1
+            self.start_time_sec = clamped_start
 
             if not self.is_playing:
                 self.set_playback_position(self.start_time_sec)
 
         elif self.dragging_handle == "end":
-            self.end_time_sec = min(max(time_position_sec, self.start_time_sec + 0.1), self.duration_sec or time_position_sec)
+            upper_bound       = self.duration_sec or time_position_sec
+            clamped_end       = min(max(time_position_sec, self.start_time_sec + 0.1), upper_bound)
+            hit_limit         = time_position_sec < self.start_time_sec + 0.1 or (self.duration_sec > 0.0 and time_position_sec >= self.duration_sec)
+            self.end_time_sec = clamped_end
 
             if self.playback_position > self.end_time_sec:
                 self.set_playback_position(self.end_time_sec)
 
+        self.trigger_trim_haptic(pixel_x, hit_limit)
         self.region_changed.emit(self.start_time_sec, self.end_time_sec)
         self.update()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if self.dragging_handle is not None:
+            Haptics.ui_haptics.button_release(
+                strength    = 0.78,
+                setting_key = "trimming_haptics"
+            )
+
         self.dragging_handle = None
+        self.trim_limit_hit  = False
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)

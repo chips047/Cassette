@@ -324,6 +324,8 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
         self.update()
 
     def animate_press(self) -> None:
+        Haptics.ui_haptics.button_press()
+
         dosage = self.button_animation_dosage()
 
         if dosage <= 0:
@@ -345,7 +347,7 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
         )
 
     def animate_release(self) -> None:
-        Haptics.ui_haptics.click()
+        Haptics.ui_haptics.button_release()
 
         dosage = self.button_animation_dosage()
 
@@ -656,6 +658,8 @@ class BaseButton(Lifecycle.LoomAnimationMixin, QPushButton):
 
         if not self.isEnabled():
             return
+
+        Haptics.ui_haptics.hover(strength = 0.7)
 
         dosage = self.button_animation_dosage()
 
@@ -1102,6 +1106,7 @@ class ConfirmButton(ButtonWithOutline):
 
         self.confirmation_timer.stop()
         self.stop_confirmation_pulse()
+        Haptics.ui_haptics.success()
         self.confirmed.emit()
 
     def arm_confirmation(self) -> None:
@@ -1139,6 +1144,12 @@ class ConfirmButton(ButtonWithOutline):
     def pulse_border(self) -> None:
         if self.button_animation_dosage() <= 0:
             return
+
+        Haptics.ui_haptics.tick(
+            frequency_hz = 170.0,
+            duration_ms  = 9.0,
+            strength     = 0.45
+        )
 
         duration_ms = Player.bpm_informer.get_interval(4)
 

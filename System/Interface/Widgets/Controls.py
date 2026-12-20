@@ -310,6 +310,7 @@ class BaseControlWidget(Lifecycle.LoomAnimationMixin, QWidget):
         self.hovered.emit()
 
         if QApplication.mouseButtons() == Qt.MouseButton.NoButton:
+            Haptics.ui_haptics.hover(strength = 0.6)
             self.long_hover_timer.start()
 
     def leaveEvent(self, event: QEvent) -> None:
@@ -410,13 +411,19 @@ class DraggableValueControl(BaseControlWidget):
 
         Player.ui_player.play_sound("Alerts/Clicks/Toggle3")
 
-        modifiers = QApplication.keyboardModifiers()
+        value_span     = max(1, self.maximum_value - self.minimum_value)
+        progress_ratio = max(0.0, min(1.0, (self.current_value - self.minimum_value) / float(value_span)))
+        modifiers      = QApplication.keyboardModifiers()
 
         if modifiers & Qt.KeyboardModifier.ShiftModifier:
-            Haptics.ui_haptics.snap()
+            Haptics.ui_haptics.tick(
+                frequency_hz = 145.0 + (75.0 * progress_ratio),
+                duration_ms  = 9.0,
+                strength     = 0.58
+            )
 
         else:
-            Haptics.ui_haptics.step()
+            Haptics.ui_haptics.slider_tick(progress_ratio = progress_ratio)
 
     # Value Management
 
@@ -457,6 +464,7 @@ class DraggableValueControl(BaseControlWidget):
         self.drag_start_value               = self.current_value
         self.last_sound_timestamp_seconds   = 0.0
 
+        Haptics.ui_haptics.soft_click(strength = 0.45)
         self.setCursor(Qt.CursorShape.SizeHorCursor)
         event.accept()
 
@@ -485,6 +493,7 @@ class DraggableValueControl(BaseControlWidget):
 
         self.dragging = False
         self.setCursor(Qt.CursorShape.ArrowCursor)
+        Haptics.ui_haptics.button_release(strength = 0.55)
 
         event.accept()
 
@@ -742,6 +751,7 @@ class CycleButton(BaseControlWidget):
         self.show_state(emit = True, animated = True)
         self.trigger_background_flash(0.18, 220)
 
+        Haptics.ui_haptics.cycle_roll(duration_ms = 220.0)
         Player.ui_player.play_sound("Alerts/Clicks/Toggle3")
 
     def show_state(

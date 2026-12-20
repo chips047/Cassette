@@ -588,7 +588,7 @@ class FloatingWindowGPU(Lifecycle.LoomAnimationMixin, QOpenGLWidget):
 
     def on_haptic_step_changed(self, step_index: int) -> None:
         if step_index > 0:
-            Haptics.ui_haptics.step()
+            Haptics.ui_haptics.rubber_step(step_index = step_index - 1)
 
     def on_opacity_content_changed(self, value: float) -> None:
         self.content_opacity_effect.setOpacity(value)

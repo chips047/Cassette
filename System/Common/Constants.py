@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import json
 import getpass
 
@@ -2445,7 +2446,7 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
         frames_per_second_map, default_frames_per_second = cls.get_frames_per_second_options()
         styles_map, default_style                        = cls.get_animation_styles()
 
-        return {
+        sections = {
             "Performance": [
                 {
                     "type":    "selector",
@@ -3067,13 +3068,6 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                         "Return": "return"
                     },
                     "default": "Pause"
-                },
-                {
-                    "type":        "checkbox",
-                    "title":       "Haptic Feedback (Mac)",
-                    "description": "Enables trackpad haptic feedback for controls and timeline actions.",
-                    "key":         "haptics_enabled",
-                    "default":     True
                 }
             ],
 
@@ -3101,6 +3095,132 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                 }
             ]
         }
+
+        if sys.platform == "darwin":
+            sections["Haptics"] = [
+                {
+                    "type":        "slider",
+                    "title":       "Haptic Strength",
+                    "description": "Overall trackpad vibration strength. 0 disables haptics.",
+                    "unit":        "pr",
+                    "min":         0,
+                    "max":         100,
+                    "key":         "haptics_strength",
+                    "default":     100
+                },
+                {
+                    "type":        "slider",
+                    "title":       "Checkbox Haptics",
+                    "description": "Strength of checkbox toggle and settle feedback. 0 disables it.",
+                    "unit":        "pr",
+                    "min":         0,
+                    "max":         100,
+                    "key":         "checkbox_haptics",
+                    "default":     100
+                },
+                {
+                    "type":        "slider",
+                    "title":       "Glyph Resize Haptics",
+                    "description": "Strength of subtle ticks while resizing glyphs. 0 disables it.",
+                    "unit":        "pr",
+                    "min":         0,
+                    "max":         100,
+                    "key":         "glyph_resize_haptics",
+                    "default":     100
+                },
+                {
+                    "type":        "slider",
+                    "title":       "Glyph Move Haptics",
+                    "description": "Strength of subtle ticks while moving glyphs. 0 disables it.",
+                    "unit":        "pr",
+                    "min":         0,
+                    "max":         100,
+                    "key":         "glyph_move_haptics",
+                    "default":     100
+                },
+                {
+                    "type":        "slider",
+                    "title":       "Keyframe Haptics",
+                    "description": "Strength of keyframe edit and drag ticks. 0 disables it.",
+                    "unit":        "pr",
+                    "min":         0,
+                    "max":         100,
+                    "key":         "keyframe_haptics",
+                    "default":     100
+                },
+                {
+                    "type":        "slider",
+                    "title":       "Marquee Haptics",
+                    "description": "Strength of marquee start, drag, and beat ticks. 0 disables it.",
+                    "unit":        "pr",
+                    "min":         0,
+                    "max":         100,
+                    "key":         "marquee_haptics",
+                    "default":     100
+                },
+                {
+                    "type":        "slider",
+                    "title":       "Playhead Haptics",
+                    "description": "Strength of the landing tick when the playhead arrives. 0 disables it.",
+                    "unit":        "pr",
+                    "min":         0,
+                    "max":         100,
+                    "key":         "playhead_haptics",
+                    "default":     100
+                },
+                {
+                    "type":        "slider",
+                    "title":       "Track Card Haptics",
+                    "description": "Strength of track card tilt, open, and flip feedback. 0 disables it.",
+                    "unit":        "pr",
+                    "min":         0,
+                    "max":         100,
+                    "key":         "track_card_haptics",
+                    "default":     100
+                },
+                {
+                    "type":        "slider",
+                    "title":       "Trimming Waveform Haptics",
+                    "description": "Strength of trimming waveform handle, contour, and status feedback. 0 disables it.",
+                    "unit":        "pr",
+                    "min":         0,
+                    "max":         100,
+                    "key":         "trimming_haptics",
+                    "default":     100
+                },
+                {
+                    "type":        "slider",
+                    "title":       "Segment Haptics",
+                    "description": "Strength of segmented bar and matrix editing feedback. 0 disables it.",
+                    "unit":        "pr",
+                    "min":         0,
+                    "max":         100,
+                    "key":         "segment_haptics",
+                    "default":     100
+                },
+                {
+                    "type":        "slider",
+                    "title":       "Image Cropper Haptics",
+                    "description": "Strength of crop handle grab, drag, and reset feedback. 0 disables it.",
+                    "unit":        "pr",
+                    "min":         0,
+                    "max":         100,
+                    "key":         "cropper_haptics",
+                    "default":     100
+                },
+                {
+                    "type":        "slider",
+                    "title":       "Deletion Feedback Haptics",
+                    "description": "Strength of the snap-and-echo project deletion feedback. 0 disables it.",
+                    "unit":        "pr",
+                    "min":         0,
+                    "max":         100,
+                    "key":         "deletion_haptics",
+                    "default":     100
+                }
+            ]
+
+        return sections
 
 # Dot Matrix Font
 

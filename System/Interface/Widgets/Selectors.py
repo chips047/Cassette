@@ -475,7 +475,8 @@ class SegmentedStrip(Lifecycle.LoomAnimationMixin, QWidget):
             volume      = 0.8
         )
 
-        Haptics.ui_haptics.snap()
+        position_ratio = (index / (count - 1)) if count > 1 else 0.5
+        Haptics.ui_haptics.selector_switch(position_ratio = position_ratio)
 
         self.select_index(index, animated = True, emit = True)
 

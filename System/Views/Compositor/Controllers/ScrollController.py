@@ -389,12 +389,20 @@ class ScrollController(QObject):
     def trigger_edge_bump(self, limit_side: int) -> None:
         self.edge_bump_side = limit_side
 
-        Haptics.ui_haptics.step()
-
         if self.bang_mode_active:
+            Haptics.ui_haptics.thump(
+                frequency_hz = 65.0,
+                duration_ms  = 32.0,
+                strength     = 0.95
+            )
             Player.ui_player.play_sound(".vault/NOK/Bang")
 
         else:
+            Haptics.ui_haptics.thump(
+                frequency_hz = 105.0,
+                duration_ms  = 16.0,
+                strength     = 0.60
+            )
             Player.ui_player.play_sound("Alerts/Deny", setting_key = "other_glyph_sounds")
 
         self.edge_bump_handle.stop_targeting()

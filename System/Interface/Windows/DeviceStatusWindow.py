@@ -5,7 +5,11 @@ import webbrowser
 from PyQt6.QtCore     import QTimer
 from PyQt6.QtWidgets  import QWidget
 
-from System.Services  import RealTimeVisualizer
+from System.Services import (
+    Haptics,
+    RealTimeVisualizer
+)
+
 from System.Interface import Widgets
 
 from System.Interface.Windows.FloatingWindowGPU import FloatingWindowGPU
@@ -78,6 +82,13 @@ class DeviceStatusWindow(FloatingWindowGPU):
             return
 
         self.pulse_widget.trigger_single_beat()
+
+        beat_strength = 0.52 if latency_ms <= 60.0 else (0.65 if latency_ms <= 120.0 else 0.78)
+        
+        Haptics.ui_haptics.heartbeat(
+            beats    = 1,
+            strength = beat_strength
+        )
 
         color_hex = "#55FF55" if latency_ms <= 60.0 else "#FFAA00" if latency_ms <= 120.0 else "#FF4444"
 

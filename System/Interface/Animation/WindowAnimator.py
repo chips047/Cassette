@@ -569,7 +569,7 @@ class WindowAnimator(QObject):
         Player.ui_player.play_sound(f".vault/NOK/Glass{random.randint(1, 3)}")
         Player.ui_player.play_sound("Alerts/Errors/MegaCritical", volume = 0.4)
 
-        Haptics.ui_haptics.snap()
+        Haptics.ui_haptics.shatter()
 
         self.scale_handle.play_curve(
             keyframes       = [(0.0, 1.0), (0.07, 1.12), (1.0, 1.0)],
@@ -578,6 +578,7 @@ class WindowAnimator(QObject):
         )
 
         jitter_angle = float(random.choice([-14.0, 14.0]))
+        
         self.rotation_z_handle.play_curve(
             keyframes       = [(0.0, jitter_angle), (1.0, 0.0)],
             duration_ms     = 600,

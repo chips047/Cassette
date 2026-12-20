@@ -192,7 +192,7 @@ class Tutorial(FloatingWindowGPU):
                         "steps": [
                             {
                                 "identifier": "track",
-                                "get":        lambda tutorial: tutorial.conductor.glyph_controller.glyph_property_changed,
+                                "get":        lambda tutorial: tutorial.conductor.glyph_edit_controller.glyph_property_changed,
                                 "predicate":  lambda key: key == "track",
                                 "target":     3
                             }
@@ -208,7 +208,7 @@ class Tutorial(FloatingWindowGPU):
                         "steps": [
                             {
                                 "identifier": "nudge",
-                                "get":        lambda tutorial: tutorial.conductor.glyph_controller.glyph_property_changed,
+                                "get":        lambda tutorial: tutorial.conductor.glyph_edit_controller.glyph_property_changed,
                                 "predicate":  lambda key: key == "start",
                                 "target":     3
                             }
@@ -227,7 +227,7 @@ class Tutorial(FloatingWindowGPU):
                     "bpm_peak":    1.04,
                     "wait":        {
                         "kind":            "signal",
-                        "get":             lambda tutorial: tutorial.conductor.glyph_controller.glyph_property_changed,
+                        "get":             lambda tutorial: tutorial.conductor.glyph_edit_controller.glyph_property_changed,
                         "predicate":       lambda key: key == "duration",
                         "cancel_hint":     "Closed it without typing anything? Press `D` again and just type a number in.",
                         "cancel_hint_key": "duration"
@@ -242,7 +242,7 @@ class Tutorial(FloatingWindowGPU):
                         "steps": [
                             {
                                 "identifier": "brightness",
-                                "get":        lambda tutorial: tutorial.conductor.glyph_controller.glyph_property_changed,
+                                "get":        lambda tutorial: tutorial.conductor.glyph_edit_controller.glyph_property_changed,
                                 "predicate":  lambda key: key == "brightness",
                                 "target":     Constants.COUNT_STAGE_TARGET
                             }
@@ -268,20 +268,20 @@ class Tutorial(FloatingWindowGPU):
                         "steps": [
                             {
                                 "identifier":     "move",
-                                "get":            lambda tutorial: tutorial.conductor.glyph_controller.glyph_moved_or_resized,
+                                "get":            lambda tutorial: tutorial.conductor.glyph_drag_controller.glyph_moved_or_resized,
                                 "predicate":      lambda mode: mode == "move",
                                 "target":         1,
-                                "live_get":       lambda tutorial: tutorial.conductor.glyph_controller.glyph_drag_progress,
+                                "live_get":       lambda tutorial: tutorial.conductor.glyph_drag_controller.glyph_drag_progress,
                                 "live_predicate": lambda mode, delta_ms: mode == "move",
                                 "live_metric":    lambda mode, delta_ms: delta_ms,
                                 "live_scale":     Constants.DRAG_PROGRESS_TARGET_MS
                             },
                             {
                                 "identifier":     "resize",
-                                "get":            lambda tutorial: tutorial.conductor.glyph_controller.glyph_moved_or_resized,
+                                "get":            lambda tutorial: tutorial.conductor.glyph_drag_controller.glyph_moved_or_resized,
                                 "predicate":      lambda mode: mode in ("resize_left", "resize_right"),
                                 "target":         1,
-                                "live_get":       lambda tutorial: tutorial.conductor.glyph_controller.glyph_drag_progress,
+                                "live_get":       lambda tutorial: tutorial.conductor.glyph_drag_controller.glyph_drag_progress,
                                 "live_predicate": lambda mode, delta_ms: mode in ("resize_left", "resize_right"),
                                 "live_metric":    lambda mode, delta_ms: delta_ms,
                                 "live_scale":     Constants.DRAG_PROGRESS_TARGET_MS
@@ -297,19 +297,19 @@ class Tutorial(FloatingWindowGPU):
                         "steps": [
                             {
                                 "identifier": "keyframe_add",
-                                "get":        lambda tutorial: tutorial.conductor.glyph_controller.glyph_keyframe_action,
+                                "get":        lambda tutorial: tutorial.conductor.glyph_fade_controller.glyph_keyframe_action,
                                 "predicate":  lambda action: action == "add",
                                 "target":     1
                             },
                             {
                                 "identifier": "keyframe_move",
-                                "get":        lambda tutorial: tutorial.conductor.glyph_controller.glyph_keyframe_action,
+                                "get":        lambda tutorial: tutorial.conductor.glyph_fade_controller.glyph_keyframe_action,
                                 "predicate":  lambda action: action == "move",
                                 "target":     1
                             },
                             {
                                 "identifier": "keyframe_delete",
-                                "get":        lambda tutorial: tutorial.conductor.glyph_controller.glyph_keyframe_action,
+                                "get":        lambda tutorial: tutorial.conductor.glyph_fade_controller.glyph_keyframe_action,
                                 "predicate":  lambda action: action == "delete",
                                 "target":     1
                             }
@@ -1331,13 +1331,15 @@ class Tutorial(FloatingWindowGPU):
         if not self.audio_enabled:
             return
 
-        glyph_controller = self.conductor.glyph_controller
+        glyph_controller      = self.conductor.glyph_controller
+        glyph_drag_controller = self.conductor.glyph_drag_controller
+        glyph_edit_controller = self.conductor.glyph_edit_controller
 
         for signal in (
             glyph_controller.glyph_spawned,
             glyph_controller.glyph_deleted,
-            glyph_controller.glyph_moved_or_resized,
-            glyph_controller.glyph_property_changed
+            glyph_drag_controller.glyph_moved_or_resized,
+            glyph_edit_controller.glyph_property_changed
         ):
             signal.connect(self.underwater_blip)
             self.feedback_connections.append(signal)

@@ -1,5 +1,6 @@
 import os
 import math
+import time
 import shutil
 
 from loguru import logger
@@ -196,6 +197,8 @@ class TrackItemWidget(Lifecycle.LoomAnimationMixin, QWidget):
         self.press_tilt_active      = False
         self.tilt_snapshot          = None
         self.tilt_buffer_image      = None
+        self.last_tilt_haptic_sec   = 0.0
+        self.last_tilt_haptic_pos   = QPointF()
 
         self.tilt_settle_timer = QTimer(self)
         self.tilt_settle_timer.setSingleShot(True)
@@ -210,21 +213,11 @@ class TrackItemWidget(Lifecycle.LoomAnimationMixin, QWidget):
 
         main_layout = QVBoxLayout(self)
         main_layout.setSpacing(0)
-        main_layout.setContentsMargins(
-            0,
-            0,
-            0,
-            0
-        )
+        main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.addWidget(self.background_frame)
 
         content_layout = QVBoxLayout(self.background_frame)
-        content_layout.setContentsMargins(
-            16,
-            16,
-            16,
-            16
-        )
+        content_layout.setContentsMargins(16, 16, 16, 16)
         content_layout.setSpacing(4)
 
         top_layout  = QHBoxLayout()
@@ -578,7 +571,7 @@ class TrackItemWidget(Lifecycle.LoomAnimationMixin, QWidget):
         if self.mouseGrabber() is self:
             self.releaseMouse()
 
-        Haptics.ui_haptics.step()
+        Haptics.ui_haptics.card_open(setting_key = "track_card_haptics")
         Player.ui_player.play_sound("Controls/Buttons/Press", speed = 1.15)
 
         self.press_scale_handle.play_curve(
@@ -710,6 +703,37 @@ class TrackItemWidget(Lifecycle.LoomAnimationMixin, QWidget):
 
         return super().eventFilter(watched, event)
 
+    def trigger_tilt_haptic_tick(
+            self,
+            position:      QPointF,
+            target_tilt_x: float,
+            target_tilt_y: float
+        ) -> None:
+
+        delta_px = math.hypot(
+            position.x() - self.last_tilt_haptic_pos.x(),
+            position.y() - self.last_tilt_haptic_pos.y()
+        )
+
+        if delta_px < 3.0:
+            return
+
+        current_time_sec = time.perf_counter()
+        elapsed_ms       = (current_time_sec - self.last_tilt_haptic_sec) * 1000.0
+
+        if elapsed_ms < 28.0:
+            return
+
+        self.last_tilt_haptic_pos = QPointF(position)
+        self.last_tilt_haptic_sec = current_time_sec
+        tilt_magnitude            = max(abs(target_tilt_x), abs(target_tilt_y))
+        tilt_ratio                = max(0.0, min(1.0, tilt_magnitude / 16.0))
+
+        Haptics.ui_haptics.card_tilt_tick(
+            tilt_ratio  = tilt_ratio,
+            setting_key = "track_card_haptics"
+        )
+
     def update_press_tilt(self, position: QPointF) -> None:
         target_tilt_x, target_tilt_y = self.calculate_target_tilt(position)
 
@@ -725,6 +749,7 @@ class TrackItemWidget(Lifecycle.LoomAnimationMixin, QWidget):
             easing_function = LoomEngine.Easing.ease_out_cubic
         )
 
+        self.trigger_tilt_haptic_tick(position, target_tilt_x, target_tilt_y)
         self.update()
 
     def start_press_tilt(self, position: QPointF) -> None:
@@ -741,7 +766,11 @@ class TrackItemWidget(Lifecycle.LoomAnimationMixin, QWidget):
             self.active_card_frame().hide()
 
         self.tilt_settle_timer.stop()
-        self.is_mouse_held      = True
+        
+        self.is_mouse_held        = True
+        self.last_tilt_haptic_pos = QPointF(position)
+        self.last_tilt_haptic_sec = time.perf_counter()
+
         self.install_release_filter()
 
         self.tilt_x_handle.set_target(
@@ -960,7 +989,11 @@ class TrackItemWidget(Lifecycle.LoomAnimationMixin, QWidget):
         sound_speed = 0.99 if to_back else 0.9
         Player.ui_player.play_sound("Controls/MainMenu/DeletionDialog", speed = sound_speed)
         
-        Haptics.ui_haptics.step()
+        Haptics.ui_haptics.card_flip(
+            to_back     = to_back,
+            duration_ms = float(duration_ms),
+            setting_key = "track_card_haptics"
+        )
 
     def reset_flip_state(self) -> None:
         if self.is_deleting:

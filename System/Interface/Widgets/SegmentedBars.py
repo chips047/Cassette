@@ -487,7 +487,8 @@ class InteractiveSegmentsMixin:
             alternate: bool = False
         ) -> None:
 
-        Haptics.ui_haptics.step()
+        tone_speed = self.calculate_toggle_tone(index)
+        tone_ratio = max(0.0, min(1.0, (tone_speed - 0.5) / 1.05))
 
         if alternate:
             current_timestamp_seconds = time.monotonic()
@@ -498,9 +499,16 @@ class InteractiveSegmentsMixin:
 
             self.last_sound_timestamp_seconds = current_timestamp_seconds
 
+        Haptics.ui_haptics.segment_toggle(
+            tone_ratio  = tone_ratio,
+            is_active   = self.levels[index] > 0.0,
+            is_drag     = alternate,
+            setting_key = "segment_haptics"
+        )
+
         Player.ui_player.play_sound(
             name  = "Alerts/Clicks/Toggle3" if alternate else "Alerts/Clicks/Toggle1",
-            speed = self.calculate_toggle_tone(index),
+            speed = tone_speed,
             pan   = self.calculate_toggle_pan(index)
         )
 
@@ -557,6 +565,11 @@ class InteractiveSegmentsMixin:
         self.segment_changed.emit()
         self.update()
 
+        Haptics.ui_haptics.segment_bulk_action(
+            action      = "enable_all",
+            setting_key = "segment_haptics"
+        )
+
         Player.ui_player.play_sound(
             name                   = "Alerts/Clicks/Toggle1",
             speed                  = 1.0,
@@ -568,6 +581,11 @@ class InteractiveSegmentsMixin:
         self.segment_changed.emit()
         self.update()
 
+        Haptics.ui_haptics.segment_bulk_action(
+            action      = "disable_all",
+            setting_key = "segment_haptics"
+        )
+
         Player.ui_player.play_sound(
             name                   = "Alerts/Clicks/Toggle1",
             speed                  = 0.7,
@@ -578,6 +596,11 @@ class InteractiveSegmentsMixin:
         self.levels = [round(1.0 - level, 3) for level in self.levels]
         self.segment_changed.emit()
         self.update()
+
+        Haptics.ui_haptics.segment_bulk_action(
+            action      = "invert",
+            setting_key = "segment_haptics"
+        )
 
         Player.ui_player.play_sound("Alerts/Clicks/Toggle3")
 
@@ -754,6 +777,11 @@ class SegmentedBar(InteractiveSegmentsMixin, BaseSegmentedBar):
         self.segment_changed.emit()
         self.update()
 
+        Haptics.ui_haptics.segment_bulk_action(
+            action      = "zebra",
+            setting_key = "segment_haptics"
+        )
+
         Player.ui_player.play_sound("Alerts/Clicks/Toggle3")
 
     def shift_segments(self, delta: int) -> None:
@@ -769,6 +797,7 @@ class SegmentedBar(InteractiveSegmentsMixin, BaseSegmentedBar):
                 new_levels[target_index] = level
 
         if not any(level > 0.0 for level in new_levels) or new_levels == self.levels:
+            Haptics.ui_haptics.warning(strength = 0.75, setting_key = "segment_haptics")
             Player.ui_player.play_sound("Alerts/Deny")
             return
 
@@ -784,7 +813,10 @@ class SegmentedBar(InteractiveSegmentsMixin, BaseSegmentedBar):
             pan   = pan
         )
 
-        Haptics.ui_haptics.step()
+        Haptics.ui_haptics.segment_shift(
+            positive    = delta > 0,
+            setting_key = "segment_haptics"
+        )
 
     def sample_segment_level(self, position: float) -> float:
         floor_index = math.floor(position)
@@ -813,6 +845,7 @@ class SegmentedBar(InteractiveSegmentsMixin, BaseSegmentedBar):
             new_levels.append(round(sampled, 3) if sampled > 0.02 else 0.0)
 
         if not any(level > 0.0 for level in new_levels) or new_levels == self.levels:
+            Haptics.ui_haptics.warning(strength = 0.75, setting_key = "segment_haptics")
             Player.ui_player.play_sound("Alerts/Deny")
             return
 
@@ -825,7 +858,10 @@ class SegmentedBar(InteractiveSegmentsMixin, BaseSegmentedBar):
             speed = 1.1 if direction > 0 else 0.9
         )
 
-        Haptics.ui_haptics.step()
+        Haptics.ui_haptics.segment_scale(
+            expand      = direction > 0,
+            setting_key = "segment_haptics"
+        )
 
 # Scheduled Matrix Preview
 
@@ -1154,6 +1190,11 @@ class MatrixSegmentBar(InteractiveSegmentsMixin, QWidget):
         self.segment_changed.emit()
         self.update()
 
+        Haptics.ui_haptics.segment_bulk_action(
+            action      = "zebra",
+            setting_key = "segment_haptics"
+        )
+
         Player.ui_player.play_sound("Alerts/Clicks/Toggle3")
 
     def build_matrix_grid_map(self) -> tuple[list[tuple[int, int] | None], dict[tuple[int, int], int]]:
@@ -1199,6 +1240,7 @@ class MatrixSegmentBar(InteractiveSegmentsMixin, QWidget):
                 new_levels[target_led] = level
 
         if not any(level > 0.0 for level in new_levels) or new_levels == self.levels:
+            Haptics.ui_haptics.warning(strength = 0.75, setting_key = "segment_haptics")
             Player.ui_player.play_sound("Alerts/Deny")
             return
 
@@ -1214,8 +1256,11 @@ class MatrixSegmentBar(InteractiveSegmentsMixin, QWidget):
             speed = tone,
             pan   = pan
         )
-        
-        Haptics.ui_haptics.step()
+
+        Haptics.ui_haptics.segment_shift(
+            positive    = (delta_y < 0) or (delta_y == 0 and delta_x > 0),
+            setting_key = "segment_haptics"
+        )
 
     def sample_matrix_level(
             self,
@@ -1287,6 +1332,7 @@ class MatrixSegmentBar(InteractiveSegmentsMixin, QWidget):
                 new_levels[led_index] = round(min(1.0, sampled), 3)
 
         if not any(level > 0.0 for level in new_levels) or new_levels == self.levels:
+            Haptics.ui_haptics.warning(strength = 0.75, setting_key = "segment_haptics")
             Player.ui_player.play_sound("Alerts/Deny")
             return
 
@@ -1295,4 +1341,8 @@ class MatrixSegmentBar(InteractiveSegmentsMixin, QWidget):
         self.update()
 
         Player.ui_player.play_sound("Alerts/Clicks/Toggle1", speed = 1.1 if direction > 0 else 0.9)
-        Haptics.ui_haptics.step()
+
+        Haptics.ui_haptics.segment_scale(
+            expand      = direction > 0,
+            setting_key = "segment_haptics"
+        )

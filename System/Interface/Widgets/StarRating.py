@@ -26,8 +26,12 @@ from System.Interface.Animation import (
     LoomEngine
 )
 
-from System.Services import Player
-from System.Common   import Constants
+from System.Services import (
+    Player,
+    Haptics
+)
+
+from System.Common import Constants
 
 class StarRatingWidget(Lifecycle.LoomAnimationMixin, QWidget):
     rating_changed = pyqtSignal(int)
@@ -207,6 +211,11 @@ class StarRatingWidget(Lifecycle.LoomAnimationMixin, QWidget):
             speed  = sound_pitch,
             pan    = sound_pan,
             volume = 0.75
+        )
+
+        Haptics.ui_haptics.star_rating(
+            rating     = rating_value,
+            max_rating = Constants.STAR_COUNT
         )
 
         self.rating_changed.emit(rating_value)

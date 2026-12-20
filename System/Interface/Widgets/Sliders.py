@@ -402,7 +402,7 @@ class SliderWithLabel(Lifecycle.LoomAnimationMixin, Widgets.BaseControlContainer
             pan    = stereo_pan
         )
 
-        Haptics.ui_haptics.step()
+        Haptics.ui_haptics.slider_tick(progress_ratio = progress_ratio)
 
     # Event Handlers
 
@@ -410,9 +410,13 @@ class SliderWithLabel(Lifecycle.LoomAnimationMixin, Widgets.BaseControlContainer
         self.slider_is_dragging           = True
         self.last_sound_timestamp_seconds = 0.0
 
+        Haptics.ui_haptics.soft_click(strength = 0.5)
         self.value_handle.stop_targeting()
 
     def handle_slider_released(self) -> None:
+        if self.slider_is_dragging:
+            Haptics.ui_haptics.button_release(strength = 0.6)
+
         self.slider_is_dragging = False
 
     @staticmethod

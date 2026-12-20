@@ -1330,7 +1330,11 @@ class GlyphEditController(QObject):
         ]
 
         if not any(item.is_bumping_vertically for item in selected_items):
-            Haptics.ui_haptics.step()
+            Haptics.ui_haptics.thump(
+                frequency_hz = 95.0,
+                duration_ms  = 18.0,
+                strength     = 0.65
+            )
 
         self.vertical_refusal_items = selected_items
 

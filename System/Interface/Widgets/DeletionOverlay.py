@@ -11,7 +11,8 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import QWidget
 from PyQt6.QtCore    import pyqtSignal
 
-from System.Common import Constants
+from System.Common   import Constants
+from System.Services import Haptics
 
 from System.Interface.Animation import (
     Lifecycle,
@@ -91,6 +92,8 @@ class ProjectDeletionGlitchOverlay(Lifecycle.LoomAnimationMixin, QWidget):
         self.setGeometry(parent_widget.rect())
         self.show()
         self.raise_()
+
+        Haptics.ui_haptics.deletion_snap_echo(setting_key = "deletion_haptics")
 
         self.opacity_handle.play_curve(
             keyframes                  = [(0.0, 0.0), (1.0, 1.0)],
