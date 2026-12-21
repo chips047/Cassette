@@ -1,0 +1,158 @@
+name: Build FFmpeg (macOS 13+)
+
+on:
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: 'Reason'
+        required: false
+        default: 'Manual FFmpeg macOS Building'
+
+jobs:
+  build:
+    name: Build FFmpeg (${{ matrix.artifact_name }})
+    runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      DEPS_PREFIX: /tmp/ffmpeg-deps
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: macos-15-intel
+            artifact_name: macos-intel
+            host_triple: x86_64-apple-darwin
+
+          - os: macos-latest
+            artifact_name: macos-silicon
+            host_triple: aarch64-apple-darwin
+
+    steps:
+      - name: Install Build Tools (macOS)
+        run: |
+          brew install nasm pkg-config
+
+      - name: Build Static Dependencies (ogg, vorbis, opus, lame)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/deps-src "$DEPS_PREFIX"
+          JOBS=$(sysctl -n hw.logicalcpu 2>/dev/null || echo 4)
+
+          export CFLAGS="-mmacosx-version-min=13.0 -O2 -Wno-error=implicit-function-declaration"
+          export LDFLAGS="-mmacosx-version-min=13.0"
+          export PKG_CONFIG_PATH="$DEPS_PREFIX/lib/pkgconfig"
+
+          # 1. libogg
+          cd /tmp/deps-src
+          curl -fsSL "https://downloads.xiph.org/releases/ogg/libogg-1.3.6.tar.gz" | tar xz
+          cd libogg-1.3.6
+          ./configure --prefix="$DEPS_PREFIX" --disable-shared --enable-static
+          make -j"$JOBS"
+          make install
+
+          # 2. libvorbis (убираем устаревший флаг PowerPC -force_cpusubtype_ALL для Xcode 15+)
+          cd /tmp/deps-src
+          curl -fsSL "https://downloads.xiph.org/releases/vorbis/libvorbis-1.3.7.tar.gz" | tar xz
+          cd libvorbis-1.3.7
+          sed -i '' 's/-force_cpusubtype_ALL//g' configure
+          ./configure --prefix="$DEPS_PREFIX" --with-ogg="$DEPS_PREFIX" --disable-shared --enable-static
+          make -j"$JOBS"
+          make install
+
+          # 3. opus
+          cd /tmp/deps-src
+          curl -fsSL "https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz" | tar xz
+          cd opus-1.6.1
+          ./configure --prefix="$DEPS_PREFIX" --disable-shared --enable-static --disable-doc --disable-extra-programs
+          make -j"$JOBS"
+          make install
+
+          # 4. lame (убираем несуществующий символ lame_init_old и отключаем frontend)
+          cd /tmp/deps-src
+          curl -fsSL "https://downloads.videolan.org/pub/contrib/lame/lame-3.100.tar.gz" -o lame-3.100.tar.gz \
+            || curl -fsSL "https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz" -o lame-3.100.tar.gz
+          tar xzf lame-3.100.tar.gz
+          cd lame-3.100
+          sed -i '' '/lame_init_old/d' include/libmp3lame.sym
+          ./configure \
+            --prefix="$DEPS_PREFIX" \
+            --host="${{ matrix.host_triple }}" \
+            --disable-shared \
+            --enable-static \
+            --disable-frontend
+          make -j"$JOBS"
+          make install
+
+          echo "Static libs installed:"
+          ls -la "$DEPS_PREFIX/lib"
+
+      - name: Download and Extract FFmpeg Source
+        run: curl -fsSL https://ffmpeg.org/releases/ffmpeg-7.1.tar.bz2 | tar xj && mv ffmpeg-7.1 ffmpeg
+
+      - name: Build FFmpeg
+        shell: bash
+        run: |
+          cd ffmpeg
+          export PKG_CONFIG_PATH="$DEPS_PREFIX/lib/pkgconfig"
+
+          ./configure \
+            --pkg-config-flags="--static" \
+            --extra-cflags="-I$DEPS_PREFIX/include -mmacosx-version-min=13.0" \
+            --extra-ldflags="-L$DEPS_PREFIX/lib -mmacosx-version-min=13.0" \
+            --disable-all \
+            --enable-ffmpeg \
+            --enable-ffprobe \
+            --disable-autodetect \
+            --enable-avcodec \
+            --enable-avformat \
+            --enable-avfilter \
+            --enable-swresample \
+            --enable-swscale \
+            --enable-decoder=aac,ac3,mp3,pcm_s16le,flac,vorbis,opus,h264,hevc,vp8,vp9,mjpeg,mpeg4 \
+            --enable-demuxer=mov,matroska,mp3,wav,flac,ogg,opus,avi,image2,ffmetadata \
+            --enable-encoder=libmp3lame,pcm_s16le,flac,libvorbis,libopus,rawvideo,bmp \
+            --enable-muxer=mp3,wav,flac,ogg,opus,rawvideo,image2,image2pipe,ffmetadata \
+            --enable-parser=aac,ac3,mpegaudio,flac,vorbis,opus,h264,hevc,vp8,vp9,mjpeg,mpeg4video \
+            --enable-protocol=file,pipe \
+            --enable-filter=aresample,atrim,asetpts,afade,dynaudnorm,fps,scale \
+            --enable-libmp3lame \
+            --enable-libvorbis \
+            --enable-libopus \
+            --enable-small \
+            --disable-debug \
+            --disable-iamf \
+            --disable-doc || { tail -n 80 ffbuild/config.log; exit 1; }
+
+          make -j$(sysctl -n hw.logicalcpu 2>/dev/null || echo 4)
+
+      - name: Rename and Verify Outputs
+        shell: bash
+        run: |
+          cd ffmpeg
+          mv ffmpeg  "ffmpeg-${{ matrix.artifact_name }}"
+          mv ffprobe "ffprobe-${{ matrix.artifact_name }}"
+
+          for bin in "ffmpeg-${{ matrix.artifact_name }}" "ffprobe-${{ matrix.artifact_name }}"; do
+            echo "=== $bin (otool -L) ==="
+            otool -L "$bin"
+            if otool -L "$bin" | grep -qE "(@rpath|/opt/homebrew|/usr/local|/tmp/)"; then
+              echo "ERROR: $bin has non-system dynamic library dependencies!"
+              exit 1
+            fi
+
+            minos=$(otool -l "$bin" | awk '/LC_BUILD_VERSION/{f=1} f && /minos/{print $2; exit}')
+            echo "minos: $minos"
+            if [ -n "$minos" ] && awk -v v="$minos" 'BEGIN { split(v, a, "."); exit !((a[1]+0 > 13) || (a[1]+0 == 13 && a[2]+0 > 0)) }'; then
+              echo "ERROR: $bin built for macOS $minos (> 13.0)!"
+              exit 1
+            fi
+          done
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-${{ matrix.artifact_name }}
+          path: |
+            ffmpeg/ffmpeg-${{ matrix.artifact_name }}
+            ffmpeg/ffprobe-${{ matrix.artifact_name }}
