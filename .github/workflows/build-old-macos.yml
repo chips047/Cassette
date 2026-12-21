@@ -1,0 +1,188 @@
+name: Build Cassette (macOS 13+)
+
+on:
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: 'Reason'
+        required: false
+        default: 'Manual macOS Building'
+      python_version:
+        description: 'Python version'
+        required: true
+        type: choice
+        default: '3.12'
+        options:
+          - '3.10'
+          - '3.11'
+          - '3.12'
+          - '3.13'
+          - '3.14'
+      upload_to_draft_release:
+        description: 'Upload build artifacts to draft release'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    name: Build on ${{ matrix.artifact_name }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: macos-15-intel
+            artifact_name: macos-intel
+
+          - os: macos-latest
+            artifact_name: macos-silicon
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python_version }}
+          cache: 'pip'
+
+      - name: Install Build Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install wheel setuptools numpy pythran
+
+      - name: Clone and build aubio
+        run: |
+          git clone https://github.com/aubio/aubio.git
+          cd aubio
+          python setup.py bdist_wheel
+          cd ..
+
+      - name: Setup Venv and Install Project
+        shell: bash
+        run: |
+          python -m venv venv
+          source venv/bin/activate
+
+          pip install "PyQt6<6.12" "PyQt6-Qt6<6.12"
+          pip install aubio/dist/*.whl
+          pip install -r requirements.txt
+          # На случай если в requirements.txt есть PyQt6 без ограничения версии
+          pip install "PyQt6<6.12" "PyQt6-Qt6<6.12" pyinstaller
+
+      - name: Compile Pythran Modules
+        shell: bash
+        env:
+          PYTHONUTF8: 1
+        run: |
+          source venv/bin/activate
+
+          for file in System/Accelerated/*.py; do
+            if grep -q "pythran export" "$file"; then
+              FILENAME=$(basename "$file" .py)
+              DIR_NAME=$(dirname "$file")
+              pythran "$file" -o "$DIR_NAME/$FILENAME.so"
+            fi
+          done
+
+      - name: Cleanup unnecessary files
+        shell: bash
+        run: |
+          rm -f System/ADB/CassetteReceiver.apk
+          rm -f System/ADB/adb.exe System/ADB/adb-linux
+          rm -f System/ADB/AdbWinApi.dll System/ADB/AdbWinUsbApi.dll
+
+          ALL_TARGETS="linux-x64 linux-arm64 windows-x64 windows-arm64 macos-intel macos-silicon"
+          for target in $ALL_TARGETS; do
+            if [ "$target" != "${{ matrix.artifact_name }}" ]; then
+              rm -f "System/FFmpeg/ffmpeg-$target" "System/FFmpeg/ffmpeg-$target.exe"
+              rm -f "System/FFmpeg/ffprobe-$target" "System/FFmpeg/ffprobe-$target.exe"
+            fi
+          done
+
+      - name: Run PyInstaller
+        shell: bash
+        run: |
+          source venv/bin/activate
+          pyinstaller --noconfirm cassette.spec
+
+      - name: Check Mach-O minimum macOS versions
+        shell: bash
+        run: |
+          find dist/Cassette -type f -print0 | while IFS= read -r -d '' f; do
+            if file "$f" | grep -q "Mach-O"; then
+              minos=$(otool -l "$f" | awk '/LC_BUILD_VERSION/{f=1} f && /minos/{print $2; exit}')
+              if [ -z "$minos" ]; then
+                minos=$(otool -l "$f" | awk '/LC_VERSION_MIN_MACOSX/{f=1} f && /version/{print $2; exit}')
+              fi
+              echo "${minos:-unknown} -> $f"
+            fi
+          done
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cassette-${{ matrix.artifact_name }}
+          path: dist/Cassette
+          include-hidden-files: true
+
+  publish-draft-release:
+    name: Publish draft release (macOS)
+    needs: build
+    if: ${{ inputs.upload_to_draft_release == true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read version
+        id: version
+        shell: bash
+        run: |
+          version_value=$(cat version | tr -d '[:space:]')
+          echo "value=$version_value" >> "$GITHUB_OUTPUT"
+
+      - name: Download macOS build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: cassette-macos-*
+          path: release-assets
+
+      - name: List downloaded assets
+        shell: bash
+        run: ls -lhR release-assets
+
+      - name: Install zip
+        run: sudo apt-get update && sudo apt-get install -y zip
+
+      - name: Restore executable permissions
+        shell: bash
+        run: |
+          for dir in release-assets/*/; do
+            find "$dir" -type f ! -name "*.*" -exec chmod +x {} \;
+          done
+
+      - name: Zip macOS builds
+        shell: bash
+        run: |
+          mkdir -p release-zips
+          for dir in release-assets/*/; do
+            name=$(basename "$dir")
+            (cd "$dir" && zip -r -y "../../release-zips/${name}.zip" .)
+          done
+          ls -lh release-zips
+
+      - name: Create or update draft release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.value }}
+          name: Cassette v${{ steps.version.outputs.value }}
+          draft: true
+          files: release-zips/*
