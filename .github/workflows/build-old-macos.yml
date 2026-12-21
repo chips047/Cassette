@@ -18,6 +18,10 @@ on:
           - '3.12'
           - '3.13'
           - '3.14'
+      ffmpeg_run_id:
+        description: 'FFmpeg workflow run ID (leave empty for latest successful)'
+        required: false
+        default: ''
       upload_to_draft_release:
         description: 'Upload build artifacts to draft release'
         required: false
@@ -28,6 +32,9 @@ jobs:
   build:
     name: Build on ${{ matrix.artifact_name }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      actions: read
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     strategy:
@@ -45,6 +52,49 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Resolve FFmpeg workflow run ID
+        id: ffmpeg_run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN_ID="${{ inputs.ffmpeg_run_id }}"
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID=$(gh run list \
+              --repo "${{ github.repository }}" \
+              --workflow "build-ffmpeg-macos.yml" \
+              --status success \
+              --limit 1 \
+              --json databaseId \
+              --jq '.[0].databaseId')
+          fi
+
+          if [ -z "$RUN_ID" ] || [ "$RUN_ID" == "null" ]; then
+            echo "ERROR: Не найден успешный запуск workflow build-ffmpeg-macos.yml. Сначала запустите его."
+            exit 1
+          fi
+
+          echo "Using FFmpeg run ID: $RUN_ID"
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Clear old FFmpeg binaries
+        shell: bash
+        run: rm -f System/FFmpeg/ffmpeg-* System/FFmpeg/ffprobe-*
+
+      - name: Download FFmpeg/FFprobe from FFmpeg workflow
+        uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-${{ matrix.artifact_name }}
+          path: System/FFmpeg
+          run-id: ${{ steps.ffmpeg_run.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Restore executable permissions for FFmpeg/FFprobe
+        shell: bash
+        run: |
+          chmod +x "System/FFmpeg/ffmpeg-${{ matrix.artifact_name }}" "System/FFmpeg/ffprobe-${{ matrix.artifact_name }}"
+          ls -lh System/FFmpeg
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -103,25 +153,25 @@ jobs:
           rm -f System/ADB/adb.exe System/ADB/adb-linux
           rm -f System/ADB/AdbWinApi.dll System/ADB/AdbWinUsbApi.dll
 
-          ALL_TARGETS="linux-x64 linux-arm64 windows-x64 windows-arm64 macos-intel macos-silicon"
-          for target in $ALL_TARGETS; do
-            if [ "$target" != "${{ matrix.artifact_name }}" ]; then
-              rm -f "System/FFmpeg/ffmpeg-$target" "System/FFmpeg/ffmpeg-$target.exe"
-              rm -f "System/FFmpeg/ffprobe-$target" "System/FFmpeg/ffprobe-$target.exe"
-            fi
-          done
-
       - name: Run PyInstaller
         shell: bash
         run: |
           source venv/bin/activate
           pyinstaller --noconfirm cassette.spec
 
-      - name: Check Mach-O minimum macOS versions
+      - name: Check Mach-O minimum macOS versions & dylibs
         shell: bash
         run: |
           source venv/bin/activate
           pip show PyQt6 PyQt6-Qt6 numpy | grep -E "^(Name|Version):"
+
+          echo "Checking external dylibs of FFmpeg/ADB..."
+          for bin in System/FFmpeg/ffmpeg-* System/FFmpeg/ffprobe-* System/ADB/adb-macos; do
+            if [ -f "$bin" ]; then
+              echo "=== $bin ==="
+              otool -L "$bin"
+            fi
+          done
 
           echo "Checking Mach-O binaries in dist/Cassette, venv and System..."
           find dist/Cassette venv System -type f -print0 | while IFS= read -r -d '' f; do
