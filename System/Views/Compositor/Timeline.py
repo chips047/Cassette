@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import bisect
 
 from OpenGL import GL
 
@@ -105,6 +106,8 @@ class ScrollableContent(QGraphicsView):
         self.pending_visual_unload             = False
         self.scroll_tick_connected             = False
         self.scene_index_method_before_scaling = None
+        self.is_scale_index_suspended          = False
+        self.is_drag_index_suspended           = False
         self.drop_ghost_paths                  = []
         self.drop_ghost_duration_ms            = 0
         self.drop_ghost_label                  = ""
@@ -121,6 +124,11 @@ class ScrollableContent(QGraphicsView):
         self.viewport_update_timer.setSingleShot(True)
         self.viewport_update_timer.setInterval(0)
         self.viewport_update_timer.timeout.connect(self.viewport().update)
+
+        self.stack_indicator_timer = QTimer(self)
+        self.stack_indicator_timer.setSingleShot(True)
+        self.stack_indicator_timer.setInterval(0)
+        self.stack_indicator_timer.timeout.connect(self.refresh_stack_indicators_coalesced)
 
         self.renderer = TimelineRenderer(self)
 
@@ -282,7 +290,7 @@ class ScrollableContent(QGraphicsView):
         self.glyph_controller.elements_changed.connect(self.parent().on_elements_changed)
         self.glyph_controller.elements_changed.connect(self.stack_controller.sync_expanded_stack)
         self.glyph_controller.elements_changed.connect(self.renderer.invalidate_track_grid_cache)
-        self.glyph_controller.elements_changed.connect(lambda: QTimer.singleShot(0, self.stack_controller.refresh_indicators_from_environment))
+        self.glyph_controller.elements_changed.connect(self.schedule_stack_indicator_refresh)
         self.glyph_controller.occlusion_updated.connect(self.renderer.invalidate_track_grid_cache)
         self.glyph_controller.elements_changed.connect(self.schedule_visualizer_highlights)
         self.glyph_controller.hovered_item_changed.connect(self.schedule_visualizer_highlights)
@@ -296,13 +304,14 @@ class ScrollableContent(QGraphicsView):
 
         self.glyph_drag_controller.action_pushed.connect(self.history_controller.push_action)
         self.glyph_drag_controller.drag_state_changed.connect(self.mouse_controller.set_glyphs_dragging)
+        self.glyph_drag_controller.drag_state_changed.connect(self.on_glyph_drag_state_changed)
         self.glyph_drag_controller.drag_state_changed.connect(self.renderer.invalidate_track_grid_cache)
         self.glyph_drag_controller.glyph_drag_progress.connect(self.renderer.invalidate_track_grid_cache)
         self.glyph_drag_controller.scene_rect_requested.connect(self.update_scene_rect)
         self.glyph_drag_controller.occlusion_refresh_requested.connect(self.glyph_controller.refresh_all_occlusion)
         self.glyph_drag_controller.tooltip_requested.connect(lambda text: self.display_tooltip(text, attach_to_selected = True))
         self.glyph_drag_controller.glyph_moved_or_resized.connect(self.renderer.invalidate_track_grid_cache)
-        self.glyph_drag_controller.glyph_moved_or_resized.connect(lambda mode: QTimer.singleShot(0, self.stack_controller.refresh_indicators_from_environment))
+        self.glyph_drag_controller.glyph_moved_or_resized.connect(self.schedule_stack_indicator_refresh)
 
         self.glyph_edit_controller.action_pushed.connect(self.history_controller.push_action)
         self.glyph_edit_controller.elements_changed.connect(self.glyph_controller.elements_changed.emit)
@@ -694,15 +703,23 @@ class ScrollableContent(QGraphicsView):
 
     def update_scene_rect(self) -> None:
         audio_duration_sec = self.playback_manager.duration_ms / 1000.0
-        glyph_end_ms       = max(
-            (
-                glyph["start"] + glyph["duration"]
-                for glyph in self.composition.glyphs.values()
-            ),
-            default = 0
-        ) if self.composition else 0
 
-        visible_duration_sec = audio_duration_sec if audio_duration_sec > 0 else glyph_end_ms / 1000.0
+        if audio_duration_sec > 0:
+            visible_duration_sec = audio_duration_sec
+
+        elif self.composition:
+            glyph_end_ms = max(
+                (
+                    glyph["start"] + glyph["duration"]
+                    for glyph in self.composition.glyphs.values()
+                ),
+                default = 0
+            )
+            visible_duration_sec = glyph_end_ms / 1000.0
+
+        else:
+            visible_duration_sec = 0.0
+        
         viewport_width       = self.viewport().width()
 
         scale_clamped = False
@@ -740,6 +757,8 @@ class ScrollableContent(QGraphicsView):
         if scale_clamped:
             self.waveform_controller.advance_generation_and_clear()
             self.glyph_controller.update_all_glyphs(animate_movement = False)
+
+        self.glyph_controller.update_viewport_visibility()
 
     def finalize_scene_layout(self) -> None:
         self.update_scene_rect()
@@ -794,13 +813,14 @@ class ScrollableContent(QGraphicsView):
         label_start_ms = (hitbox_x / self.px_per_sec) * 1000.0
         label_end_ms   = ((hitbox_x + hitbox_width) / self.px_per_sec) * 1000.0
 
-        intervals = self.glyph_controller.occlusion_controller.track_intervals.get(track, ())
+        occlusion       = self.glyph_controller.occlusion_controller
+        intervals       = occlusion.track_intervals.get(track, ())
+        interval_starts = occlusion.track_interval_starts.get(track, ())
 
-        for start_ms, end_ms in intervals:
-            if start_ms > label_end_ms:
-                break
+        if intervals and interval_starts:
+            candidate_index = bisect.bisect_right(interval_starts, label_end_ms) - 1
 
-            if end_ms > label_start_ms:
+            if candidate_index >= 0 and intervals[candidate_index][1] > label_start_ms:
                 return True
 
         for item in self.glyph_drag_controller.drag_session:
@@ -915,6 +935,13 @@ class ScrollableContent(QGraphicsView):
         if not self.viewport_update_timer.isActive():
             self.viewport_update_timer.start()
 
+    def schedule_stack_indicator_refresh(self, *arguments: object) -> None:
+        if not self.stack_indicator_timer.isActive():
+            self.stack_indicator_timer.start()
+
+    def refresh_stack_indicators_coalesced(self) -> None:
+        self.stack_controller.refresh_indicators_from_environment()
+
     def schedule_visualizer_highlights(self, *arguments: object) -> None:
         if not self.visualizer_highlight_timer.isActive():
             self.visualizer_highlight_timer.start()
@@ -976,15 +1003,34 @@ class ScrollableContent(QGraphicsView):
         top_all          = []
         bottom_all       = []
 
+        height_px        = float(self.box_height)
+        geometry_version = self.glyph_controller.geometry_version
+        is_translation   = viewport_transform.type() == QTransform.TransformationType.TxTranslate
+        translate_x      = viewport_transform.dx()
+        translate_y      = viewport_transform.dy()
+
         for item in selected_items:
-            scene_x      = float(item.pos().x())
-            scene_y      = float(item.pos().y())
-            width_px     = item.visual_width_px
-            height_px    = float(self.box_height)
-            top_left     = viewport_transform.map(QPointF(scene_x, scene_y))
-            bottom_right = viewport_transform.map(QPointF(scene_x + width_px, scene_y + height_px))
-            vx1, vy1     = top_left.x(), top_left.y()
-            vx2, vy2     = bottom_right.x(), bottom_right.y()
+            if item.geometry_version == geometry_version:
+                scene_x  = float(item.pos().x())
+                scene_y  = float(item.pos().y())
+                width_px = item.visual_width_px
+
+            else:
+                scene_x  = item.ms_to_px(item.start_ms)
+                scene_y  = item.calculate_y_pos()
+                width_px = item.ms_to_px(item.duration_ms)
+
+            if is_translation:
+                vx1 = scene_x + translate_x
+                vy1 = scene_y + translate_y
+                vx2 = vx1 + width_px
+                vy2 = vy1 + height_px
+
+            else:
+                top_left     = viewport_transform.map(QPointF(scene_x, scene_y))
+                bottom_right = viewport_transform.map(QPointF(scene_x + width_px, scene_y + height_px))
+                vx1, vy1     = top_left.x(), top_left.y()
+                vx2, vy2     = bottom_right.x(), bottom_right.y()
 
             if vx2 <= 0.0:
                 left_all.append((item.track, vy1, vy2))
@@ -1136,15 +1182,25 @@ class ScrollableContent(QGraphicsView):
         anchor = None if anchor_x < 0.0 else anchor_x
         self.scale_view(delta, anchor_viewport_x = anchor)
 
-    def on_scale_animation_state_changed(self, is_active: bool) -> None:
-        if is_active and self.scene_index_method_before_scaling is None:
+    def sync_scene_index_method(self) -> None:
+        should_disable = self.is_scale_index_suspended or self.is_drag_index_suspended
+
+        if should_disable and self.scene_index_method_before_scaling is None:
             self.scene_index_method_before_scaling = self.scene.itemIndexMethod()
             self.scene.setItemIndexMethod(QGraphicsScene.ItemIndexMethod.NoIndex)
+            return
 
-        elif not is_active and self.scene_index_method_before_scaling is not None:
+        if not should_disable and self.scene_index_method_before_scaling is not None:
             self.scene.setItemIndexMethod(self.scene_index_method_before_scaling)
             self.scene_index_method_before_scaling = None
 
+    def on_glyph_drag_state_changed(self, is_dragging: bool) -> None:
+        self.is_drag_index_suspended = is_dragging
+        self.sync_scene_index_method()
+
+    def on_scale_animation_state_changed(self, is_active: bool) -> None:
+        self.is_scale_index_suspended = is_active
+        self.sync_scene_index_method()
         self.glyph_controller.set_caching_active(not is_active)
 
     def handle_vertical_scale_changed(self, zoom: float) -> None:
@@ -1310,12 +1366,14 @@ class ScrollableContent(QGraphicsView):
 
     def on_horizontal_scroll_changed(self, value: int) -> None:
         self.sync_scroll_metrics()
+        self.glyph_controller.update_viewport_visibility()
 
         if self.should_dispatch_synthetic_mouse_move():
             self.dispatch_synthetic_mouse_move()
 
     def on_vertical_scroll_changed(self, value: int) -> None:
         self.sync_vertical_metrics()
+        self.glyph_controller.update_viewport_visibility()
         self.viewport().update()
 
     def handle_scroll_horizontal_delta(self, delta_px: int) -> None:

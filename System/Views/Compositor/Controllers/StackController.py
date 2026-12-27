@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+from bisect import (
+    bisect_left,
+    bisect_right
+)
+
 from PyQt6 import sip
 
 from PyQt6.QtCore import (
@@ -99,11 +104,12 @@ class StackController(QObject):
             return
 
         by_track = {}
+        glyphs   = composition.glyphs
 
         for glyph_id in glyph_items:
-            data = composition.get_glyph(glyph_id)
+            data = glyphs.get(glyph_id)
 
-            if not data:
+            if data is None:
                 continue
 
             start = data["start"]
@@ -111,28 +117,27 @@ class StackController(QObject):
 
             by_track.setdefault(data["track"], []).append((start, end, glyph_id))
 
-        stacks = {glyph_id: 0 for glyph_id in glyph_items}
+        stacks = {}
 
         for entries in by_track.values():
-            entries.sort()
             count = len(entries)
 
-            for first_index in range(count):
-                start_a, end_a, glyph_id_a = entries[first_index]
+            if count <= 1:
+                continue
 
-                for second_index in range(first_index + 1, count):
-                    start_b, end_b, glyph_id_b = entries[second_index]
+            starts = sorted(entry[0] for entry in entries)
+            ends   = sorted(entry[1] for entry in entries)
 
-                    if start_b >= end_a:
-                        break
+            for start_ms, end_ms, glyph_id in entries:
+                ended_before     = bisect_right(ends, start_ms)
+                started_after    = count - bisect_left(starts, end_ms)
+                overlap_count    = count - 1 - ended_before - started_after
 
-                    stacks[glyph_id_a] += 1
-                    stacks[glyph_id_b] += 1
+                if overlap_count > 0:
+                    stacks[glyph_id] = overlap_count
 
         for glyph_id, item in glyph_items.items():
-            depth = stacks.get(glyph_id, 0)
-            item.set_stack_depth(depth)
-            item.update()
+            item.set_stack_depth(stacks.get(glyph_id, 0))
 
         self.viewport_update_requested.emit()
 
@@ -267,13 +272,13 @@ class StackController(QObject):
                 continue
 
             target_offset  = direction * float(index * step)
-            current_offset = float(item.stack_y_offset_handle.value)
+            current_offset = item.resolved_stack_y_offset()
             distance       = abs(target_offset - current_offset)
             duration_ms    = max(180, int((distance / 500.0) * 1000.0))
 
             item.setZValue(float(group_size - index))
 
-            handle = item.stack_y_offset_handle
+            handle = item.ensure_stack_y_offset_handle()
 
             handle.set_target(
                 value                      = target_offset,
@@ -325,7 +330,7 @@ class StackController(QObject):
 
                 item.setZValue(1.0)
                 
-                handle = item.stack_y_offset_handle
+                handle = item.ensure_stack_y_offset_handle()
 
                 handle.stop_targeting()
                 handle.stop()
@@ -428,7 +433,7 @@ class StackController(QObject):
             if not item or sip.isdeleted(item):
                 continue
 
-            handle            = item.stack_y_offset_handle
+            handle            = item.ensure_stack_y_offset_handle()
             finished_callback = None if finished_assigned else on_collapse_done
             finished_assigned = True
 

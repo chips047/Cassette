@@ -3106,7 +3106,7 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                     "min":         0,
                     "max":         100,
                     "key":         "haptics_strength",
-                    "default":     100
+                    "default":     20
                 },
                 {
                     "type":        "slider",

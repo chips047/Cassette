@@ -11,6 +11,11 @@ from PyQt6.QtCore import (
     pyqtSignal
 )
 
+from System.Common import (
+    Styles,
+    Constants
+)
+
 from System.Services import (
     Player,
     ProjectSaver
@@ -52,6 +57,7 @@ class GlyphController(QObject):
 
         self.copied_data    = []
         self.glyph_items    = {}
+        self.glyph_item_set = set()
         self.caching_active = True
 
         self.hovered_item   = None
@@ -67,11 +73,27 @@ class GlyphController(QObject):
         self.pending_occlusion_tracks    = set()
         self.occlusion_refresh_scheduled = False
         self.bulk_selection_depth        = 0
+        self.active_scene_ids            = set()
+        self.pinned_glyph_ids            = set()
+        self.track_row_map               = {}
+        self.geometry_version            = 0
+        self.last_cull_signature         = None
 
     # Lifecycle
 
     def set_composition(self, composition: ProjectSaver.Composition | None) -> None:
         self.composition = composition
+
+        if composition is None:
+            self.track_row_map = {}
+            return
+
+        device = Constants.DEVICES[composition.model]
+
+        self.track_row_map = {
+            track_name: row_index
+            for row_index, track_name in enumerate(device.track_names)
+        }
 
     def cleanup(self) -> None:
         self.clear_hovered_item()
@@ -79,10 +101,15 @@ class GlyphController(QObject):
 
         self.copied_data.clear()
         self.pending_occlusion_tracks.clear()
+        self.track_row_map.clear()
+        self.active_scene_ids.clear()
+        self.pinned_glyph_ids.clear()
 
         self.occlusion_refresh_scheduled = False
         self.bulk_selection_depth        = 0
         self.caching_active              = True
+        self.geometry_version            = 0
+        self.last_cull_signature         = None
         self.composition                 = None
 
     # Hover Management
@@ -128,7 +155,7 @@ class GlyphController(QObject):
     # Selection Queries
 
     def get_selected_glyph_items(self) -> list[Widgets.GlyphItem]:
-        valid_items = set(self.glyph_items.values())
+        valid_items = self.glyph_item_set
 
         return [
             glyph_item
@@ -145,24 +172,37 @@ class GlyphController(QObject):
         if not selected_items:
             return
 
-        target_track = selected_items[0].track
+        target_track     = selected_items[0].track
+        saved_index_mode = self.scene.itemIndexMethod()
+
+        self.scene.setItemIndexMethod(QGraphicsScene.ItemIndexMethod.NoIndex)
         self.begin_bulk_selection()
 
         try:
             for glyph_item in self.glyph_items.values():
-                glyph_item.setSelected(glyph_item.track == target_track)
+                should_select = glyph_item.track == target_track
+
+                if should_select:
+                    self.ensure_item_in_scene_visible(glyph_item)
+
+                glyph_item.setSelected(should_select)
 
         finally:
+            self.scene.setItemIndexMethod(saved_index_mode)
             self.end_bulk_selection()
 
     def select_all_glyphs(self) -> None:
+        saved_index_mode = self.scene.itemIndexMethod()
+        self.scene.setItemIndexMethod(QGraphicsScene.ItemIndexMethod.NoIndex)
         self.begin_bulk_selection()
 
         try:
             for glyph_item in self.glyph_items.values():
+                self.ensure_item_in_scene_visible(glyph_item)
                 glyph_item.setSelected(True)
 
         finally:
+            self.scene.setItemIndexMethod(saved_index_mode)
             self.end_bulk_selection()
 
     def begin_bulk_selection(self) -> None:
@@ -225,26 +265,26 @@ class GlyphController(QObject):
             spawn_delay_ms
         )
 
+        glyph_item.geometry_version        = self.geometry_version
         self.glyph_items[glyph_identifier] = glyph_item
-        self.scene.addItem(glyph_item)
+
+        self.glyph_item_set.add(glyph_item)
 
         if not stagger_spawn:
-            next_z                               = maximum_z_by_track.get(glyph_item.track, 0.0) + 1.0
-            maximum_z_by_track[glyph_item.track] = next_z
+            track_name                     = glyph_item.track
+            next_z                         = maximum_z_by_track.get(track_name, 0.0) + 1.0
+            maximum_z_by_track[track_name] = next_z
 
             glyph_item.setZValue(next_z)
-
-        glyph_item.stack_toggle_requested.connect(self.stack_toggle_requested.emit)
-        glyph_item.stack_outside_click_pressed.connect(self.stack_outside_click_pressed.emit)
 
         if not self.caching_active:
             glyph_item.set_caching_active(False)
 
         if set_selected:
+            self.pinned_glyph_ids.add(glyph_identifier)
+            self.ensure_item_in_scene_visible(glyph_item)
             glyph_item.was_clicked = True
             glyph_item.setSelected(True)
-
-        glyph_item.update()
 
     def create_glyph_items(
             self,
@@ -259,15 +299,25 @@ class GlyphController(QObject):
             self.clear_selection()
 
         maximum_z_by_track = {} if stagger_spawn else self.get_maximum_z_by_track()
+        saved_index_mode   = None
 
-        for glyph_identifier in glyph_ids:
-            self.create_single_glyph_item(
-                glyph_identifier,
-                maximum_z_by_track,
-                set_selected,
-                animate_spawn,
-                stagger_spawn
-            )
+        if set_selected and len(glyph_ids) > 1:
+            saved_index_mode = self.scene.itemIndexMethod()
+            self.scene.setItemIndexMethod(QGraphicsScene.ItemIndexMethod.NoIndex)
+
+        try:
+            for glyph_identifier in glyph_ids:
+                self.create_single_glyph_item(
+                    glyph_identifier,
+                    maximum_z_by_track,
+                    set_selected,
+                    animate_spawn,
+                    stagger_spawn
+                )
+
+        finally:
+            if saved_index_mode is not None:
+                self.scene.setItemIndexMethod(saved_index_mode)
 
         self.refresh_all_occlusion()
         self.selection_changed.emit()
@@ -288,14 +338,33 @@ class GlyphController(QObject):
         return deleted_batch, affected_tracks
 
     def remove_deleted_glyph_items(self, glyph_identifiers: list[int]) -> None:
-        deleted_items = [
-            glyph_item
-            for glyph_identifier in glyph_identifiers
-            if (glyph_item := self.glyph_items.pop(glyph_identifier, None)) is not None
-        ]
+        deleted_items = []
 
-        for glyph_item in deleted_items:
-            glyph_item.remove_glyph()
+        for glyph_identifier in glyph_identifiers:
+            glyph_item = self.glyph_items.pop(glyph_identifier, None)
+
+            if glyph_item is None:
+                continue
+
+            self.glyph_item_set.discard(glyph_item)
+            self.active_scene_ids.discard(glyph_identifier)
+            self.pinned_glyph_ids.discard(glyph_identifier)
+            
+            deleted_items.append(glyph_item)
+
+        saved_index_mode = None
+
+        if len(deleted_items) > 64:
+            saved_index_mode = self.scene.itemIndexMethod()
+            self.scene.setItemIndexMethod(QGraphicsScene.ItemIndexMethod.NoIndex)
+
+        try:
+            for glyph_item in deleted_items:
+                glyph_item.remove_glyph()
+
+        finally:
+            if saved_index_mode is not None:
+                self.scene.setItemIndexMethod(saved_index_mode)
 
     def delete_glyphs(
             self,
@@ -345,39 +414,69 @@ class GlyphController(QObject):
         ) -> None:
 
         if glyph_ids:
-            target_glyphs = (
-                self.glyph_items[glyph_identifier]
-                for glyph_identifier in glyph_ids
-                if glyph_identifier in self.glyph_items
-            )
+            for glyph_identifier in glyph_ids:
+                glyph_item = self.glyph_items.get(glyph_identifier)
 
-        else:
-            target_glyphs = self.glyph_items.values()
+                if glyph_item is None:
+                    continue
 
-        for glyph_item in target_glyphs:
-            glyph_item.update_geometry(animate_movement = animate_movement)
+                if glyph_identifier in self.active_scene_ids or animate_movement:
+                    glyph_item.update_geometry(animate_movement = animate_movement)
+
+                else:
+                    glyph_item.geometry_version = -1
+
+            return
+
+        self.geometry_version += 1
+
+        for glyph_id in list(self.active_scene_ids):
+            glyph_item = self.glyph_items.get(glyph_id)
+
+            if glyph_item is not None and not glyph_item.is_occluded:
+                glyph_item.update_geometry(animate_movement = animate_movement)
 
     def update_all_glyphs(self, animate_movement: bool = False) -> None:
         self.update_glyphs(animate_movement = animate_movement)
 
     def clear_glyphs(self) -> None:
-        for glyph_item in self.glyph_items.values():
-            glyph_item.remove_glyph(False)
+        saved_index_mode = self.scene.itemIndexMethod()
+        self.scene.setItemIndexMethod(QGraphicsScene.ItemIndexMethod.NoIndex)
+
+        try:
+            for glyph_item in self.glyph_items.values():
+                glyph_item.remove_glyph(False)
+
+        finally:
+            self.scene.setItemIndexMethod(saved_index_mode)
 
         self.glyph_items.clear()
+        self.glyph_item_set.clear()
+        self.active_scene_ids.clear()
+        self.pinned_glyph_ids.clear()
+        self.last_cull_signature = None
         self.occlusion_controller.clear()
         self.elements_changed.emit()
 
     def set_caching_active(self, active: bool) -> None:
         self.caching_active = active
 
-        for glyph_item in self.glyph_items.values():
-            if not glyph_item.is_occluded:
+        for glyph_id in list(self.active_scene_ids):
+            glyph_item = self.glyph_items.get(glyph_id)
+
+            if glyph_item is not None and not glyph_item.is_occluded:
                 glyph_item.set_caching_active(active)
 
     def trigger_pending_spawns(self) -> None:
+        for glyph_id in list(self.active_scene_ids):
+            glyph_item = self.glyph_items.get(glyph_id)
+
+            if glyph_item is not None:
+                glyph_item.start_pending_spawn()
+
         for glyph_item in self.glyph_items.values():
-            glyph_item.start_pending_spawn()
+            if glyph_item.has_pending_spawn:
+                glyph_item.cancel_pending_spawn()
 
     # Spawning And Navigation
 
@@ -478,7 +577,10 @@ class GlyphController(QObject):
             return None
 
         start_ms, _, target_item = ordered_glyphs[target_index]
+
         self.clear_selection()
+        self.ensure_item_in_scene_visible(target_item)
+
         target_item.setSelected(True)
 
         pan   = self.conductor.calculate_viewport_pan_for_ms(float(start_ms))
@@ -602,20 +704,214 @@ class GlyphController(QObject):
         self.action_pushed.emit(Actions.ActionAdd(self, new_added_glyphs))
         self.elements_changed.emit()
 
+    # Viewport Visibility
+
+    def is_item_in_viewport(self, glyph_item: Widgets.GlyphItem) -> bool:
+        if not self.composition:
+            return False
+
+        conductor  = self.conductor
+        px_per_sec = float(conductor.px_per_sec)
+
+        if px_per_sec <= 0.0:
+            return False
+
+        viewport_width  = float(conductor.viewport().width())
+        viewport_height = float(conductor.viewport().height())
+
+        if viewport_width <= 0.0 or viewport_height <= 0.0:
+            return False
+
+        glyph_data = self.composition.glyphs.get(glyph_item.glyph_id)
+
+        if glyph_data is None:
+            return False
+
+        margin_px     = 120.0
+        scroll_x      = float(conductor.horizontalScrollBar().value())
+        scroll_y      = float(conductor.verticalScrollBar().value())
+        view_left_ms  = max(0.0, ((scroll_x - margin_px) / px_per_sec) * 1000.0)
+        view_right_ms = ((scroll_x + viewport_width + margin_px) / px_per_sec) * 1000.0
+        start_ms      = float(glyph_data["start"])
+        end_ms        = start_ms + float(glyph_data["duration"])
+
+        if end_ms < view_left_ms or start_ms > view_right_ms:
+            return False
+
+        row_index = self.track_row_map.get(glyph_data["track"])
+
+        if row_index is None:
+            return False
+
+        row_height  = float(conductor.row_height)
+        box_height  = float(conductor.box_height)
+        box_spacing = float(conductor.box_spacing)
+        top_header  = float(Styles.Metrics.Tracks.RulerHeight + Styles.Metrics.Waveform.Height) + box_spacing
+        row_stride  = row_height + box_spacing
+        item_top_y  = top_header + float(row_index) * row_stride + (row_height - box_height) * 0.5
+        item_bot_y  = item_top_y + box_height
+
+        return item_bot_y >= (scroll_y - margin_px) and item_top_y <= (scroll_y + viewport_height + margin_px)
+
+    def ensure_item_in_scene_visible(self, glyph_item: Widgets.GlyphItem) -> None:
+        if glyph_item.caching_enabled != self.caching_active:
+            glyph_item.set_caching_active(self.caching_active)
+
+        if glyph_item.geometry_version != self.geometry_version and not glyph_item.is_despawning:
+            glyph_item.update_geometry(animate_movement = False)
+
+        if glyph_item.scene() is None:
+            self.scene.addItem(glyph_item)
+
+        if not glyph_item.isVisible():
+            glyph_item.setVisible(True)
+
+        self.active_scene_ids.add(glyph_item.glyph_id)
+
+    def update_viewport_visibility(self, force: bool = False) -> None:
+        if not self.composition or not self.glyph_items:
+            return
+
+        conductor  = self.conductor
+        px_per_sec = float(conductor.px_per_sec)
+
+        if px_per_sec <= 0.0:
+            return
+
+        viewport_width  = float(conductor.viewport().width())
+        viewport_height = float(conductor.viewport().height())
+
+        if viewport_width <= 0.0 or viewport_height <= 0.0:
+            return
+
+        scroll_x    = float(conductor.horizontalScrollBar().value())
+        scroll_y    = float(conductor.verticalScrollBar().value())
+        row_height  = float(conductor.row_height)
+        box_height  = float(conductor.box_height)
+        box_spacing = float(conductor.box_spacing)
+
+        signature = (
+            int(scroll_x),
+            int(scroll_y),
+            int(viewport_width),
+            int(viewport_height),
+            round(px_per_sec, 2),
+            round(row_height, 2),
+            self.geometry_version
+        )
+
+        if not force and signature == self.last_cull_signature:
+            return
+
+        self.last_cull_signature = signature
+
+        margin_px       = 120.0
+        view_left_ms    = max(0.0, ((scroll_x - margin_px) / px_per_sec) * 1000.0)
+        view_right_ms   = ((scroll_x + viewport_width + margin_px) / px_per_sec) * 1000.0
+        view_top_y      = scroll_y - margin_px
+        view_bottom_y   = scroll_y + viewport_height + margin_px
+
+        top_header      = float(Styles.Metrics.Tracks.RulerHeight + Styles.Metrics.Waveform.Height) + box_spacing
+        row_stride      = row_height + box_spacing
+        offset_y        = (row_height - box_height) * 0.5
+        track_names     = self.composition.track_names
+
+        start_row       = max(0, int((view_top_y - top_header - offset_y - box_height) // row_stride))
+        end_row         = min(len(track_names), int((view_bottom_y - top_header - offset_y) // row_stride) + 2)
+        in_viewport_ids = set()
+        occlusion       = self.occlusion_controller
+
+        for row_index in range(start_row, end_row):
+            occlusion.query_visible_glyph_ids(
+                track_names[row_index],
+                view_left_ms,
+                view_right_ms,
+                in_viewport_ids
+            )
+
+        desired_visible = in_viewport_ids | self.pinned_glyph_ids
+        expanded_stack  = occlusion.expanded_stack
+
+        if expanded_stack:
+            desired_visible.update(expanded_stack)
+
+        to_hide = self.active_scene_ids - desired_visible
+        to_show = desired_visible - self.active_scene_ids
+
+        if not to_hide and not to_show:
+            return
+
+        scene            = self.scene
+        glyph_items      = self.glyph_items
+        saved_index_mode = None
+
+        if len(to_hide) + len(to_show) > 64:
+            saved_index_mode = scene.itemIndexMethod()
+            scene.setItemIndexMethod(QGraphicsScene.ItemIndexMethod.NoIndex)
+
+        try:
+            for glyph_id in to_hide:
+                glyph_item = glyph_items.get(glyph_id)
+
+                if glyph_item is None:
+                    self.active_scene_ids.discard(glyph_id)
+                    continue
+
+                glyph_item.in_viewport = False
+
+                if glyph_item.should_stay_in_scene():
+                    continue
+
+                if glyph_item.isVisible():
+                    glyph_item.setVisible(False)
+
+                if glyph_item.scene() is not None:
+                    scene.removeItem(glyph_item)
+
+                self.active_scene_ids.discard(glyph_id)
+
+            for glyph_id in to_show:
+                glyph_item = glyph_items.get(glyph_id)
+
+                if glyph_item is None:
+                    continue
+
+                glyph_item.in_viewport = glyph_id in in_viewport_ids
+                
+                self.ensure_item_in_scene_visible(glyph_item)
+
+        finally:
+            if saved_index_mode is not None:
+                scene.setItemIndexMethod(saved_index_mode)
+
     # Occlusion Updates
 
-    def refresh_occlusion_for_track(self, track_index: str) -> None:
+    def refresh_occlusion_for_track(
+            self,
+            track_index:      str,
+            defer_scene_sync: bool = False
+        ) -> None:
+
         if not self.composition:
             return
 
+        glyphs         = self.composition.glyphs
         items_on_track = [
             glyph_item
             for glyph_identifier, glyph_item in self.glyph_items.items()
-            if (glyph_data := self.composition.get_glyph(glyph_identifier)) and glyph_data["track"] == track_index
+            if (glyph_data := glyphs.get(glyph_identifier)) is not None and glyph_data["track"] == track_index
         ]
 
-        self.occlusion_controller.update_track_occlusion(track_index, items_on_track)
-        self.occlusion_updated.emit()
+        self.occlusion_controller.update_track_occlusion(
+            track_index,
+            items_on_track,
+            glyphs_data      = glyphs,
+            defer_scene_sync = defer_scene_sync
+        )
+
+        if not defer_scene_sync:
+            self.update_viewport_visibility(force = True)
+            self.occlusion_updated.emit()
 
     def schedule_occlusion_refresh_for_track(self, track_index: str) -> None:
         if self.bulk_selection_depth > 0:
@@ -639,24 +935,31 @@ class GlyphController(QObject):
         self.pending_occlusion_tracks = set()
 
         for track_index in track_indices:
-            self.refresh_occlusion_for_track(track_index)
+            self.refresh_occlusion_for_track(track_index, defer_scene_sync = True)
+
+        self.update_viewport_visibility(force = True)
+        self.occlusion_updated.emit()
 
     def refresh_all_occlusion(self) -> None:
         if not self.composition:
             return
 
+        glyphs               = self.composition.glyphs
         glyph_items_by_track = {}
 
         for glyph_identifier, glyph_item in self.glyph_items.items():
-            glyph_data = self.composition.get_glyph(glyph_identifier)
+            glyph_data = glyphs.get(glyph_identifier)
 
-            if glyph_data:
+            if glyph_data is not None:
                 glyph_items_by_track.setdefault(glyph_data["track"], []).append(glyph_item)
 
         for track_identifier in self.composition.track_names:
             self.occlusion_controller.update_track_occlusion(
                 track_identifier,
-                glyph_items_by_track.get(track_identifier, [])
+                glyph_items_by_track.get(track_identifier, []),
+                glyphs_data      = glyphs,
+                defer_scene_sync = True
             )
 
+        self.update_viewport_visibility(force = True)
         self.occlusion_updated.emit()
