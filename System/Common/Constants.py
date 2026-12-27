@@ -226,7 +226,6 @@ REVERSE_DURATION_TEXT_OUT_MS         = 120
 REVERSE_DURATION_TITLE_OUT_MS        = 120
 
 REVERSE_DURATION_UPDATE_OUT_MS       = 120
-REVERSE_DURATION_TITLE_OUT_MS        = 120
 REVERSE_DURATION_MODEL_SCALE_MS      = 300
 REVERSE_DURATION_ACCELERATION_MS     = 400
 REVERSE_DURATION_HIGH_SPEED_MS       = 300
@@ -246,7 +245,8 @@ FORWARD_DURATION_MODEL_SCALE_BACK_MS = 350
 FORWARD_DELAY_ENABLE_BUTTONS_MS      = 2130
 REVERSE_DELAY_ENABLE_BUTTONS_MS      = 2130
 
-STATUS_BAR_DEFAULT = f"Cassette {open(Utils.get_resource_path('version')).read()}"
+with open(Utils.get_resource_path("version"), "r", encoding = "utf-8") as version_file:
+    STATUS_BAR_DEFAULT = f"Cassette {version_file.read().strip()}"
 
 # Selectors
 
@@ -691,7 +691,7 @@ RADAR_GLITCH_STATUS_TITLES = (
 LAPTOP_TEXTS = (
     '[Log] "This is not backrooms."',
     '[Log] "I am here. Alone. No one will see that."',
-    '[Log] "It is loud."'
+    '[Log] "It is loud."',
     '[Log] [[Log]] [[[Log]]] [[[[Log]]]] [[[[[Log]]]]]',
     '[Log] Hollow.',
     '[Log] Am I me?',
@@ -2998,7 +2998,6 @@ class SettingsDict(dict, metaclass = SettingsDictionaryMeta):
                     "min":     1,
                     "max":     100,
                     "key":     "glyph_nudge_step_ms",
-                    "unit":    "ms",
                     "default": 10
                 },
                 {

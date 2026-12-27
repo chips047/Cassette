@@ -1196,7 +1196,6 @@ class GlyphEditController(QObject):
                 updated_data["segment_levels"] = levels
 
         self.composition.replace_glyph(glyph_id, updated_data)
-        self.composition.glyphs.sync_item_logic(glyph_id, updated_data)
 
         self.action_pushed.emit(Actions.ActionAdd(self.glyph_controller, {glyph_id: updated_data}))
 

@@ -1519,24 +1519,6 @@ class MacHapticController:
         tick_strength = strength * (0.24 + (0.18 * clamped_ratio))
         self.play_tone(frequency_hz, 5.5, tick_strength, WaveformType.SINE, 0.16, setting_key)
 
-    def slider_tick(
-            self,
-            progress_ratio: float      = 0.5,
-            strength:       float      = 1.0,
-            setting_key:    str | None = None
-        ) -> None:
-
-        clamped_ratio = max(0.0, min(1.0, float(progress_ratio)))
-        frequency_hz  = 125.0 + (110.0 * clamped_ratio)
-        is_boundary   = clamped_ratio <= 0.001 or clamped_ratio >= 0.999
-
-        if is_boundary:
-            self.play_tone(frequency_hz, 8.0, strength * 0.56, WaveformType.SINE, 0.36, setting_key)
-            return
-
-        tick_strength = strength * (0.24 + (0.18 * clamped_ratio))
-        self.play_tone(frequency_hz, 5.5, tick_strength, WaveformType.SINE, 0.16, setting_key)
-
     def cycle_roll(
             self,
             duration_ms: float      = 220.0,

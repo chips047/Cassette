@@ -187,25 +187,7 @@ class SyncedDict(dict):
             self.visualizator_data[track] = {}
 
         if glyph_data.get("video"):
-            event_origin_ms    = self.composition.video_event_starts.get(glyph_id, int(glyph_data["start"]))
-            timeline_offset_ms = int(glyph_data["start"]) - event_origin_ms
-            glyph_end_ms       = int(glyph_data["start"]) + int(glyph_data["duration"])
-
-            for index, event in enumerate(self.composition.cached_video_effects.get(glyph_id, [])):
-                event_start_ms = event["start"] + timeline_offset_ms
-                event_end_ms   = min(
-                    event["start"] + event["duration"] + timeline_offset_ms,
-                    glyph_end_ms
-                )
-
-                event_start_ms = max(event_start_ms, int(glyph_data["start"]))
-
-                if event_end_ms <= event_start_ms:
-                    continue
-
-                visual_event                                                = event.copy()
-                visual_event["start"]                                       = event_start_ms
-                visual_event["duration"]                                    = event_end_ms - event_start_ms
+            for index, visual_event in enumerate(self.composition.resolve_video_events(glyph_id, glyph_data)):
                 self.visualizator_data[track][f"effect_{glyph_id}_{index}"] = visual_event
 
         elif not effect or effect["name"] == "None":
@@ -717,6 +699,32 @@ class BaseComposition(QObject):
             error_message = (result.stderr or "").strip()
             raise RuntimeError(error_message or "ffmpeg failed encoding processed Opus")
 
+    def resolve_video_events(
+            self,
+            glyph_id:   int,
+            glyph_data: dict
+        ) -> list[dict]:
+
+        event_origin_ms    = self.video_event_starts.get(glyph_id, int(glyph_data["start"]))
+        glyph_start_ms     = int(glyph_data["start"])
+        glyph_end_ms       = glyph_start_ms + int(glyph_data["duration"])
+        timeline_offset_ms = glyph_start_ms - event_origin_ms
+        resolved_events    = []
+
+        for event in self.cached_video_effects.get(glyph_id, []):
+            event_start_ms = max(event["start"] + timeline_offset_ms, glyph_start_ms)
+            event_end_ms   = min(event["start"] + event["duration"] + timeline_offset_ms, glyph_end_ms)
+
+            if event_end_ms <= event_start_ms:
+                continue
+
+            visual_event             = event.copy()
+            visual_event["start"]    = event_start_ms
+            visual_event["duration"] = event_end_ms - event_start_ms
+            resolved_events.append(visual_event)
+
+        return resolved_events
+
     def sorted_glyphs(self) -> tuple[list[dict], list[dict]]:
         singles = []
         effects = []
@@ -734,10 +742,10 @@ class BaseComposition(QObject):
                         logger.error(f"Video asset for glyph {glyph_id} is missing; skipping it during export.")
                         continue
 
-                    video_events                        = MediaConverter.expand_video_glyph(glyph, self.model, asset_path)
-                    self.cached_video_effects[glyph_id] = video_events
+                    self.cached_video_effects[glyph_id] = MediaConverter.expand_video_glyph(glyph, self.model, asset_path)
+                    self.video_event_starts[glyph_id]   = int(glyph["start"])
 
-                singles.extend(copy.deepcopy(video_events))
+                singles.extend(copy.deepcopy(self.resolve_video_events(glyph_id, glyph)))
                 continue
 
             if "effect" in glyph:

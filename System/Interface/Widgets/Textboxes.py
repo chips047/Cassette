@@ -43,7 +43,7 @@ from System.Interface.Animation import (
     LoomEngine
 )
 
-from System.Interface.Animation.WindowAnimator import WindowAnimator
+from System.Interface.Animation import WindowAnimator
 
 # Textbox
 
@@ -1055,7 +1055,7 @@ class SearchTextbox(Textbox):
 
         QApplication.instance().installEventFilter(self)
 
-        animator = WindowAnimator.get(self.window())
+        animator = WindowAnimator.animator
 
         if animator is not None:
             animator.display_text(
@@ -1066,7 +1066,7 @@ class SearchTextbox(Textbox):
             )
 
     def advance_ee(self) -> None:
-        animator = WindowAnimator.get(self.window())
+        animator = WindowAnimator(self.window())
 
         if animator is None:
             return

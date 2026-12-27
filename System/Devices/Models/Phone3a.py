@@ -112,7 +112,7 @@ PHONE3A = DeviceConfig(
                     ["1", "2"],
                     ["3"]
                 ],
-                "randomizes": 1
+                "randomize":  1
             },
 
             "2": {
@@ -123,7 +123,7 @@ PHONE3A = DeviceConfig(
                     ["6", "9"],
                     ["4", "7"]
                 ],
-                "randomizes": 1
+                "randomize":  1
             },
 
             "3": {
@@ -133,7 +133,7 @@ PHONE3A = DeviceConfig(
                     ["11"],
                     ["10", "11"]
                 ],
-                "randomizes": 1
+                "randomize":  1
             },
 
             "effects": {

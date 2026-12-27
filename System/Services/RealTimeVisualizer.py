@@ -53,8 +53,7 @@ def create_enriched_glyph_data(
 
     if "video" in glyph_content and composition is not None:
         item_copy.pop("video", None)
-        video_effects = composition.cached_video_effects.get(int(glyph_identifier), [])
-        item_copy["effect_to_glyphs"] = video_effects
+        item_copy["effect_to_glyphs"] = composition.resolve_video_events(int(glyph_identifier), glyph_content)
 
     elif "effect" in glyph_content and composition is not None:
         cached_effects_map = composition.cached_effects
@@ -307,8 +306,12 @@ class GlyphSyncer(QObject):
             standard_error:  str
         ) -> None:
 
-        lines = standard_output.strip().splitlines()
-        new_list = [line.split()[0] for line in lines[1:] if "device" in line]
+        lines    = standard_output.strip().splitlines()
+        new_list = [
+            parts[0]
+            for line in lines[1:]
+            if len(parts := line.split()) >= 2 and parts[1] == "device"
+        ]
 
         available_devices = [device for device in new_list if device not in self.blocked_devices]
 
@@ -786,9 +789,11 @@ class GlyphSyncer(QObject):
         optional_keys = (
             "brightness",
             "keyframes",
+            "easing",
             "effect",
             "segments",
-            "segment_levels"
+            "segment_levels",
+            "video"
         )
 
         for key in optional_keys:

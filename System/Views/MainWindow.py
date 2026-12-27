@@ -101,6 +101,7 @@ class ApplicationWindow(QMainWindow):
         self.main_menu_widget       = MainMenu(self)
         self.compositor_widget      = CompositorWidget(self)
         self.audit_container_widget = None
+        self.update_thread          = None
         self.transition_pages       = {}
 
         for widget, opacity in (
@@ -200,16 +201,6 @@ class ApplicationWindow(QMainWindow):
         self.screenshot_shortcut.activated.connect(self.capture_4k_screenshot)
 
     def capture_4k_screenshot(self) -> None:
-        def wind():
-            w = Windows.SettingsWindow()
-            w.initialize_settings(Constants.SettingsDict())
-            QTimer.singleShot(500, w.on_cancel)
-            w.exec()
-
-        for i in range(50):
-            QTimer.singleShot(i * 2000, wind)
-
-        return
         target_width  = 3840
         source_width  = self.width()
         source_height = self.height()
@@ -511,7 +502,7 @@ class ApplicationWindow(QMainWindow):
 
         content = self.compositor_widget.content_widget
 
-        if not content.composition:
+        if not content.composition or content.glyph_visualizer is None:
             return False
 
         content.glyph_visualizer.exit(False)

@@ -1378,6 +1378,7 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
         self.active_badge_kind          = None
         self.active_badge_params        = None
 
+        self.cached_size_key            = None
         self.cached_width_px            = -1.0
         self.cached_radius_px           = 0.0
         self.cached_border_pen          = QPen()
@@ -2552,7 +2553,7 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
                 self.effect_morph_samples = morph_samples
                 self.effect_morph_target  = new_envelope
                 self.pending_effect_morph = True
-                self.effect_morph_timer.start(0)
+                self.ensure_effect_morph_timer().start(0)
                 return self.evaluate_morphed_envelope()
 
         self.cached_effect_envelope = new_envelope
@@ -3286,6 +3287,7 @@ class GlyphItem(Lifecycle.LoomGraphicsAnimationMixin, QGraphicsObject):
 
             self.cached_fade_brush.setColor(self.STACK_LABEL_COLOR)
             painter.setBrush(self.cached_fade_brush)
+            painter.drawEllipse(point_center, resolved_radius, resolved_radius)
 
     def draw_icon_mask_overlay(
             self,
